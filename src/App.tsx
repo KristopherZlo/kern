@@ -412,9 +412,11 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
     const stop = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
   }
   return <div className="rich-editor">
     {toolbar && <div className="rich-editor-toolbar" role="toolbar" aria-label="Text formatting">
@@ -441,7 +443,27 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
           window.requestAnimationFrame(emitChange)
         }}
       />
-      <button type="button" className="textarea-resize" aria-label="Resize message editor" title="Drag up to expand" onPointerDown={startResize} onDoubleClick={() => setHeight(initialHeight)}><GripHorizontal size={16} /></button>
+      <button
+        type="button"
+        className="textarea-resize"
+        role="slider"
+        aria-label="Message editor height"
+        aria-orientation="vertical"
+        aria-valuemin={64}
+        aria-valuemax={maxHeight}
+        aria-valuenow={height}
+        title="Drag up to expand"
+        onPointerDown={startResize}
+        onDoubleClick={() => setHeight(initialHeight)}
+        onKeyDown={event => {
+          if (event.key === 'ArrowUp') setHeight(value => Math.min(maxHeight, value + 24))
+          else if (event.key === 'ArrowDown') setHeight(value => Math.max(64, value - 24))
+          else if (event.key === 'Home') setHeight(64)
+          else if (event.key === 'End') setHeight(maxHeight)
+          else return
+          event.preventDefault()
+        }}
+      ><GripHorizontal size={16} /></button>
     </div>
   </div>
 }
@@ -1762,6 +1784,22 @@ export default function App() {
     setSendReview(null)
   }
 
+  useEffect(() => {
+    if (!originalMessage && !accountSettingsOpen && !newFolderOpen && !folderManagerOpen && !newMailOpen && !sendReview) return
+    const closeTopLayer = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (sendReview) closeSendReview()
+      else if (originalMessage) setOriginalMessage(null)
+      else if (accountSettingsOpen && !accountAction) { setAccountSettingsOpen(false); setSignatureAccountId(null) }
+      else if (newFolderOpen) setNewFolderOpen(false)
+      else if (folderManagerOpen) setFolderManagerOpen(false)
+      else if (newMailOpen && !newMailUploading) setNewMailOpen(false)
+    }
+    window.addEventListener('keydown', closeTopLayer)
+    return () => window.removeEventListener('keydown', closeTopLayer)
+  }, [accountAction, accountSettingsOpen, folderManagerOpen, newFolderOpen, newMailOpen, newMailUploading, originalMessage, sendReview, sendSubmitting])
+
   const toggleSpam = (conversationId: string) => {
     const conversation = conversations.find(item => item.id === conversationId)
     if (conversation) updateConversation(conversationId, { spam: !conversation.spam })
@@ -2098,7 +2136,19 @@ export default function App() {
             const unread = unreadCount(conversation)
             const keptForLater = conversation.messages.some(message => message.readState === 'keep')
             const quiet = Boolean(conversation.muted) || conversation.folders.includes('newsletters')
-            return <article key={conversation.id} className={`conversation-row${activeId === conversation.id ? ' selected' : ''}${unread ? ' unread' : ''}${quiet ? ' quiet' : ''}`} onClick={() => selectConversation(conversation.id)}>
+            return <article
+              key={conversation.id}
+              className={`conversation-row${activeId === conversation.id ? ' selected' : ''}${unread ? ' unread' : ''}${quiet ? ' quiet' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`Open conversation with ${conversation.name}${unread ? `, ${unread} unread` : ''}`}
+              onClick={() => selectConversation(conversation.id)}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+                event.preventDefault()
+                selectConversation(conversation.id)
+              }}
+            >
               <Avatar conversation={conversation} />
               <div className="conversation-copy">
                 <div className="conversation-name"><strong>{conversation.name}</strong><span>{conversation.time}</span></div>
@@ -2179,7 +2229,7 @@ export default function App() {
                             <span>{message.readState === 'keep' ? 'Keep for later' : message.readState === 'unread' ? 'Unread' : 'Read'}</span>
                           </button>
                         )}
-                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
+                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" aria-label={`Reply to ${message.author}`} onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
                         <IconButton label="Message details" active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Ellipsis size={18} /></IconButton>
                       </div>
                     </div>
@@ -2271,7 +2321,7 @@ export default function App() {
             <div className="composer-subject-row">
               <span className="field-label">Subject</span>
               {newTopic
-                ? <input autoFocus value={newSubject} onChange={event => setNewSubject(event.target.value)} placeholder="Enter a subject" aria-label="New subject" />
+                ? <input autoFocus maxLength={998} value={newSubject} onChange={event => setNewSubject(event.target.value)} placeholder="Enter a subject" aria-label="New subject" />
                 : <strong>{activeTopic === 'all' ? topics.at(-1) : activeTopic}</strong>}
               <button type="button" onClick={() => { setNewTopic(value => !value); setNewSubject('') }}>{newTopic ? 'Use current topic' : 'New topic'}</button>
             </div>
@@ -2389,9 +2439,9 @@ export default function App() {
 
       {newFolderOpen && (
         <div className="modal-backdrop" role="presentation">
-          <form className="new-folder-dialog" onSubmit={createFolder}>
-            <header><div><h2>New folder</h2><p>Create a filtered place for conversations.</p></div><IconButton label="Close new folder" onClick={() => setNewFolderOpen(false)}><X size={19} /></IconButton></header>
-            <label className="folder-name-field"><span>Name</span><input autoFocus value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
+          <form className="new-folder-dialog" role="dialog" aria-modal="true" aria-labelledby="new-folder-title" onSubmit={createFolder}>
+            <header><div><h2 id="new-folder-title">New folder</h2><p>Create a filtered place for conversations.</p></div><IconButton label="Close new folder" onClick={() => setNewFolderOpen(false)}><X size={19} /></IconButton></header>
+            <label className="folder-name-field"><span>Name</span><input autoFocus required maxLength={80} value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
             <fieldset className="folder-icon-picker">
               <legend>Icon</legend>
               {folderIconOptions.map(option => {
@@ -2408,7 +2458,7 @@ export default function App() {
                     <select aria-label="Rule field" value={rule.field} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, field: event.target.value } : item) }))}>
                       {folderRuleOptions.map(item => <option value={item.field} key={item.field}>{item.label}</option>)}
                     </select>
-                    <input aria-label="Rule value" value={rule.value} placeholder={option.placeholder} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))} />
+                    <input aria-label="Rule value" maxLength={320} value={rule.value} placeholder={option.placeholder} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))} />
                     <select aria-label="Rule result" value={rule.exclude ? 'exclude' : 'include'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, exclude: event.target.value === 'exclude' } : item) }))}>
                       <option value="include">Include</option><option value="exclude">Exclude</option>
                     </select>
@@ -2441,9 +2491,9 @@ export default function App() {
 
       {newMailOpen && (
         <div className="modal-backdrop" role="presentation">
-          <form className="new-mail-dialog" onSubmit={requestNewMail}>
+          <form className="new-mail-dialog" role="dialog" aria-modal="true" aria-labelledby="new-mail-title" onSubmit={requestNewMail}>
             <header>
-              <div><h2>New email</h2><p>Add an address or select a recent contact.</p></div>
+              <div><h2 id="new-mail-title">New email</h2><p>Add an address or select a recent contact.</p></div>
               <IconButton label="Close new email" disabled={newMailUploading} onClick={() => setNewMailOpen(false)}><X size={19} /></IconButton>
             </header>
             <div className="new-mail-fields">
@@ -2456,6 +2506,7 @@ export default function App() {
                     <input
                       id="new-mail-recipient"
                       autoFocus
+                      maxLength={320}
                       value={newMail.recipientQuery}
                       onChange={event => { const value = event.target.value; setNewMail(draft => ({ ...draft, recipientQuery: value })); setRecipientMenuOpen(Boolean(value.trim())) }}
                       onBlur={() => window.setTimeout(() => setRecipientMenuOpen(false), 100)}
@@ -2486,7 +2537,7 @@ export default function App() {
                 <label><span>Bcc</span><input value={newMail.bcc} onChange={event => setNewMail(draft => ({ ...draft, bcc: event.target.value }))} placeholder="name@example.com" aria-invalid={Boolean(newMailEnvelopeError)} /></label>
                 {newMailEnvelopeError && <small className="recipient-error">{newMailEnvelopeError}</small>}
               </div>}
-              <label className="new-subject-field"><span>Subject</span><input value={newMail.subject} onChange={event => setNewMail(draft => ({ ...draft, subject: event.target.value }))} placeholder="Email subject" /></label>
+              <label className="new-subject-field"><span>Subject</span><input maxLength={998} value={newMail.subject} onChange={event => setNewMail(draft => ({ ...draft, subject: event.target.value }))} placeholder="Email subject" /></label>
             </div>
             <RichTextEditor
               text={newMail.body}
