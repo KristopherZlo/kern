@@ -483,8 +483,8 @@ const mapApiAttachment = (attachment: ApiAttachment): Attachment => ({
   contentId: attachment.contentId,
 })
 
-const hydrateInlineImages = (source: string, attachments: Attachment[]) => {
-  if (!source || !source.includes('data-kern-content-id')) return source
+const hydrateInlineImages = (source: string, attachments: Attachment[], loadRemote = false) => {
+  if (!source || (!source.includes('data-kern-content-id') && (!loadRemote || !source.includes('data-kern-remote-src')))) return source
   const document = new DOMParser().parseFromString(source, 'text/html')
   const byContentID = new Map(attachments.filter(attachment => attachment.id && attachment.contentId)
     .map(attachment => [attachment.contentId, attachment]))
@@ -494,7 +494,25 @@ const hydrateInlineImages = (source: string, attachments: Attachment[]) => {
     image.src = mailApi.attachmentURL(attachment.id, true)
     image.loading = 'lazy'
   })
+  if (loadRemote) document.querySelectorAll<HTMLImageElement>('img[data-kern-remote-src]').forEach(image => {
+    const source = image.dataset.kernRemoteSrc
+    if (!source) return
+    try {
+      const url = new URL(source)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return
+      image.src = url.href
+    } catch {
+      return
+    }
+    image.loading = 'lazy'
+    image.referrerPolicy = 'no-referrer'
+  })
   return document.body.innerHTML
+}
+
+const remoteImageCount = (source?: string) => {
+  if (!source?.includes('data-kern-remote-src')) return 0
+  return new DOMParser().parseFromString(source, 'text/html').querySelectorAll('img[data-kern-remote-src]').length
 }
 
 const removeInlineImage = (source: string, contentID?: string) => {
@@ -590,10 +608,15 @@ const splitHTMLMessage = (source: string): MessageSections => {
 }
 
 function MessageContent({ message }: { message: MailMessage }) {
+  const [loadRemote, setLoadRemote] = useState(false)
   const sections = useMemo(() => message.html ? splitHTMLMessage(message.html) : splitPlainMessage(message.body), [message.body, message.html])
+  const blockedImages = useMemo(() => remoteImageCount(message.html), [message.html])
   const richPart = (html: string) => <div className="message-html" onClick={openRichLink}
-    dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? []) }} />
+    dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? [], loadRemote) }} />
   return <>
+    {blockedImages > 0 && !loadRemote && <button className="remote-image-control" type="button" onClick={() => setLoadRemote(true)}>
+      <ImageIcon size={14} /> Load {blockedImages === 1 ? 'remote image' : `${blockedImages} remote images`}
+    </button>}
     {sections.mainHTML !== undefined
       ? richPart(sections.mainHTML)
       : sections.main.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
