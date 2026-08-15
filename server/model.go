@@ -76,6 +76,8 @@ type Draft struct {
 	ConversationID string      `json:"conversationId"`
 	AccountID      string      `json:"accountId"`
 	Recipients     []Recipient `json:"recipients"`
+	CC             []Recipient `json:"cc,omitempty"`
+	BCC            []Recipient `json:"bcc,omitempty"`
 	Subject        string      `json:"subject"`
 	Body           string      `json:"body"`
 	UpdatedAt      time.Time   `json:"updatedAt"`
@@ -87,6 +89,8 @@ type OutgoingMessage struct {
 	ReplyToID      string      `json:"replyToMessageId,omitempty"`
 	AccountID      string      `json:"accountId"`
 	Recipients     []Recipient `json:"recipients"`
+	CC             []Recipient `json:"cc,omitempty"`
+	BCC            []Recipient `json:"bcc,omitempty"`
 	Subject        string      `json:"subject"`
 	Body           string      `json:"body"`
 }

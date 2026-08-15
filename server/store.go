@@ -327,7 +327,7 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 	draft.ConversationID = conversationID
 	draft.Subject = strings.TrimSpace(draft.Subject)
 	draft.Body = strings.TrimSpace(draft.Body)
-	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validRecipients(draft.Recipients) {
+	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
 		return Draft{}, errInvalid
 	}
 	draft.UpdatedAt = time.Now().UTC()
@@ -341,7 +341,7 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
-	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
+	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
 	accountAddress := ""
@@ -373,7 +373,8 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 			s.conversations[i].Preview = outgoing.Body
 			s.conversations[i].Updated = message.SentAt
 			s.drafts[outgoing.ConversationID] = Draft{ConversationID: outgoing.ConversationID, AccountID: outgoing.AccountID,
-				Recipients: append([]Recipient(nil), outgoing.Recipients...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
+				Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
+				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
 			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
@@ -391,7 +392,8 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	}
 	s.conversations = append(s.conversations, conversation)
 	s.drafts[conversation.ID] = Draft{ConversationID: conversation.ID, AccountID: outgoing.AccountID,
-		Recipients: append([]Recipient(nil), outgoing.Recipients...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
+		Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
+		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
 	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
@@ -463,6 +465,33 @@ func validRecipients(recipients []Recipient) bool {
 		seen[address] = true
 	}
 	return true
+}
+
+func validEnvelope(recipients, cc, bcc []Recipient) bool {
+	if !validRecipients(recipients) || !validOptionalRecipients(cc) || !validOptionalRecipients(bcc) || len(recipients)+len(cc)+len(bcc) > 50 {
+		return false
+	}
+	seen := make(map[string]bool, len(recipients)+len(cc)+len(bcc))
+	for _, recipient := range append(append(append([]Recipient(nil), recipients...), cc...), bcc...) {
+		address := strings.ToLower(strings.TrimSpace(recipient.Address))
+		if seen[address] {
+			return false
+		}
+		seen[address] = true
+	}
+	return true
+}
+
+func validOptionalRecipients(recipients []Recipient) bool {
+	return len(recipients) == 0 || validRecipients(recipients)
+}
+
+func recipientAddresses(recipients []Recipient) []string {
+	addresses := make([]string, 0, len(recipients))
+	for _, recipient := range recipients {
+		addresses = append(addresses, strings.ToLower(strings.TrimSpace(recipient.Address)))
+	}
+	return addresses
 }
 
 func validHeaderValue(value string) bool {

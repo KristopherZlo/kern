@@ -214,6 +214,17 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	}
 }
 
+func TestOutgoingMessageRejectsDuplicateCopyRecipient(t *testing.T) {
+	store := NewMemoryStore()
+	_, err := store.CreateOutgoing(context.Background(), developmentUserID, OutgoingMessage{
+		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, CC: []Recipient{{Address: "ALEX@example.com"}},
+	})
+	if !errors.Is(err, errInvalid) {
+		t.Fatalf("duplicate recipient error is %v", err)
+	}
+}
+
 func TestOutboxEndpointCancelsWaitingMessage(t *testing.T) {
 	sessions := NewMemorySessionManager()
 	credentials, err := sessions.Create(context.Background(), developmentUserID, "Test browser")

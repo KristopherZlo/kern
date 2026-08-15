@@ -171,7 +171,8 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		t.Fatalf("canceled message count is %d", canceledMessageCount)
 	}
 	group, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
-		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}, {Name: "Lee", Address: "lee@example.com"}},
+		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}},
+		CC: []Recipient{{Name: "Lee", Address: "lee@example.com"}}, BCC: []Recipient{{Name: "Pat", Address: "pat@example.com"}},
 		Subject: "New project", Body: "Group body",
 	})
 	if err != nil || group.ConversationID == "" || group.Message.Delivery != "waiting" {
@@ -189,7 +190,7 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM conversation_participants WHERE conversation_id = $1`, group.ConversationID).Scan(&participantCount); err != nil {
 		t.Fatal(err)
 	}
-	if participantCount != 2 {
+	if participantCount != 3 {
 		t.Fatalf("group has %d participants", participantCount)
 	}
 	sessionManager := NewPostgresSessionManager(fixture.store.pool)

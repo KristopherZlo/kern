@@ -33,6 +33,8 @@ type outboxJob struct {
 	FromName         string
 	FromAddress      string
 	Recipients       []Recipient
+	CC               []Recipient
+	BCC              []Recipient
 	Subject          string
 	Body             string
 	ReplyMessageID   string
@@ -149,7 +151,7 @@ func (worker *OutboxWorker) SendNext(ctx context.Context) (bool, error) {
 
 func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) {
 	var job outboxJob
-	var recipients []byte
+	var recipients, cc, bcc []byte
 	err := worker.pool.QueryRow(ctx, `WITH candidate AS (
 		SELECT id FROM outbox WHERE state = 'waiting' AND send_at <= now() AND message_id IS NOT NULL
 		ORDER BY send_at, id FOR UPDATE SKIP LOCKED LIMIT 1
@@ -159,7 +161,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	)
 	SELECT o.id::text, o.user_id::text, o.mail_account_id::text, o.conversation_id::text,
 		o.thread_id::text, o.message_id::text, COALESCE(t.provider_thread_id, ''),
-		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.subject, o.text_body,
+		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.cc_recipients, o.bcc_recipients, o.subject, o.text_body,
 		COALESCE(reply.message_id_header, ''), COALESCE(reply.reference_headers, '{}'::text[]), o.created_at
 	FROM claimed o
 	JOIN mail_accounts a ON a.id = o.mail_account_id
@@ -167,7 +169,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	JOIN messages m ON m.id = o.message_id
 	LEFT JOIN messages reply ON reply.id = o.reply_to_message_id`).Scan(
 		&job.ID, &job.UserID, &job.AccountID, &job.ConversationID, &job.ThreadID, &job.MessageID,
-		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &job.Subject, &job.Body,
+		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body,
 		&job.ReplyMessageID, &job.References, &job.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outboxJob{}, false, nil
@@ -179,24 +181,34 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 		_ = worker.fail(ctx, job, "invalid_recipients")
 		return outboxJob{}, true, fmt.Errorf("decode outgoing recipients: %w", err)
 	}
+	if err := json.Unmarshal(cc, &job.CC); err != nil {
+		_ = worker.fail(ctx, job, "invalid_recipients")
+		return outboxJob{}, true, fmt.Errorf("decode outgoing CC recipients: %w", err)
+	}
+	if err := json.Unmarshal(bcc, &job.BCC); err != nil {
+		_ = worker.fail(ctx, job, "invalid_recipients")
+		return outboxJob{}, true, fmt.Errorf("decode outgoing BCC recipients: %w", err)
+	}
 	return job, true, nil
 }
 
 func buildRFCMessage(job outboxJob) ([]byte, string, error) {
-	if !validHeaderValue(job.Subject) || !validMailbox(job.FromAddress) || !validDisplayName(job.FromName) || !validRecipients(job.Recipients) {
+	if !validHeaderValue(job.Subject) || !validMailbox(job.FromAddress) || !validDisplayName(job.FromName) || !validEnvelope(job.Recipients, job.CC, job.BCC) {
 		return nil, "", errInvalid
 	}
 	messageID := "<" + job.ID + "@kern.email>"
 	from := (&mail.Address{Name: job.FromName, Address: job.FromAddress}).String()
-	to := make([]string, 0, len(job.Recipients))
-	for _, recipient := range job.Recipients {
-		to = append(to, (&mail.Address{Name: strings.TrimSpace(recipient.Name), Address: strings.ToLower(strings.TrimSpace(recipient.Address))}).String())
-	}
 	var message bytes.Buffer
 	writeMailHeader(&message, "Date", job.CreatedAt.Format(time.RFC1123Z))
 	writeMailHeader(&message, "Message-ID", messageID)
 	writeMailHeader(&message, "From", from)
-	writeMailHeader(&message, "To", strings.Join(to, ", "))
+	writeMailHeader(&message, "To", formatRecipients(job.Recipients))
+	if len(job.CC) > 0 {
+		writeMailHeader(&message, "Cc", formatRecipients(job.CC))
+	}
+	if len(job.BCC) > 0 {
+		writeMailHeader(&message, "Bcc", formatRecipients(job.BCC))
+	}
 	writeMailHeader(&message, "Subject", mime.QEncoding.Encode("utf-8", job.Subject))
 	if validMessageID(job.ReplyMessageID) {
 		writeMailHeader(&message, "In-Reply-To", job.ReplyMessageID)
@@ -219,6 +231,15 @@ func buildRFCMessage(job outboxJob) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("finish outgoing body: %w", err)
 	}
 	return message.Bytes(), messageID, nil
+}
+
+func formatRecipients(recipients []Recipient) string {
+	formatted := make([]string, 0, len(recipients))
+	for _, recipient := range recipients {
+		formatted = append(formatted, (&mail.Address{Name: strings.TrimSpace(recipient.Name),
+			Address: strings.ToLower(strings.TrimSpace(recipient.Address))}).String())
+	}
+	return strings.Join(formatted, ", ")
 }
 
 func writeMailHeader(message *bytes.Buffer, name, value string) {

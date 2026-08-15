@@ -437,21 +437,24 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID string, draft Draft) (Draft, error) {
 	draft.Subject = strings.TrimSpace(draft.Subject)
 	draft.Body = strings.TrimSpace(draft.Body)
-	if conversationID == "" || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validRecipients(draft.Recipients) {
+	if conversationID == "" || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
 		return Draft{}, errInvalid
 	}
 	addresses := make([]string, 0, len(draft.Recipients))
 	for _, recipient := range draft.Recipients {
 		addresses = append(addresses, strings.ToLower(strings.TrimSpace(recipient.Address)))
 	}
+	ccAddresses := recipientAddresses(draft.CC)
+	bccAddresses := recipientAddresses(draft.BCC)
 	var savedAt time.Time
-	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, subject, text_body)
-		SELECT $1, a.id, c.id, $4, $5, $6 FROM mail_accounts a, conversations c
+	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body)
+		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8 FROM mail_accounts a, conversations c
 		WHERE a.user_id = $1 AND a.id::text = $2 AND c.user_id = $1 AND c.id::text = $3
 		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
 			mail_account_id = EXCLUDED.mail_account_id, recipient_addresses = EXCLUDED.recipient_addresses,
+			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
 			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, updated_at = now()
-		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, draft.Subject, draft.Body).Scan(&savedAt)
+		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses, draft.Subject, draft.Body).Scan(&savedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, errInvalid
 	}
@@ -467,7 +470,7 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
-	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
+	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
 	transaction, err := s.pool.Begin(ctx)
@@ -483,7 +486,8 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	}
 	conversationID := outgoing.ConversationID
 	if conversationID == "" {
-		conversationID, err = createRecipientConversation(ctx, transaction, userID, outgoing.AccountID, outgoing.Recipients)
+		participants := append(append(append([]Recipient(nil), outgoing.Recipients...), outgoing.CC...), outgoing.BCC...)
+		conversationID, err = createRecipientConversation(ctx, transaction, userID, outgoing.AccountID, participants)
 		if err != nil {
 			return OutgoingResult{}, err
 		}
@@ -530,6 +534,8 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	for _, recipient := range outgoing.Recipients {
 		addresses = append(addresses, strings.ToLower(strings.TrimSpace(recipient.Address)))
 	}
+	ccAddresses := recipientAddresses(outgoing.CC)
+	bccAddresses := recipientAddresses(outgoing.BCC)
 	var now time.Time
 	if err := transaction.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
 		return OutgoingResult{}, fmt.Errorf("get outgoing time: %w", err)
@@ -537,32 +543,41 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	sendAt := now.Add(outboxUndoWindow)
 	var messageID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO messages (
-		thread_id, mail_account_id, sender_address, recipient_addresses, subject, text_body, sent_at, received_at,
+		thread_id, mail_account_id, sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sent_at, received_at,
 		read_state, delivery_state, sender_kind, author_name
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'read', 'waiting', 'you', 'You') RETURNING id::text`,
-		threadID, outgoing.AccountID, accountAddress, addresses, outgoing.Subject, outgoing.Body, now).Scan(&messageID); err != nil {
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'read', 'waiting', 'you', 'You') RETURNING id::text`,
+		threadID, outgoing.AccountID, accountAddress, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, now).Scan(&messageID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("create outgoing message: %w", err)
 	}
 	recipientJSON, err := json.Marshal(outgoing.Recipients)
 	if err != nil {
 		return OutgoingResult{}, fmt.Errorf("encode outgoing recipients: %w", err)
 	}
+	ccJSON, err := json.Marshal(outgoing.CC)
+	if err != nil {
+		return OutgoingResult{}, fmt.Errorf("encode outgoing CC recipients: %w", err)
+	}
+	bccJSON, err := json.Marshal(outgoing.BCC)
+	if err != nil {
+		return OutgoingResult{}, fmt.Errorf("encode outgoing BCC recipients: %w", err)
+	}
 	var outboxID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO outbox (
-		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients,
+		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients, cc_recipients, bcc_recipients,
 		subject, text_body, send_at, idempotency_key, message_id
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
-		threadID, replyToID, recipientJSON, outgoing.Subject, outgoing.Body, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
+		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO drafts (
-		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, subject, text_body, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
 		mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id,
-		recipient_addresses = EXCLUDED.recipient_addresses, subject = EXCLUDED.subject,
+		recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
+		bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
 		text_body = EXCLUDED.text_body, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
-		conversationID, threadID, addresses, outgoing.Subject, outgoing.Body, now); err != nil {
+		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, now); err != nil {
 		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,

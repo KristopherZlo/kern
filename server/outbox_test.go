@@ -17,6 +17,8 @@ func TestBuildRFCMessageKeepsThreadHeaders(t *testing.T) {
 	job := outboxJob{
 		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner Example", FromAddress: "owner@example.com",
 		Recipients: []Recipient{{Name: "Alex Example", Address: "alex@example.com"}, {Name: "Sami Öster", Address: "sami@example.net"}},
+		CC:         []Recipient{{Name: "Lee", Address: "lee@example.org"}},
+		BCC:        []Recipient{{Name: "Pat", Address: "pat@example.org"}},
 		Subject:    "Project status – August", Body: "First line\nSecond line", ReplyMessageID: "<reply@example.com>",
 		References: []string{"<first@example.com>", "bad value", "<reply@example.com>"},
 		CreatedAt:  time.Date(2026, time.August, 15, 12, 30, 0, 0, time.UTC),
@@ -50,6 +52,12 @@ func TestBuildRFCMessageKeepsThreadHeaders(t *testing.T) {
 	if err != nil || len(to) != 2 {
 		t.Fatalf("recipients are %#v, error is %v", to, err)
 	}
+	if cc := message.Header.Get("Cc"); !strings.Contains(cc, "lee@example.org") {
+		t.Fatalf("CC header is %q", cc)
+	}
+	if bcc := message.Header.Get("Bcc"); !strings.Contains(bcc, "pat@example.org") {
+		t.Fatalf("BCC header is %q", bcc)
+	}
 }
 
 func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
@@ -67,6 +75,7 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	queued, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, ReplyToID: fixture.firstMessageID,
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Alex Example", Address: "alex@example.com"}},
+		CC: []Recipient{{Name: "Lee", Address: "lee@example.org"}}, BCC: []Recipient{{Name: "Pat", Address: "pat@example.org"}},
 		Subject: "Project status", Body: "Reply body",
 	})
 	if err != nil {
@@ -81,7 +90,10 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	if err != nil || !processed {
 		t.Fatalf("processed is %t, error is %v", processed, err)
 	}
-	if provider.sentAccountID != fixture.accountID || provider.sentThreadID != "provider-thread-1" || !strings.Contains(string(provider.sentRaw), "In-Reply-To: <reply@example.com>") {
+	if provider.sentAccountID != fixture.accountID || provider.sentThreadID != "provider-thread-1" ||
+		!strings.Contains(string(provider.sentRaw), "In-Reply-To: <reply@example.com>") ||
+		!strings.Contains(string(provider.sentRaw), "Cc: \"Lee\" <lee@example.org>") ||
+		!strings.Contains(string(provider.sentRaw), "Bcc: \"Pat\" <pat@example.org>") {
 		t.Fatalf("provider call used account %q, thread %q, raw %q", provider.sentAccountID, provider.sentThreadID, provider.sentRaw)
 	}
 	var outboxState, providerMessageID, deliveryState, storedMessageID string
