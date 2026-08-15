@@ -208,13 +208,15 @@ func TestConversationPinsStayInTheirFolder(t *testing.T) {
 func TestSavedDraftAppearsInConversation(t *testing.T) {
 	store := NewMemoryStore()
 	_, err := store.SaveDraft(context.Background(), developmentUserID, "antti", Draft{
-		AccountID: "school", Recipients: []Recipient{{Address: "antti.virtanen@edu.vamk.fi"}}, Subject: "TCP/IP Course", Body: "I will attend.", HTML: "<p>I will <strong>attend</strong>.</p>",
+		AccountID: "school", ThreadID: "thread-tcp", Recipients: []Recipient{{Address: "antti.virtanen@edu.vamk.fi"}}, CC: []Recipient{{Address: "teacher@example.com"}},
+		Subject: "TCP/IP Course", Body: "I will attend.", HTML: "<p>I will <strong>attend</strong>.</p>",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	conversation := testConversation(t, store, "antti")
-	if conversation.Draft != "I will attend." || conversation.DraftHTML != "<p>I will <strong>attend</strong>.</p>" {
+	if conversation.Draft != "I will attend." || conversation.DraftHTML != "<p>I will <strong>attend</strong>.</p>" || conversation.DraftAccount != "school" ||
+		conversation.DraftThread != "thread-tcp" || len(conversation.DraftCC) != 1 || conversation.DraftCC[0] != "teacher@example.com" {
 		t.Fatalf("draft is %#v", conversation)
 	}
 }

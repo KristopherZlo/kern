@@ -167,13 +167,16 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		t.Fatalf("message is %#v, error is %v", message, err)
 	}
 	draft, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
-		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Draft body", HTML: "<p>Draft <strong>body</strong></p>",
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}}, CC: []Recipient{{Address: "manager@example.com"}},
+		Subject: "Project status", Body: "Draft body", HTML: "<p>Draft <strong>body</strong></p>",
 	})
 	if err != nil || draft.ConversationID != fixture.conversationID {
 		t.Fatalf("draft is %#v, error is %v", draft, err)
 	}
 	draftedConversation, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
-	if err != nil || draftedConversation.DraftHTML != "<p>Draft <strong>body</strong></p>" {
+	if err != nil || draftedConversation.DraftHTML != "<p>Draft <strong>body</strong></p>" || draftedConversation.DraftAccount != fixture.accountID ||
+		draftedConversation.DraftThread != fixture.threadID || len(draftedConversation.DraftRecipients) != 1 || draftedConversation.DraftRecipients[0] != "alex@example.com" ||
+		len(draftedConversation.DraftCC) != 1 || draftedConversation.DraftCC[0] != "manager@example.com" || draftedConversation.DraftSubject != "Project status" {
 		t.Fatalf("drafted conversation is %#v, error is %v", draftedConversation, err)
 	}
 	account, err := fixture.store.SetAccountSignature(ctx, fixture.userID, fixture.accountID, "Emma Laine", `<strong>Emma Laine</strong><script>bad()</script>`)

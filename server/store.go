@@ -298,9 +298,8 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 		clone.Unread = unreadMessageCount(clone.Messages)
 		clone.Messages = nil
 		if draft, ok := s.drafts[conversation.ID]; ok {
-			clone.Draft = draft.Body
-			clone.DraftHTML = draft.HTML
-			clone.DraftAttachments, _ = s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
+			attachments, _ := s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
+			applyDraft(&clone, draft, attachments)
 		}
 		result = append(result, clone)
 	}
@@ -358,14 +357,25 @@ func (s *MemoryStore) Conversation(_ context.Context, userID string, id string) 
 			clone := cloneConversation(conversation)
 			clone.Unread = unreadMessageCount(clone.Messages)
 			if draft, ok := s.drafts[id]; ok {
-				clone.Draft = draft.Body
-				clone.DraftHTML = draft.HTML
-				clone.DraftAttachments, _ = s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
+				attachments, _ := s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
+				applyDraft(&clone, draft, attachments)
 			}
 			return clone, nil
 		}
 	}
 	return Conversation{}, errNotFound
+}
+
+func applyDraft(conversation *Conversation, draft Draft, attachments []Attachment) {
+	conversation.Draft = draft.Body
+	conversation.DraftHTML = draft.HTML
+	conversation.DraftAttachments = attachments
+	conversation.DraftAccount = draft.AccountID
+	conversation.DraftRecipients = recipientAddresses(draft.Recipients)
+	conversation.DraftCC = recipientAddresses(draft.CC)
+	conversation.DraftBCC = recipientAddresses(draft.BCC)
+	conversation.DraftSubject = draft.Subject
+	conversation.DraftThread = draft.ThreadID
 }
 
 func unreadMessageCount(messages []Message) int {

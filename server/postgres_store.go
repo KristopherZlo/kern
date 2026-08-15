@@ -277,13 +277,14 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 	c.updated_at, c.pinned, c.muted, c.archived, c.spam, COALESCE(c.primary_mail_account_id::text, ''),
 	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM pinned_conversations pc JOIN folders f ON f.id = pc.folder_id
 		WHERE pc.conversation_id = c.id ORDER BY f.position),
-	COALESCE((SELECT d.text_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
-	COALESCE((SELECT d.html_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
+	COALESCE(d.text_body, ''), COALESCE(d.html_body, ''),
 	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id::text, 'name', u.file_name, 'size', u.byte_size, 'type', u.content_type,
 		'inline', u.is_inline, 'contentId', CASE WHEN u.is_inline THEN 'kern-' || u.id::text ELSE '' END)
-		ORDER BY array_position(d.attachment_upload_ids, u.id)) FROM drafts d
-		JOIN attachment_uploads u ON u.id = ANY(d.attachment_upload_ids)
-		WHERE d.user_id = c.user_id AND d.conversation_id = c.id), '[]'::jsonb),
+		ORDER BY array_position(d.attachment_upload_ids, u.id)) FROM attachment_uploads u
+		WHERE u.id = ANY(d.attachment_upload_ids)), '[]'::jsonb),
+	COALESCE(d.mail_account_id::text, ''), COALESCE(d.recipient_addresses, '{}'::text[]),
+	COALESCE(d.cc_addresses, '{}'::text[]), COALESCE(d.bcc_addresses, '{}'::text[]),
+	COALESCE(d.subject, ''), COALESCE(d.thread_id::text, ''),
 	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folders f WHERE f.user_id = c.user_id
 		AND COALESCE(f.slug, '') NOT IN ('all', 'unread', 'archive', 'spam') AND (
 			EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id AND fc.conversation_id = c.id
@@ -306,7 +307,9 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 	if err := row.Scan(
 		&conversation.ID, &conversation.Name, &conversation.Address, &conversation.Initials, &conversation.Color,
 		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
-		&conversation.Spam, &conversation.Account, &conversation.PinnedFolders, &conversation.Draft, &conversation.DraftHTML, &draftAttachments, &conversation.Folders, &conversation.Unread,
+		&conversation.Spam, &conversation.Account, &conversation.PinnedFolders, &conversation.Draft, &conversation.DraftHTML, &draftAttachments,
+		&conversation.DraftAccount, &conversation.DraftRecipients, &conversation.DraftCC, &conversation.DraftBCC, &conversation.DraftSubject, &conversation.DraftThread,
+		&conversation.Folders, &conversation.Unread,
 	); err != nil {
 		return Conversation{}, err
 	}
@@ -322,6 +325,7 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 	query = strings.TrimSpace(query)
 	rows, err := s.pool.Query(ctx, `SELECT `+conversationColumns+`
 		FROM conversations c
+		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
 		WHERE c.user_id = $1
 		AND ($3 = '' OR $3 = 'all' OR EXISTS (
 			SELECT 1 FROM threads at WHERE at.conversation_id = c.id AND at.mail_account_id::text = $3
@@ -374,7 +378,9 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 
 func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Conversation, error) {
 	conversation, err := scanConversation(s.pool.QueryRow(ctx, `SELECT `+conversationColumns+`
-		FROM conversations c WHERE c.user_id = $1 AND c.id::text = $2`, userID, id))
+		FROM conversations c
+		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
+		WHERE c.user_id = $1 AND c.id::text = $2`, userID, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Conversation{}, errNotFound
 	}
@@ -706,16 +712,18 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 	ccAddresses := recipientAddresses(draft.CC)
 	bccAddresses := recipientAddresses(draft.BCC)
 	var savedAt time.Time
-	err := s.pool.QueryRow(ctx, `WITH saved AS (INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids)
-		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8, $9, $10 FROM mail_accounts a, conversations c
-		WHERE a.user_id = $1 AND a.id::text = $2 AND c.user_id = $1 AND c.id::text = $3
+	err := s.pool.QueryRow(ctx, `WITH saved AS (INSERT INTO drafts (user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids)
+		SELECT $1, a.id, c.id, t.id, $5, $6, $7, $8, $9, $10, $11 FROM mail_accounts a
+		JOIN conversations c ON c.user_id = $1 AND c.id::text = $3
+		LEFT JOIN threads t ON t.conversation_id = c.id AND t.id::text = $4
+		WHERE a.user_id = $1 AND a.id::text = $2 AND ($4 = '' OR t.id IS NOT NULL)
 		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
-			mail_account_id = EXCLUDED.mail_account_id, recipient_addresses = EXCLUDED.recipient_addresses,
+			mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id, recipient_addresses = EXCLUDED.recipient_addresses,
 			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
 			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
 			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now()
 		RETURNING updated_at), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
-			WHERE user_id = $1 AND id = ANY($10)) SELECT updated_at FROM saved`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses,
+			WHERE user_id = $1 AND id = ANY($11)) SELECT updated_at FROM saved`, userID, draft.AccountID, conversationID, draft.ThreadID, addresses, ccAddresses, bccAddresses,
 		draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs).Scan(&savedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, errInvalid

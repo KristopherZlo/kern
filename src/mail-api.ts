@@ -69,6 +69,12 @@ export type ApiConversation = {
   draft?: string
   draftHtml?: string
   draftAttachments?: ApiAttachment[]
+  draftAccountId?: string
+  draftRecipients?: string[]
+  draftCc?: string[]
+  draftBcc?: string[]
+  draftSubject?: string
+  draftThreadId?: string
   accountId: string
   folderIds: string[]
   archived?: boolean
@@ -102,6 +108,7 @@ export type RecipientInput = { name?: string; address: string }
 
 export type DraftInput = {
   accountId: string
+  threadId?: string
   recipients: RecipientInput[]
   cc?: RecipientInput[]
   bcc?: RecipientInput[]

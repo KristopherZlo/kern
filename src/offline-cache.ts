@@ -143,6 +143,12 @@ const mergeDraft = (conversation: ApiConversation, drafts: Map<string, QueuedDra
     draft: queued.body || undefined,
     draftHtml: queued.html || undefined,
     draftAttachments: conversation.draftAttachments?.filter(attachment => attachmentIds.has(attachment.id)),
+    draftAccountId: queued.accountId,
+    draftRecipients: queued.recipients.map(recipient => recipient.address),
+    draftCc: queued.cc?.map(recipient => recipient.address),
+    draftBcc: queued.bcc?.map(recipient => recipient.address),
+    draftSubject: queued.subject,
+    draftThreadId: queued.threadId,
   }
 }
 

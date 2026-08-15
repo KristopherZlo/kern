@@ -103,6 +103,12 @@ type Conversation = {
   draft?: string
   draftHTML?: string
   draftAttachments?: Attachment[]
+  draftAccount?: AccountId
+  draftRecipients?: string[]
+  draftCc?: string[]
+  draftBcc?: string[]
+  draftSubject?: string
+  draftThread?: string
   account: AccountId
   folders: FolderId[]
   archived?: boolean
@@ -699,6 +705,12 @@ const mapApiConversation = (conversation: ApiConversation, folder: FolderId = 'a
   draft: conversation.draft,
   draftHTML: conversation.draftHtml,
   draftAttachments: conversation.draftAttachments?.map(mapApiAttachment),
+  draftAccount: conversation.draftAccountId,
+  draftRecipients: conversation.draftRecipients,
+  draftCc: conversation.draftCc,
+  draftBcc: conversation.draftBcc,
+  draftSubject: conversation.draftSubject,
+  draftThread: conversation.draftThreadId,
   account: conversation.accountId,
   folders: conversation.folderIds,
   archived: conversation.archived,
@@ -876,11 +888,20 @@ export default function App() {
         setComposerText(selected.draft ?? '')
         setComposerHTML(selected.draftHTML ?? '')
         setComposerAttachments(selected.draftAttachments ?? [])
+        setComposerAccount(selected.draftAccount ?? selected.account)
+        setComposerCc(selected.draftCc?.join(', ') ?? '')
+        setComposerBcc(selected.draftBcc?.join(', ') ?? '')
+        setComposeMode((selected.draftRecipients?.length ?? 0) > 1 ? 'reply-all' : 'reply')
+        const isNewTopicDraft = Boolean(selected.draftSubject && !selected.draftThread)
+        setNewTopic(isNewTopicDraft)
+        setNewSubject(isNewTopicDraft ? selected.draftSubject ?? '' : '')
+        setShowCopies(Boolean(selected.draftCc?.length || selected.draftBcc?.length))
+        setComposerDetailsOpen(isNewTopicDraft || Boolean(selected.draftCc?.length || selected.draftBcc?.length))
         composerConversationRef.current = selected.id
       }
       activeIdRef.current = selected.id
       setActiveId(selected.id)
-      setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.account)
+      setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
       setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
         ? topic
         : selected.messages.at(-1)?.topic ?? 'all')
@@ -903,9 +924,10 @@ export default function App() {
     setConversations(items => items.some(item => item.id === detail.id)
       ? items.map(item => item.id === detail.id ? detail : item)
       : [detail, ...items])
-    setActiveTopic(topic => topic === 'all' || detail.messages.some(message => message.topic === topic)
+    const draftTopic = detail.draftThread ? detail.messages.find(message => message.threadId === detail.draftThread)?.topic : undefined
+    setActiveTopic(topic => draftTopic ?? (topic === 'all' || detail.messages.some(message => message.topic === topic)
       ? topic
-      : detail.messages.at(-1)?.topic ?? 'all')
+      : detail.messages.at(-1)?.topic ?? 'all'))
   }, [conversationQuery.data])
 
   useEffect(() => {
@@ -969,6 +991,7 @@ export default function App() {
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
+  const topicKey = topics.join('\u0000')
   const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
   const recipientSuggestions = useMemo(() => {
     const query = newMail.recipientQuery.trim().toLowerCase()
@@ -1051,20 +1074,24 @@ export default function App() {
     activeIdRef.current = id
     composerConversationRef.current = id
     setActiveId(id)
-    setActiveTopic(conversation.messages.at(-1)?.topic ?? 'all')
+    setActiveTopic(conversation.draftThread
+      ? conversation.messages.find(message => message.threadId === conversation.draftThread)?.topic ?? conversation.messages.at(-1)?.topic ?? 'all'
+      : conversation.messages.at(-1)?.topic ?? 'all')
     setComposerText(conversation.draft ?? '')
     setComposerHTML(conversation.draftHTML ?? '')
     setComposerAttachments(conversation.draftAttachments ?? [])
     setComposerInsertImage(null)
-    setComposerAccount(conversation.account)
-    setNewTopic(false)
-    setComposeMode('reply')
-    setComposerCc('')
-    setComposerBcc('')
-    setShowCopies(false)
+    setComposerAccount(conversation.draftAccount ?? conversation.account)
+    const isNewTopicDraft = Boolean(conversation.draftSubject && !conversation.draftThread)
+    setNewTopic(isNewTopicDraft)
+    setNewSubject(isNewTopicDraft ? conversation.draftSubject ?? '' : '')
+    setComposeMode((conversation.draftRecipients?.length ?? 0) > 1 ? 'reply-all' : 'reply')
+    setComposerCc(conversation.draftCc?.join(', ') ?? '')
+    setComposerBcc(conversation.draftBcc?.join(', ') ?? '')
+    setShowCopies(Boolean(conversation.draftCc?.length || conversation.draftBcc?.length))
     setFilesOpen(false)
     setFileFilter('files')
-    setComposerDetailsOpen(false)
+    setComposerDetailsOpen(isNewTopicDraft || Boolean(conversation.draftCc?.length || conversation.draftBcc?.length))
     setFormattingOpen(false)
     setConversationMenuOpen(false)
     setConversationSearchOpen(false)
@@ -1203,7 +1230,7 @@ export default function App() {
       if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
         const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
         await mailApi.saveDraft(targetConversationID, {
-          accountId: composerAccount, recipients: composerDraftRecipients, cc: composerCC, bcc: composerBCC,
+          accountId: composerAccount, threadId: newTopic ? undefined : activeReplyTarget?.threadId, recipients: composerDraftRecipients, cc: composerCC, bcc: composerBCC,
           subject, body: composerText, html: composerHTML,
           attachmentIds: nextComposerAttachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
         })
@@ -1242,6 +1269,7 @@ export default function App() {
         try {
           await mailApi.saveDraft(conversationId, {
             accountId: composerAccount,
+            threadId: newTopic ? undefined : activeReplyTarget?.threadId,
             recipients: composerDraftRecipients,
             cc: composerCC,
             bcc: composerBCC,
@@ -1250,14 +1278,22 @@ export default function App() {
             html: composerHTML,
             attachmentIds: attachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
           })
-          updateConversation(conversationId, { draftAttachments: attachments })
+          updateConversation(conversationId, {
+            draftAttachments: attachments,
+            draftAccount: composerAccount,
+            draftRecipients: composerDraftRecipients.map(recipient => recipient.address),
+            draftCc: composerCC.map(recipient => recipient.address),
+            draftBcc: composerBCC.map(recipient => recipient.address),
+            draftSubject: subject,
+            draftThread: newTopic ? undefined : activeReplyTarget?.threadId,
+          })
         } catch (error) {
           setSyncError(apiErrorMessage(error))
         }
       })
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.draft, activeConversation.id, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topics])
+  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topicKey])
 
   const openNewMail = () => {
     setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })

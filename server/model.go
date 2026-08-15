@@ -65,6 +65,12 @@ type Conversation struct {
 	Draft            string       `json:"draft,omitempty"`
 	DraftHTML        string       `json:"draftHtml,omitempty"`
 	DraftAttachments []Attachment `json:"draftAttachments,omitempty"`
+	DraftAccount     string       `json:"draftAccountId,omitempty"`
+	DraftRecipients  []string     `json:"draftRecipients,omitempty"`
+	DraftCC          []string     `json:"draftCc,omitempty"`
+	DraftBCC         []string     `json:"draftBcc,omitempty"`
+	DraftSubject     string       `json:"draftSubject,omitempty"`
+	DraftThread      string       `json:"draftThreadId,omitempty"`
 	Account          string       `json:"accountId"`
 	Folders          []string     `json:"folderIds"`
 	Archived         bool         `json:"archived,omitempty"`
@@ -94,6 +100,7 @@ type Recipient struct {
 
 type Draft struct {
 	ConversationID string      `json:"conversationId"`
+	ThreadID       string      `json:"threadId,omitempty"`
 	AccountID      string      `json:"accountId"`
 	Recipients     []Recipient `json:"recipients"`
 	CC             []Recipient `json:"cc,omitempty"`
