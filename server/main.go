@@ -29,19 +29,31 @@ func main() {
 	if address == "" {
 		address = "127.0.0.1:8080"
 	}
+	webRoot := os.Getenv("KERN_WEB_ROOT")
+	if os.Getenv("KERN_ENV") == "production" && webRoot == "" {
+		logger.Error("web setup failed", "error", "KERN_WEB_ROOT is required in production")
+		services.close()
+		os.Exit(1)
+	}
+	handler, err := newWebHandler(NewAPI(services.store, services.sessions, services.google, APIOptions{
+		AllowDevelopmentAuth: os.Getenv("KERN_ENV") == "development",
+		SecureCookies:        os.Getenv("KERN_ENV") == "production",
+		TriggerAccountSync:   services.triggerSync,
+		TriggerOutbox:        services.triggerOutbox,
+		ProviderActions:      services.providerActions,
+		PushSubscriptions:    services.pushSubscriptions,
+	}, logger), webRoot)
+	if err != nil {
+		logger.Error("web setup failed", "error", err)
+		services.close()
+		os.Exit(1)
+	}
 	server := &http.Server{
-		Addr: address,
-		Handler: NewAPI(services.store, services.sessions, services.google, APIOptions{
-			AllowDevelopmentAuth: os.Getenv("KERN_ENV") == "development",
-			SecureCookies:        os.Getenv("KERN_ENV") == "production",
-			TriggerAccountSync:   services.triggerSync,
-			TriggerOutbox:        services.triggerOutbox,
-			ProviderActions:      services.providerActions,
-			PushSubscriptions:    services.pushSubscriptions,
-		}, logger),
+		Addr:              address,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
 	if services.gmailSyncer != nil {

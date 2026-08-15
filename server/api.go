@@ -657,6 +657,7 @@ func (api *API) events(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusInternalServerError, "stream_unavailable", "Live updates are unavailable.")
 		return
 	}
+	_ = http.NewResponseController(writer).SetWriteDeadline(time.Time{})
 	writer.Header().Set("Content-Type", "text/event-stream")
 	writer.Header().Set("Cache-Control", "no-cache")
 	writer.Header().Set("Connection", "keep-alive")
