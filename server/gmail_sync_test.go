@@ -40,7 +40,7 @@ func (provider *fakeMailProvider) ListHistory(_ context.Context, _, cursor, _ st
 	return history, nil
 }
 
-func (*fakeMailProvider) ModifyMessage(context.Context, string, string, []string, []string) error {
+func (*fakeMailProvider) ModifyMessages(context.Context, string, []string, []string, []string) error {
 	return nil
 }
 

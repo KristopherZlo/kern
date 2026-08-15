@@ -35,6 +35,7 @@ func main() {
 			AllowDevelopmentAuth: os.Getenv("KERN_ENV") == "development",
 			SecureCookies:        os.Getenv("KERN_ENV") == "production",
 			TriggerAccountSync:   services.triggerSync,
+			ProviderActions:      services.providerActions,
 		}, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -60,13 +61,14 @@ func main() {
 }
 
 type applicationServices struct {
-	store       Store
-	sessions    *SessionManager
-	google      *GoogleOAuth
-	gmailSyncer *GmailSyncer
-	triggerSync func(string)
-	close       func()
-	persistence string
+	store           Store
+	sessions        *SessionManager
+	google          *GoogleOAuth
+	gmailSyncer     *GmailSyncer
+	providerActions *ProviderActions
+	triggerSync     func(string)
+	close           func()
+	persistence     string
 }
 
 func configuredServices(ctx context.Context, logger *slog.Logger) (applicationServices, error) {
@@ -119,6 +121,7 @@ func configuredServices(ctx context.Context, logger *slog.Logger) (applicationSe
 	services := applicationServices{store: store, sessions: NewPostgresSessionManager(pool), google: google, close: closePool, persistence: "postgresql"}
 	if gmail != nil {
 		services.gmailSyncer = NewGmailSyncer(pool, gmail, store, logger, syncMessageLimit())
+		services.providerActions = NewProviderActions(pool, gmail)
 		services.triggerSync = services.gmailSyncer.Trigger
 	}
 	return services, nil

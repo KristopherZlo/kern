@@ -171,12 +171,12 @@ func mapKeys(values map[string]bool) []string {
 	return result
 }
 
-func (provider *GmailProvider) ModifyMessage(ctx context.Context, accountID, messageID string, addLabels, removeLabels []string) error {
-	if messageID == "" || (len(addLabels) == 0 && len(removeLabels) == 0) {
+func (provider *GmailProvider) ModifyMessages(ctx context.Context, accountID string, messageIDs, addLabels, removeLabels []string) error {
+	if len(messageIDs) == 0 || len(messageIDs) > 1000 || (len(addLabels) == 0 && len(removeLabels) == 0) {
 		return errInvalid
 	}
-	body := map[string][]string{"addLabelIds": addLabels, "removeLabelIds": removeLabels}
-	return provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/"+url.PathEscape(messageID)+"/modify", nil, body, nil)
+	body := map[string][]string{"ids": messageIDs, "addLabelIds": addLabels, "removeLabelIds": removeLabels}
+	return provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/batchModify", nil, body, nil)
 }
 
 func (provider *GmailProvider) SendMessage(ctx context.Context, accountID, threadID string, raw []byte) (ProviderSentMessage, error) {

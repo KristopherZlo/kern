@@ -75,7 +75,7 @@ type MailProvider interface {
 	ListMessages(context.Context, string, string, int) (ProviderMessagePage, error)
 	GetMessage(context.Context, string, string) (ProviderMessage, error)
 	ListHistory(context.Context, string, string, string) (ProviderHistoryPage, error)
-	ModifyMessage(context.Context, string, string, []string, []string) error
+	ModifyMessages(context.Context, string, []string, []string, []string) error
 	SendMessage(context.Context, string, string, []byte) (ProviderSentMessage, error)
 	GetAttachment(context.Context, string, string, string) ([]byte, error)
 }

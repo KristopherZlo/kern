@@ -71,9 +71,9 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 				map[string]any{"labelsRemoved": []any{map[string]any{"message": map[string]string{"id": "m1", "threadId": "t1"}}}},
 				map[string]any{"messagesDeleted": []any{map[string]any{"message": map[string]string{"id": "m3", "threadId": "t3"}}}},
 			}})
-		case "/gmail/v1/users/me/messages/m1/modify":
+		case "/gmail/v1/users/me/messages/batchModify":
 			var body map[string][]string
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil || len(body["removeLabelIds"]) != 1 {
+			if err := json.NewDecoder(request.Body).Decode(&body); err != nil || len(body["ids"]) != 1 || len(body["removeLabelIds"]) != 1 {
 				t.Error("modify request is invalid")
 			}
 			writeTestJSON(writer, map[string]string{"id": "m1"})
@@ -124,7 +124,7 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	if _, err := provider.ListHistory(t.Context(), fixture.accountID, "expired", ""); err != errProviderCursor {
 		t.Fatalf("expired cursor error is %v", err)
 	}
-	if err := provider.ModifyMessage(t.Context(), fixture.accountID, "m1", nil, []string{"UNREAD"}); err != nil {
+	if err := provider.ModifyMessages(t.Context(), fixture.accountID, []string{"m1"}, nil, []string{"UNREAD"}); err != nil {
 		t.Fatal(err)
 	}
 	sent, err := provider.SendMessage(t.Context(), fixture.accountID, "t1", []byte("Subject: Test\r\n\r\nBody"))

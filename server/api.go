@@ -35,6 +35,7 @@ type APIOptions struct {
 	AllowDevelopmentAuth bool
 	SecureCookies        bool
 	TriggerAccountSync   func(string)
+	ProviderActions      *ProviderActions
 }
 
 type sessionContextKey struct{}
@@ -293,6 +294,12 @@ func (api *API) patchConversation(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide one conversation state.")
 		return
 	}
+	if api.options.ProviderActions != nil {
+		if err := api.options.ProviderActions.PatchConversation(request.Context(), requestSession(request).UserID, request.PathValue("id"), patch); err != nil {
+			api.writeStoreError(writer, err)
+			return
+		}
+	}
 	conversation, err := api.store.PatchConversation(request.Context(), requestSession(request).UserID, request.PathValue("id"), patch)
 	if err != nil {
 		api.writeStoreError(writer, err)
@@ -308,6 +315,12 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 	if err := decodeJSON(writer, request, &input); err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
+	}
+	if api.options.ProviderActions != nil {
+		if err := api.options.ProviderActions.SetReadState(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.State); err != nil {
+			api.writeStoreError(writer, err)
+			return
+		}
 	}
 	message, err := api.store.SetReadState(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.State)
 	if err != nil {
@@ -452,6 +465,8 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusNotFound, "not_found", "The requested item does not exist.")
 	case errors.Is(err, errInvalid):
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Check the submitted values.")
+	case errors.Is(err, errProviderAuthorization):
+		writeError(writer, http.StatusConflict, "provider_authorization", "Reconnect the email account and try again.")
 	default:
 		api.logger.Error("request failed", "error", err)
 		writeError(writer, http.StatusInternalServerError, "internal_error", "The request failed.")
