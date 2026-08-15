@@ -546,6 +546,63 @@ const openRichLink = (event: React.MouseEvent<HTMLDivElement>) => {
   window.open(link.href, '_blank', 'noopener,noreferrer')
 }
 
+type MessageSections = {
+  main: string[]
+  quoted: string[]
+  signature: string[]
+  mainHTML?: string
+  quotedHTML?: string
+  signatureHTML?: string
+}
+
+const splitPlainMessage = (body: string[]): MessageSections => {
+  const quoteIndex = body.findIndex(line => /^\s*>/.test(line) || /^On .{3,} wrote:\s*$/i.test(line.trim()) ||
+    /^-{2,}\s*Original Message\s*-{2,}$/i.test(line.trim()))
+  const signatureIndex = body.findIndex((line, index) => index > 0 && (/^--\s*$/.test(line) ||
+    /^Sent from my\b/i.test(line.trim()) || /^Get Outlook for\b/i.test(line.trim())))
+  const hasSignature = signatureIndex >= 0 && (quoteIndex < 0 || signatureIndex < quoteIndex)
+  const mainEnd = Math.min(quoteIndex < 0 ? body.length : quoteIndex, hasSignature ? signatureIndex : body.length)
+  return {
+    main: body.slice(0, mainEnd),
+    signature: hasSignature ? body.slice(signatureIndex, quoteIndex < 0 ? body.length : quoteIndex) : [],
+    quoted: quoteIndex < 0 ? [] : body.slice(quoteIndex),
+  }
+}
+
+const extractHTMLSection = (document: Document, selector: string) => {
+  const elements = Array.from(document.body.querySelectorAll<HTMLElement>(selector))
+    .filter(element => !element.parentElement?.closest(selector))
+  const html = elements.map(element => element.outerHTML).join('')
+  elements.forEach(element => element.remove())
+  return html
+}
+
+const splitHTMLMessage = (source: string): MessageSections => {
+  const document = new DOMParser().parseFromString(source, 'text/html')
+  const quotedHTML = extractHTMLSection(document, '[data-kern-section="quoted"], blockquote')
+  const signatureHTML = extractHTMLSection(document, '[data-kern-section="signature"]')
+  return { main: [], quoted: [], signature: [], mainHTML: document.body.innerHTML, quotedHTML, signatureHTML }
+}
+
+function MessageContent({ message }: { message: MailMessage }) {
+  const sections = useMemo(() => message.html ? splitHTMLMessage(message.html) : splitPlainMessage(message.body), [message.body, message.html])
+  const richPart = (html: string) => <div className="message-html" onClick={openRichLink}
+    dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? []) }} />
+  return <>
+    {sections.mainHTML !== undefined
+      ? richPart(sections.mainHTML)
+      : sections.main.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+    {(sections.signatureHTML || sections.signature.length > 0) && <details className="collapsed-email-section">
+      <summary>Show signature</summary>
+      {sections.signatureHTML ? richPart(sections.signatureHTML) : sections.signature.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+    </details>}
+    {(sections.quotedHTML || sections.quoted.length > 0) && <details className="collapsed-email-section quoted-section">
+      <summary>Show quoted text</summary>
+      {sections.quotedHTML ? richPart(sections.quotedHTML) : sections.quoted.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+    </details>}
+  </>
+}
+
 const linksFromMessage = (message: MailMessage): SharedLink[] => {
   const links = new Map<string, string>()
   const add = (href: string, label = '') => {
@@ -1692,9 +1749,7 @@ export default function App() {
                       </div>
                     )}
                     <div className="message-body">
-                      {message.html
-                        ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: hydrateInlineImages(message.html, message.attachments ?? []) }} />
-                        : message.body.map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}
+                      <MessageContent message={message} />
                       {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                     {metadataId === message.id && (
