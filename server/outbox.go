@@ -104,7 +104,10 @@ func (worker *OutboxWorker) Run(ctx context.Context) {
 
 func (worker *OutboxWorker) cleanupExpiredAttachments(ctx context.Context) {
 	if _, err := worker.pool.Exec(ctx, `DELETE FROM attachment_uploads WHERE id IN (
-		SELECT id FROM attachment_uploads WHERE expires_at <= now() ORDER BY expires_at LIMIT 100
+		SELECT u.id FROM attachment_uploads u WHERE u.expires_at <= now()
+		AND NOT EXISTS (SELECT 1 FROM drafts d WHERE u.id = ANY(d.attachment_upload_ids))
+		AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.state IN ('waiting', 'sending') AND u.id = ANY(o.attachment_upload_ids))
+		ORDER BY u.expires_at LIMIT 100
 	)`); err != nil && !errors.Is(err, context.Canceled) {
 		worker.logger.Warn("Expired attachment uploads could not be removed", "error", err)
 	}
@@ -229,7 +232,7 @@ func (worker *OutboxWorker) loadAttachments(ctx context.Context, job outboxJob) 
 		return nil, nil
 	}
 	rows, err := worker.pool.Query(ctx, `SELECT id::text, file_name, byte_size, content_type, content
-		FROM attachment_uploads WHERE user_id::text = $1 AND id::text = ANY($2) AND expires_at > now()`, job.UserID, job.AttachmentIDs)
+		FROM attachment_uploads WHERE user_id::text = $1 AND id::text = ANY($2)`, job.UserID, job.AttachmentIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load outgoing attachments: %w", err)
 	}

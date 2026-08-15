@@ -180,7 +180,7 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 	COALESCE((SELECT d.html_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
 	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id::text, 'name', u.file_name, 'size', u.byte_size, 'type', u.content_type)
 		ORDER BY array_position(d.attachment_upload_ids, u.id)) FROM drafts d
-		JOIN attachment_uploads u ON u.id = ANY(d.attachment_upload_ids) AND u.expires_at > now()
+		JOIN attachment_uploads u ON u.id = ANY(d.attachment_upload_ids)
 		WHERE d.user_id = c.user_id AND d.conversation_id = c.id), '[]'::jsonb),
 	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folder_conversations fc
 		JOIN folders f ON f.id = fc.folder_id WHERE fc.conversation_id = c.id AND fc.assignment = 'include' ORDER BY f.position),
@@ -454,7 +454,10 @@ func (s *PostgresStore) CreateAttachmentUpload(ctx context.Context, userID, name
 		return Attachment{}, errInvalid
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM attachment_uploads WHERE id IN (
-		SELECT id FROM attachment_uploads WHERE expires_at <= now() ORDER BY expires_at LIMIT 100
+		SELECT u.id FROM attachment_uploads u WHERE u.expires_at <= now()
+		AND NOT EXISTS (SELECT 1 FROM drafts d WHERE u.id = ANY(d.attachment_upload_ids))
+		AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.state IN ('waiting', 'sending') AND u.id = ANY(o.attachment_upload_ids))
+		ORDER BY u.expires_at LIMIT 100
 	)`); err != nil {
 		return Attachment{}, fmt.Errorf("remove expired attachment uploads: %w", err)
 	}
@@ -484,7 +487,10 @@ func loadAttachmentMetadata(ctx context.Context, queryer attachmentQueryer, user
 		return nil, nil
 	}
 	rows, err := queryer.Query(ctx, `SELECT id::text, file_name, byte_size, content_type FROM attachment_uploads
-		WHERE user_id::text = $1 AND id::text = ANY($2) AND expires_at > now()`, userID, ids)
+		WHERE user_id::text = $1 AND id::text = ANY($2) AND (expires_at > now() OR EXISTS (
+			SELECT 1 FROM drafts d WHERE d.user_id = attachment_uploads.user_id
+			AND attachment_uploads.id = ANY(d.attachment_upload_ids)
+		))`, userID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("load attachment uploads: %w", err)
 	}
@@ -532,7 +538,7 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 	ccAddresses := recipientAddresses(draft.CC)
 	bccAddresses := recipientAddresses(draft.BCC)
 	var savedAt time.Time
-	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids)
+	err := s.pool.QueryRow(ctx, `WITH saved AS (INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids)
 		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8, $9, $10 FROM mail_accounts a, conversations c
 		WHERE a.user_id = $1 AND a.id::text = $2 AND c.user_id = $1 AND c.id::text = $3
 		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
@@ -540,7 +546,8 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
 			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
 			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now()
-		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses,
+		RETURNING updated_at), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
+			WHERE user_id = $1 AND id = ANY($10)) SELECT updated_at FROM saved`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses,
 		draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs).Scan(&savedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, errInvalid
@@ -572,6 +579,10 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	attachments, err := loadAttachmentMetadata(ctx, transaction, userID, outgoing.AttachmentIDs)
 	if err != nil {
 		return OutgoingResult{}, err
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
+		WHERE user_id = $1 AND id = ANY($2)`, userID, outgoing.AttachmentIDs); err != nil {
+		return OutgoingResult{}, fmt.Errorf("retain outgoing attachments: %w", err)
 	}
 	var accountAddress string
 	if err := transaction.QueryRow(ctx, `SELECT address FROM mail_accounts WHERE user_id = $1 AND id::text = $2`, userID, outgoing.AccountID).Scan(&accountAddress); errors.Is(err, pgx.ErrNoRows) {

@@ -28,7 +28,7 @@ func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attac
 		COALESCE(m.provider_message_id, ''), a.provider_attachment_id, ma.provider, a.upload_id IS NOT NULL, u.content
 		FROM attachments a JOIN messages m ON m.id = a.message_id JOIN threads t ON t.id = m.thread_id
 		JOIN conversations c ON c.id = t.conversation_id JOIN mail_accounts ma ON ma.id = m.mail_account_id
-		LEFT JOIN attachment_uploads u ON u.id = a.upload_id AND u.expires_at > now()
+		LEFT JOIN attachment_uploads u ON u.id = a.upload_id
 		WHERE c.user_id = $1 AND a.id::text = $2 AND m.deleted_at IS NULL`, userID, attachmentID).Scan(
 		&result.Name, &result.Type, &expectedSize, &accountID, &providerMessageID, &providerAttachmentID, &providerName, &hasUpload, &localData)
 	if errors.Is(err, pgx.ErrNoRows) {

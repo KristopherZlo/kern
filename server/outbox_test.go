@@ -183,6 +183,9 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	if _, err := fixture.store.pool.Exec(ctx, `UPDATE outbox SET send_at = now() - interval '1 second' WHERE id = $1`, queued.OutboxID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE attachment_uploads SET expires_at = now() - interval '1 second' WHERE id = $1`, upload.ID); err != nil {
+		t.Fatal(err)
+	}
 	provider := &fakeMailProvider{sendResult: ProviderSentMessage{ID: "sent-message-1", ThreadID: "provider-thread-1", LabelIDs: []string{"SENT"}}}
 	worker := NewOutboxWorker(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	processed, err := worker.SendNext(ctx)
@@ -282,5 +285,39 @@ func TestOutboxWorkerRemovesExpiredAttachmentUploads(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("expired upload count is %d", count)
+	}
+	referenced, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.SaveDraft(t.Context(), fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Draft", Body: "Body",
+		AttachmentIDs: []string{referenced.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(t.Context(), `UPDATE attachment_uploads SET expires_at = now() - interval '1 second' WHERE id = $1`, referenced.ID); err != nil {
+		t.Fatal(err)
+	}
+	worker.cleanupExpiredAttachments(t.Context())
+	var expiresAt time.Time
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT expires_at FROM attachment_uploads WHERE id = $1`, referenced.ID).Scan(&expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := fixture.store.Conversation(t.Context(), fixture.userID, fixture.conversationID)
+	if err != nil || len(conversation.DraftAttachments) != 1 || conversation.DraftAttachments[0].ID != referenced.ID {
+		t.Fatalf("retained draft attachments are %#v, expiry is %v, error is %v", conversation.DraftAttachments, expiresAt, err)
+	}
+	if _, err := fixture.store.SaveDraft(t.Context(), fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Draft", Body: "Updated body",
+		AttachmentIDs: []string{referenced.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT expires_at FROM attachment_uploads WHERE id = $1`, referenced.ID).Scan(&expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	if !expiresAt.After(time.Now().UTC().Add(23 * time.Hour)) {
+		t.Fatalf("refreshed expiry is %v", expiresAt)
 	}
 }
