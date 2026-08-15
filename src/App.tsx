@@ -746,6 +746,7 @@ export default function App() {
   const newMailFileInput = useRef<HTMLInputElement>(null)
   const newMailImageInput = useRef<HTMLInputElement>(null)
   const activeIdRef = useRef(activeId)
+  const composerConversationRef = useRef('')
   const draftSaveChain = useRef(Promise.resolve())
   const mailboxQuery = useQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
@@ -805,10 +806,11 @@ export default function App() {
         const detail = current.find(conversation => conversation.id === summary.id)
         return detail ? { ...summary, messages: detail.messages } : summary
       }))
-      if (selected.id !== activeId) {
+      if (composerConversationRef.current !== selected.id) {
         setComposerText(selected.draft ?? '')
         setComposerHTML(selected.draftHTML ?? '')
         setComposerAttachments(selected.draftAttachments ?? [])
+        composerConversationRef.current = selected.id
       }
       activeIdRef.current = selected.id
       setActiveId(selected.id)
@@ -847,6 +849,23 @@ export default function App() {
       void conversationQuery.refetch()
     })
   }, [activeId, mailboxQuery.data?.offline, mailboxQuery.isSuccess])
+
+  useEffect(() => {
+    const reconnect = () => void mailboxQuery.refetch()
+    window.addEventListener('online', reconnect)
+    return () => window.removeEventListener('online', reconnect)
+  }, [])
+
+  useEffect(() => {
+    if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
+    void mailApi.flushDrafts()
+      .then(count => {
+        if (count === 0) return
+        void mailboxQuery.refetch()
+        void conversationQuery.refetch()
+      })
+      .catch(error => setSyncError(apiErrorMessage(error)))
+  }, [mailboxQuery.data?.offline, mailboxQuery.isSuccess])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
@@ -930,6 +949,7 @@ export default function App() {
     const conversation = conversations.find(item => item.id === id)
     if (!conversation) return
     activeIdRef.current = id
+    composerConversationRef.current = id
     setActiveId(id)
     setActiveTopic(conversation.messages.at(-1)?.topic ?? 'all')
     setComposerText(conversation.draft ?? '')
@@ -974,7 +994,6 @@ export default function App() {
   }
 
   const updateConversation = (id: string, change: Partial<Conversation>) => {
-    setConversations(items => items.map(item => item.id === id ? { ...item, ...change } : item))
     const patch = {
       ...(change.pinned !== undefined ? { pinned: change.pinned } : {}),
       ...(change.muted !== undefined ? { muted: change.muted } : {}),
@@ -982,10 +1001,19 @@ export default function App() {
       ...(change.spam !== undefined ? { spam: change.spam } : {}),
       ...(change.folders !== undefined ? { folderIds: change.folders } : {}),
     }
+    if (Object.keys(patch).length > 0 && mailboxQuery.data?.offline) {
+      setSyncError('This action needs a connection. Offline drafts remain available.')
+      return
+    }
+    setConversations(items => items.map(item => item.id === id ? { ...item, ...change } : item))
     if (Object.keys(patch).length > 0) runServerMutation(() => mailApi.patchConversation(id, patch))
   }
 
   const togglePinned = (id: string) => {
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Pin changes need a connection. Offline drafts remain available.')
+      return
+    }
     const conversation = conversations.find(item => item.id === id)
     if (!conversation) return
     const pinFolder = activeFolder === 'everything' ? 'all' : activeFolder
@@ -1027,6 +1055,11 @@ export default function App() {
       ? inline ? composerImageInput.current : composerFileInput.current
       : inline ? newMailImageInput.current : newMailFileInput.current
     const resetInput = () => { if (input) input.value = '' }
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Attachments need a connection. The draft text remains available offline.')
+      resetInput()
+      return
+    }
     const existing = target === 'composer' ? composerAttachments : newMail.attachments
     const totalBytes = existing.reduce((sum, attachment) => sum + (attachment.bytes ?? 0), 0)
       + files.reduce((sum, file) => sum + file.size, 0)
@@ -1204,6 +1237,10 @@ export default function App() {
   }
 
   const saveConversationFolders = () => {
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Folder changes need a connection. Offline drafts remain available.')
+      return
+    }
     updateConversation(activeConversation.id, { folders: folderSelection })
     setFolderManagerOpen(false)
   }
@@ -1211,6 +1248,10 @@ export default function App() {
   const createFolder = async (event: FormEvent) => {
     event.preventDefault()
     if (!folderDraft.name.trim()) return
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Creating a folder needs a connection.')
+      return
+    }
     let id = `custom-${Date.now()}` as FolderId
     if (mailboxQuery.isSuccess) {
       try {
@@ -1308,6 +1349,10 @@ export default function App() {
 
   const confirmSend = async () => {
     if (!sendReview || sendSubmitting) return
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Sending needs a connection. The message remains in the review.')
+      return
+    }
     const review = sendReview
     const source = conversations.find(conversation => conversation.id === review.conversationId) ?? review.conversationTemplate
     if (!source) return
@@ -1374,6 +1419,7 @@ export default function App() {
       setPendingSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))
       setActiveTopic(queuedMessage.topic)
       activeIdRef.current = targetID
+      composerConversationRef.current = targetID
       setActiveId(targetID)
       setMobilePane('conversation')
       setComposerText('')
@@ -1467,6 +1513,10 @@ export default function App() {
   }, [pendingSend])
 
   const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) => {
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Read status changes need a connection. The message remains unchanged.')
+      return
+    }
     setConversations(items => items.map(item => item.id === conversationId
       ? { ...item, messages: item.messages.map(message => message.id === messageId ? { ...message, readState } : message) }
       : item))
@@ -1573,6 +1623,10 @@ export default function App() {
   }
 
   const markVisibleRead = () => {
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Read status changes need a connection. The messages remain unchanged.')
+      return
+    }
     const visibleIds = new Set(topicMessages.filter(message => message.sender === 'them').map(message => message.id))
     setConversations(items => items.map(item => item.id === activeConversation.id
       ? { ...item, messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }

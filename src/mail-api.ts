@@ -1,4 +1,16 @@
-import { cacheConversation, cachedConversation, cacheMailbox, cachedMailbox, mailboxCacheKey } from './offline-cache'
+import {
+  cacheConversation,
+  cachedConversation,
+  cacheMailbox,
+  cachedMailbox,
+  mailboxCacheKey,
+  mergeQueuedConversationDraft,
+  mergeQueuedMailboxDrafts,
+  queueDraft,
+  queuedDraft,
+  queuedDrafts,
+  removeQueuedDraft,
+} from './offline-cache'
 
 export type ApiAccount = {
   id: string
@@ -82,6 +94,17 @@ export type ApiMailbox = {
 }
 
 export type RecipientInput = { name?: string; address: string }
+
+export type DraftInput = {
+  accountId: string
+  recipients: RecipientInput[]
+  cc?: RecipientInput[]
+  bcc?: RecipientInput[]
+  subject: string
+  body: string
+  html?: string
+  attachmentIds?: string[]
+}
 
 export type OutgoingInput = {
   conversationId?: string
@@ -199,12 +222,13 @@ export const mailApi = {
       ])
       const mailbox: ApiMailbox = { accounts, folders, conversations }
       void cacheMailbox(cacheKey, mailbox).catch(() => undefined)
-      return mailbox
+      return mergeQueuedMailboxDrafts(mailbox).catch(() => mailbox)
     } catch (error) {
       if (!(error instanceof MailApiError) || error.status !== 0) throw error
       const mailbox = await cachedMailbox(cacheKey).catch(() => undefined)
       if (!mailbox) throw error
-      return { ...mailbox, offline: true }
+      const merged = await mergeQueuedMailboxDrafts(mailbox).catch(() => mailbox)
+      return { ...merged, offline: true }
     }
   },
 
@@ -240,12 +264,12 @@ export const mailApi = {
     try {
       const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`)
       void cacheConversation(conversation).catch(() => undefined)
-      return conversation
+      return mergeQueuedConversationDraft(conversation).catch(() => conversation)
     } catch (error) {
       if (!(error instanceof MailApiError) || error.status !== 0) throw error
       const conversation = await cachedConversation(id).catch(() => undefined)
       if (!conversation) throw error
-      return conversation
+      return mergeQueuedConversationDraft(conversation).catch(() => conversation)
     }
   },
 
@@ -261,8 +285,31 @@ export const mailApi = {
     return request<{ source: string }>(`/api/v1/messages/${encodeURIComponent(id)}/original`)
   },
 
-  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string; html?: string; attachmentIds?: string[] }) {
-    return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
+  async saveDraft(conversationId: string, draft: DraftInput) {
+    const previous = await queuedDraft(conversationId).catch(() => undefined)
+    try {
+      const result = await request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
+      if (previous) await removeQueuedDraft(conversationId, previous.revision).catch(() => undefined)
+      return result
+    } catch (error) {
+      if (!(error instanceof MailApiError) || error.status !== 0) throw error
+      try {
+        await queueDraft(conversationId, draft)
+      } catch {
+        throw new MailApiError('The draft could not be saved on this device.', 0)
+      }
+      return { offline: true }
+    }
+  },
+
+  async flushDrafts() {
+    let synchronized = 0
+    for (const draft of await queuedDrafts().catch(() => [])) {
+      await request(`/api/v1/drafts/${encodeURIComponent(draft.key)}`, jsonRequest('PUT', draft.value))
+      await removeQueuedDraft(draft.key, draft.revision)
+      synchronized += 1
+    }
+    return synchronized
   },
 
   uploadAttachment(file: File, inline = false) {
