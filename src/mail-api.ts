@@ -342,8 +342,12 @@ export const mailApi = {
     return request<{ source: string }>(`/api/v1/messages/${encodeURIComponent(id)}/original`)
   },
 
-  async saveDraft(conversationId: string, draft: DraftInput) {
+  async saveDraft(conversationId: string, draft: DraftInput, offline = false) {
     const previous = await queuedDraft(conversationId).catch(() => undefined)
+    if (offline) {
+      await queueDraft(conversationId, draft)
+      return { offline: true }
+    }
     try {
       const result = await request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
       if (previous) await removeQueuedDraft(conversationId, previous.revision).catch(() => undefined)
@@ -372,7 +376,11 @@ export const mailApi = {
     return draft
   },
 
-  async saveStandaloneDraft(draft: DraftInput, attachments: ApiAttachment[] = []) {
+  async saveStandaloneDraft(draft: DraftInput, attachments: ApiAttachment[] = [], offline = false) {
+    if (offline) {
+      await queueDraft(standaloneDraftKey, draft, attachments)
+      return { id: standaloneDraftKey, ...draft, attachments, offline: true }
+    }
     try {
       const result = await request<ApiDraft>('/api/v1/drafts/new', jsonRequest('PUT', draft))
       await queueDraft(standaloneDraftKey, draft, result.attachments ?? attachments, true).catch(() => undefined)

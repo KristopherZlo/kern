@@ -823,7 +823,8 @@ export default function App() {
   const composerConversationRef = useRef('')
   const draftSaveChain = useRef(Promise.resolve())
   const newMailDraftSaveChain = useRef(Promise.resolve())
-  const lastLocalDraftSave = useRef(0)
+  const lastLocalConversationDraftSave = useRef(0)
+  const lastLocalStandaloneDraftSave = useRef(0)
   const mailboxQuery = useQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
@@ -974,7 +975,8 @@ export default function App() {
   useEffect(() => {
     if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
     return mailApi.subscribe(event => {
-      if (event.type.startsWith('draft.') && Date.now() - lastLocalDraftSave.current < 1_500) return
+      if (event.type === 'draft.updated' && Date.now() - lastLocalConversationDraftSave.current < 1_500) return
+      if (event.type === 'draft.standalone_updated' && Date.now() - lastLocalStandaloneDraftSave.current < 1_500) return
       if (event.type === 'draft.standalone_updated') {
         void standaloneDraftQuery.refetch()
         return
@@ -1275,12 +1277,12 @@ export default function App() {
       }
       if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
         const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
-        lastLocalDraftSave.current = Date.now()
+        lastLocalConversationDraftSave.current = Date.now()
         await mailApi.saveDraft(targetConversationID, {
           accountId: composerAccount, threadId: newTopic ? undefined : activeReplyTarget?.threadId, recipients: composerDraftRecipients, cc: composerCC, bcc: composerBCC,
           subject, body: composerText, html: composerHTML,
           attachmentIds: nextComposerAttachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
-        })
+        }, Boolean(mailboxQuery.data?.offline))
       }
     } catch (error) {
       setSyncError(apiErrorMessage(error))
@@ -1314,7 +1316,7 @@ export default function App() {
     const timer = window.setTimeout(() => {
       draftSaveChain.current = draftSaveChain.current.then(async () => {
         try {
-          lastLocalDraftSave.current = Date.now()
+          lastLocalConversationDraftSave.current = Date.now()
           await mailApi.saveDraft(conversationId, {
             accountId: composerAccount,
             threadId: newTopic ? undefined : activeReplyTarget?.threadId,
@@ -1325,7 +1327,7 @@ export default function App() {
             body: composerText,
             html: composerHTML,
             attachmentIds: attachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
-          })
+          }, Boolean(mailboxQuery.data?.offline))
           updateConversation(conversationId, {
             draftAttachments: attachments,
             draftAccount: composerAccount,
@@ -1341,7 +1343,7 @@ export default function App() {
       })
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topicKey])
+  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.data?.offline, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topicKey])
 
   const newMailRecipientKey = newMail.recipients.map(recipient => recipient.address).join(',')
   const newMailAttachmentKey = newMail.attachments.map(attachment => attachment.id).filter(Boolean).join(',')
@@ -1367,15 +1369,15 @@ export default function App() {
     const timer = window.setTimeout(() => {
       newMailDraftSaveChain.current = newMailDraftSaveChain.current.then(async () => {
         try {
-          lastLocalDraftSave.current = Date.now()
-          await mailApi.saveStandaloneDraft(draft, attachmentMetadata)
+          lastLocalStandaloneDraftSave.current = Date.now()
+          await mailApi.saveStandaloneDraft(draft, attachmentMetadata, Boolean(mailboxQuery.data?.offline))
         } catch (error) {
           setSyncError(apiErrorMessage(error))
         }
       })
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [mailboxQuery.isSuccess, newMail.account, newMail.body, newMail.html, newMail.subject, newMail.cc, newMail.bcc, newMailAttachmentKey, newMailDraftReady, newMailEnvelopeError, newMailRecipientKey])
+  }, [mailboxQuery.data?.offline, mailboxQuery.isSuccess, newMail.account, newMail.body, newMail.html, newMail.subject, newMail.cc, newMail.bcc, newMailAttachmentKey, newMailDraftReady, newMailEnvelopeError, newMailRecipientKey])
 
   const openNewMail = () => {
     setNewMail(draft => ({ ...draft, account: accounts.some(account => account.id === draft.account) ? draft.account : accounts[0]?.id ?? '' }))
