@@ -2,9 +2,9 @@
 
 Kern is an email client that groups email by person and topic.
 
-The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, device sessions, Google OAuth, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and an outbox contract.
+The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, device sessions, Google OAuth, Gmail synchronization, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and an outbox contract.
 
-Gmail synchronization is not connected yet. The API uses PostgreSQL when `DATABASE_URL` is set. Development can use memory, but Google OAuth requires PostgreSQL.
+The API uses PostgreSQL when `DATABASE_URL` is set. Development can use memory, but Google OAuth and Gmail synchronization require PostgreSQL.
 
 ## Requirements
 
@@ -75,6 +75,15 @@ KERN_CREDENTIAL_KEY=<base64-encoded-32-byte-key>
 ```
 
 The server requests offline access and the Gmail modify scope. It encrypts provider tokens with AES-GCM before it stores them. Production requires Google OAuth configuration, HTTPS, and secure cookies.
+
+The backend synchronizes up to 200 recent messages after the first connection. It then uses Gmail history changes every two minutes. You can change these resource limits:
+
+```text
+KERN_SYNC_MESSAGE_LIMIT=200
+KERN_SYNC_INTERVAL=2m
+```
+
+The message limit must be from 1 through 2000. The synchronization interval must be at least one minute.
 
 ## Check the code
 

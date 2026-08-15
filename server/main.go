@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -18,7 +19,7 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	services, err := configuredServices(shutdownContext)
+	services, err := configuredServices(shutdownContext, logger)
 	if err != nil {
 		logger.Error("store setup failed", "error", err)
 		os.Exit(1)
@@ -33,11 +34,15 @@ func main() {
 		Handler: NewAPI(services.store, services.sessions, services.google, APIOptions{
 			AllowDevelopmentAuth: os.Getenv("KERN_ENV") == "development",
 			SecureCookies:        os.Getenv("KERN_ENV") == "production",
+			TriggerAccountSync:   services.triggerSync,
 		}, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+	}
+	if services.gmailSyncer != nil {
+		go services.gmailSyncer.Run(shutdownContext, syncInterval())
 	}
 	go func() {
 		<-shutdownContext.Done()
@@ -58,11 +63,13 @@ type applicationServices struct {
 	store       Store
 	sessions    *SessionManager
 	google      *GoogleOAuth
+	gmailSyncer *GmailSyncer
+	triggerSync func(string)
 	close       func()
 	persistence string
 }
 
-func configuredServices(ctx context.Context) (applicationServices, error) {
+func configuredServices(ctx context.Context, logger *slog.Logger) (applicationServices, error) {
 	environment := os.Getenv("KERN_ENV")
 	if environment != "development" && environment != "production" {
 		return applicationServices{}, errors.New("KERN_ENV must be development or production")
@@ -104,25 +111,30 @@ func configuredServices(ctx context.Context) (applicationServices, error) {
 			return applicationServices{}, err
 		}
 	}
-	google, err := configuredGoogleOAuth(pool, environment)
+	google, gmail, err := configuredGoogle(pool, environment)
 	if err != nil {
 		closePool()
 		return applicationServices{}, err
 	}
-	return applicationServices{store: store, sessions: NewPostgresSessionManager(pool), google: google, close: closePool, persistence: "postgresql"}, nil
+	services := applicationServices{store: store, sessions: NewPostgresSessionManager(pool), google: google, close: closePool, persistence: "postgresql"}
+	if gmail != nil {
+		services.gmailSyncer = NewGmailSyncer(pool, gmail, store, logger, syncMessageLimit())
+		services.triggerSync = services.gmailSyncer.Trigger
+	}
+	return services, nil
 }
 
-func configuredGoogleOAuth(pool *pgxpool.Pool, environment string) (*GoogleOAuth, error) {
+func configuredGoogle(pool *pgxpool.Pool, environment string) (*GoogleOAuth, *GmailProvider, error) {
 	clientID := os.Getenv("GOOGLE_OAUTH_CLIENT_ID")
 	if clientID == "" {
 		if environment == "production" {
-			return nil, errors.New("GOOGLE_OAUTH_CLIENT_ID is required in production")
+			return nil, nil, errors.New("GOOGLE_OAUTH_CLIENT_ID is required in production")
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	cipher, err := NewCredentialCipher(os.Getenv("KERN_CREDENTIAL_KEY"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	redirectURL := os.Getenv("GOOGLE_OAUTH_REDIRECT_URL")
 	appURL := os.Getenv("KERN_APP_URL")
@@ -134,8 +146,31 @@ func configuredGoogleOAuth(pool *pgxpool.Pool, environment string) (*GoogleOAuth
 			appURL = "http://127.0.0.1:5173/"
 		}
 	}
-	return NewGoogleOAuth(pool, cipher, GoogleOAuthConfig{
+	google, err := NewGoogleOAuth(pool, cipher, GoogleOAuthConfig{
 		ClientID: clientID, ClientSecret: os.Getenv("GOOGLE_OAUTH_CLIENT_SECRET"), RedirectURL: redirectURL, AppURL: appURL,
 		RequireHTTPS: environment == "production",
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	gmail, err := NewGmailProvider(pool, cipher, GmailConfig{ClientID: clientID,
+		ClientSecret: os.Getenv("GOOGLE_OAUTH_CLIENT_SECRET"), RequireHTTPS: environment == "production"})
+	if err != nil {
+		return nil, nil, err
+	}
+	return google, gmail, nil
+}
+
+func syncInterval() time.Duration {
+	if value, err := time.ParseDuration(os.Getenv("KERN_SYNC_INTERVAL")); err == nil && value >= time.Minute {
+		return value
+	}
+	return 2 * time.Minute
+}
+
+func syncMessageLimit() int {
+	if value, err := strconv.Atoi(os.Getenv("KERN_SYNC_MESSAGE_LIMIT")); err == nil && value > 0 && value <= 2000 {
+		return value
+	}
+	return defaultFullSyncMessages
 }

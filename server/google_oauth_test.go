@@ -73,13 +73,37 @@ func TestGoogleOAuthConnectsAndReusesAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := NewAPI(fixture.store, sessionManager, oauth, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var triggeredAccount string
+	api := NewAPI(fixture.store, sessionManager, oauth, APIOptions{TriggerAccountSync: func(accountID string) {
+		triggeredAccount = accountID
+	}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	addRequest := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/google/start", nil)
 	authenticateTestRequest(addRequest, sessionCredentials, true)
 	addResponse := httptest.NewRecorder()
 	api.ServeHTTP(addResponse, addRequest)
 	if addResponse.Code != http.StatusOK || len(addResponse.Result().Cookies()) != 1 {
 		t.Fatalf("account start status is %d", addResponse.Code)
+	}
+	var addStart struct {
+		Data struct {
+			AuthorizationURL string `json:"authorizationUrl"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(addResponse.Body).Decode(&addStart); err != nil {
+		t.Fatal(err)
+	}
+	addURL, err := url.Parse(addStart.Data.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedChallenge = addURL.Query().Get("code_challenge")
+	callbackRequest := httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/callback?state="+
+		url.QueryEscape(addURL.Query().Get("state"))+"&code=route-code", nil)
+	callbackRequest.AddCookie(addResponse.Result().Cookies()[0])
+	callbackResponse := httptest.NewRecorder()
+	api.ServeHTTP(callbackResponse, callbackRequest)
+	if callbackResponse.Code != http.StatusSeeOther || triggeredAccount != fixture.accountID {
+		t.Fatalf("callback status is %d and triggered account is %q", callbackResponse.Code, triggeredAccount)
 	}
 	loginRequest := httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/start", nil)
 	loginResponse := httptest.NewRecorder()

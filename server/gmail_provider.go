@@ -83,7 +83,7 @@ func (provider *GmailProvider) ListMessages(ctx context.Context, accountID, page
 	if maxResults < 1 || maxResults > 500 {
 		return ProviderMessagePage{}, errInvalid
 	}
-	query := url.Values{"maxResults": {strconv.Itoa(maxResults)}}
+	query := url.Values{"maxResults": {strconv.Itoa(maxResults)}, "includeSpamTrash": {"true"}}
 	if pageToken != "" {
 		query.Set("pageToken", pageToken)
 	}

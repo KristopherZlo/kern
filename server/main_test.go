@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"testing"
 )
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
 func TestProductionRequiresDatabase(t *testing.T) {
 	t.Setenv("KERN_ENV", "production")
 	t.Setenv("DATABASE_URL", "")
-	if _, err := configuredServices(context.Background()); err == nil {
+	if _, err := configuredServices(context.Background(), testLogger()); err == nil {
 		t.Fatal("production started without a database")
 	}
 }
@@ -17,7 +23,7 @@ func TestDevelopmentCanUseMemory(t *testing.T) {
 	t.Setenv("KERN_ENV", "development")
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("GOOGLE_OAUTH_CLIENT_ID", "")
-	services, err := configuredServices(context.Background())
+	services, err := configuredServices(context.Background(), testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

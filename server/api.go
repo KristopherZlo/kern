@@ -34,6 +34,7 @@ const (
 type APIOptions struct {
 	AllowDevelopmentAuth bool
 	SecureCookies        bool
+	TriggerAccountSync   func(string)
 }
 
 type sessionContextKey struct{}
@@ -125,6 +126,9 @@ func (api *API) googleCallback(writer http.ResponseWriter, request *http.Request
 			return
 		}
 		api.setSessionCookies(writer, credentials)
+	}
+	if api.options.TriggerAccountSync != nil {
+		api.options.TriggerAccountSync(result.AccountID)
 	}
 	api.redirectOAuthResult(writer, request, "connected")
 }

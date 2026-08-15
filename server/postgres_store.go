@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -200,7 +201,9 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 	rows, err := s.pool.Query(ctx, `SELECT `+conversationColumns+`
 		FROM conversations c
 		WHERE c.user_id = $1
-		AND ($3 = '' OR $3 = 'all' OR c.primary_mail_account_id::text = $3)
+		AND ($3 = '' OR $3 = 'all' OR EXISTS (
+			SELECT 1 FROM threads at WHERE at.conversation_id = c.id AND at.mail_account_id::text = $3
+		))
 		AND (
 			$2 = 'everything'
 			OR ($2 IN ('', 'all') AND NOT c.archived AND NOT c.spam)
@@ -555,6 +558,7 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID, accountID string, recipients []Recipient) (string, error) {
 	names := make([]string, 0, len(recipients))
 	addresses := make([]string, 0, len(recipients))
+	namesByAddress := make(map[string]string, len(recipients))
 	for _, recipient := range recipients {
 		address := strings.ToLower(strings.TrimSpace(recipient.Address))
 		name := strings.TrimSpace(recipient.Name)
@@ -563,6 +567,7 @@ func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID
 		}
 		names = append(names, name)
 		addresses = append(addresses, address)
+		namesByAddress[address] = name
 	}
 	displayName := strings.Join(names, ", ")
 	kind := "person"
@@ -570,26 +575,19 @@ func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID
 		kind = "group"
 	}
 	var conversationID string
+	keyAddresses := append([]string(nil), addresses...)
+	sort.Strings(keyAddresses)
 	if err := transaction.QueryRow(ctx, `INSERT INTO conversations (
-		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color
-	) VALUES ($1, $2, $3, $4, $5, $6, '#5f6f78') RETURNING id::text`,
-		userID, kind, displayName, accountID, strings.Join(addresses, ", "), initials(displayName)).Scan(&conversationID); err != nil {
+		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color, participant_key
+	) VALUES ($1, $2, $3, $4, $5, $6, '#5f6f78', $7)
+	ON CONFLICT (user_id, participant_key) WHERE participant_key <> '' DO UPDATE SET participant_key = EXCLUDED.participant_key
+	RETURNING id::text`, userID, kind, displayName, accountID, strings.Join(addresses, ", "), initials(displayName),
+		strings.Join(keyAddresses, "\x1f")).Scan(&conversationID); err != nil {
 		return "", fmt.Errorf("create recipient conversation: %w", err)
 	}
-	for index, recipient := range recipients {
-		var contactID string
-		if err := transaction.QueryRow(ctx, `INSERT INTO contacts (user_id, display_name) VALUES ($1, $2) RETURNING id::text`,
-			userID, names[index]).Scan(&contactID); err != nil {
-			return "", fmt.Errorf("create recipient contact: %w", err)
-		}
-		var identityID string
-		if err := transaction.QueryRow(ctx, `INSERT INTO contact_identities (contact_id, address)
-			VALUES ($1, $2) RETURNING id::text`, contactID, strings.ToLower(strings.TrimSpace(recipient.Address))).Scan(&identityID); err != nil {
-			return "", fmt.Errorf("create recipient identity: %w", err)
-		}
-		if _, err := transaction.Exec(ctx, `INSERT INTO conversation_participants (conversation_id, contact_identity_id)
-			VALUES ($1, $2)`, conversationID, identityID); err != nil {
-			return "", fmt.Errorf("add conversation participant: %w", err)
+	for _, address := range addresses {
+		if err := ensureConversationParticipant(ctx, transaction, userID, conversationID, address, namesByAddress[address]); err != nil {
+			return "", err
 		}
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment)

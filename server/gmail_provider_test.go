@@ -48,7 +48,7 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 		case "/gmail/v1/users/me/profile":
 			writeTestJSON(writer, map[string]string{"emailAddress": "owner@example.com", "historyId": "100"})
 		case "/gmail/v1/users/me/messages":
-			if request.URL.Query().Get("maxResults") != "25" {
+			if request.URL.Query().Get("maxResults") != "25" || request.URL.Query().Get("includeSpamTrash") != "true" {
 				t.Error("message page size is invalid")
 			}
 			writeTestJSON(writer, map[string]any{"messages": []map[string]string{{"id": "m1", "threadId": "t1"}}, "nextPageToken": "next"})

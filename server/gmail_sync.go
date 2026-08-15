@@ -1,0 +1,490 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const defaultFullSyncMessages = 200
+
+type GmailSyncer struct {
+	pool         *pgxpool.Pool
+	provider     MailProvider
+	store        *PostgresStore
+	logger       *slog.Logger
+	messageLimit int
+	requests     chan string
+}
+
+func NewGmailSyncer(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger, messageLimit int) *GmailSyncer {
+	if messageLimit <= 0 || messageLimit > 2000 {
+		messageLimit = defaultFullSyncMessages
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &GmailSyncer{pool: pool, provider: provider, store: store, logger: logger, messageLimit: messageLimit,
+		requests: make(chan string, 32)}
+}
+
+func (syncer *GmailSyncer) Trigger(accountID string) {
+	if accountID == "" {
+		return
+	}
+	select {
+	case syncer.requests <- accountID:
+	default:
+	}
+}
+
+func (syncer *GmailSyncer) Run(ctx context.Context, interval time.Duration) {
+	if interval < time.Minute {
+		interval = 2 * time.Minute
+	}
+	syncer.syncAll(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case accountID := <-syncer.requests:
+			if err := syncer.SyncAccount(ctx, accountID); err != nil && !errors.Is(err, context.Canceled) {
+				syncer.logger.Warn("Gmail synchronization failed", "account_id", accountID, "error", err)
+			}
+		case <-ticker.C:
+			syncer.syncAll(ctx)
+		}
+	}
+}
+
+func (syncer *GmailSyncer) syncAll(ctx context.Context) {
+	rows, err := syncer.pool.Query(ctx, `SELECT id::text FROM mail_accounts
+		WHERE provider = 'google' AND encrypted_credentials IS NOT NULL ORDER BY id`)
+	if err != nil {
+		syncer.logger.Error("Gmail account scan failed", "error", err)
+		return
+	}
+	accountIDs := make([]string, 0)
+	for rows.Next() {
+		var accountID string
+		if err := rows.Scan(&accountID); err != nil {
+			syncer.logger.Error("Gmail account scan failed", "error", err)
+			rows.Close()
+			return
+		}
+		accountIDs = append(accountIDs, accountID)
+	}
+	if err := rows.Err(); err != nil {
+		syncer.logger.Error("Gmail account scan failed", "error", err)
+	}
+	rows.Close()
+	for _, accountID := range accountIDs {
+		if err := syncer.SyncAccount(ctx, accountID); err != nil && !errors.Is(err, context.Canceled) {
+			syncer.logger.Warn("Gmail synchronization failed", "account_id", accountID, "error", err)
+		}
+	}
+}
+
+func (syncer *GmailSyncer) SyncAccount(ctx context.Context, accountID string) error {
+	connection, err := syncer.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire Gmail sync lock: %w", err)
+	}
+	defer connection.Release()
+	var locked bool
+	if err := connection.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", accountID).Scan(&locked); err != nil {
+		return fmt.Errorf("lock Gmail account: %w", err)
+	}
+	if !locked {
+		return nil
+	}
+	defer func() {
+		unlockContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = connection.Exec(unlockContext, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", accountID)
+	}()
+	userID, address, cursor, err := syncAccountState(ctx, connection, accountID)
+	if err != nil {
+		return err
+	}
+	if cursor == "" {
+		err = syncer.fullSync(ctx, userID, accountID, address)
+	} else {
+		err = syncer.partialSync(ctx, userID, accountID, address, cursor)
+		if errors.Is(err, errProviderCursor) {
+			err = syncer.fullSync(ctx, userID, accountID, address)
+		}
+	}
+	if err != nil {
+		code := syncErrorCode(err)
+		_, _ = syncer.pool.Exec(ctx, `INSERT INTO provider_sync_states (mail_account_id, last_error_code)
+			VALUES ($1, $2) ON CONFLICT (mail_account_id) DO UPDATE SET last_error_code = EXCLUDED.last_error_code, updated_at = now()`,
+			accountID, code)
+		return err
+	}
+	return nil
+}
+
+func syncAccountState(ctx context.Context, connection *pgxpool.Conn, accountID string) (string, string, string, error) {
+	var userID, address, cursor string
+	err := connection.QueryRow(ctx, `SELECT a.user_id::text, lower(a.address), COALESCE(s.cursor, '')
+		FROM mail_accounts a LEFT JOIN provider_sync_states s ON s.mail_account_id = a.id
+		WHERE a.id::text = $1 AND a.provider = 'google' AND a.encrypted_credentials IS NOT NULL`, accountID).Scan(&userID, &address, &cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", "", errNotFound
+	}
+	if err != nil {
+		return "", "", "", fmt.Errorf("load Gmail sync state: %w", err)
+	}
+	return userID, address, cursor, nil
+}
+
+func (syncer *GmailSyncer) fullSync(ctx context.Context, userID, accountID, accountAddress string) error {
+	profile, err := syncer.provider.Profile(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	pageToken := ""
+	remaining := syncer.messageLimit
+	for remaining > 0 {
+		pageSize := min(remaining, 100)
+		page, err := syncer.provider.ListMessages(ctx, accountID, pageToken, pageSize)
+		if err != nil {
+			return err
+		}
+		for _, reference := range page.Messages {
+			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, reference.ID); err != nil {
+				return err
+			}
+			remaining--
+			if remaining == 0 {
+				break
+			}
+		}
+		if page.NextPageToken == "" || len(page.Messages) == 0 {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	if err := syncer.saveCursor(ctx, accountID, profile.HistoryID); err != nil {
+		return err
+	}
+	return syncer.partialSync(ctx, userID, accountID, accountAddress, profile.HistoryID)
+}
+
+func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, accountAddress, cursor string) error {
+	pageToken := ""
+	lastCursor := cursor
+	for {
+		page, err := syncer.provider.ListHistory(ctx, accountID, cursor, pageToken)
+		if err != nil {
+			return err
+		}
+		for _, messageID := range page.ChangedIDs {
+			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, messageID); err != nil {
+				return err
+			}
+		}
+		for _, messageID := range page.DeletedIDs {
+			if err := syncer.deleteMessage(ctx, userID, accountID, messageID); err != nil {
+				return err
+			}
+		}
+		if page.HistoryID != "" {
+			lastCursor = page.HistoryID
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return syncer.saveCursor(ctx, accountID, lastCursor)
+}
+
+func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, accountAddress, messageID string) error {
+	message, err := syncer.provider.GetMessage(ctx, accountID, messageID)
+	if err != nil {
+		return err
+	}
+	parsed, err := ParseProviderMessage(message)
+	if errors.Is(err, errInvalid) {
+		syncer.logger.Warn("Gmail message was skipped", "account_id", accountID, "provider_message_id", messageID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	conversationID, err := syncer.saveMessage(ctx, userID, accountID, accountAddress, parsed)
+	if err != nil {
+		return err
+	}
+	syncer.store.publish(userID, Event{Type: "message.synchronized", ID: conversationID})
+	return nil
+}
+
+func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, accountAddress string, message ParsedMessage) (string, error) {
+	transaction, err := syncer.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("start Gmail message save: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	conversationID, err := resolveSyncConversation(ctx, transaction, userID, accountID, accountAddress, message)
+	if err != nil {
+		return "", err
+	}
+	var threadID string
+	err = transaction.QueryRow(ctx, `INSERT INTO threads (conversation_id, mail_account_id, provider_thread_id, subject, normalized_subject)
+		VALUES ($1, $2, $3, $4, lower($4))
+		ON CONFLICT (mail_account_id, provider_thread_id) WHERE provider_thread_id IS NOT NULL
+		DO UPDATE SET subject = EXCLUDED.subject, normalized_subject = EXCLUDED.normalized_subject
+		RETURNING id::text`, conversationID, accountID, message.ProviderThreadID, message.Subject).Scan(&threadID)
+	if err != nil {
+		return "", fmt.Errorf("save Gmail thread: %w", err)
+	}
+	readState := "read"
+	if containsString(message.Labels, "UNREAD") {
+		readState = "unread"
+	}
+	senderKind := "them"
+	if strings.EqualFold(message.SenderAddress, accountAddress) {
+		senderKind = "you"
+		readState = "read"
+	}
+	deleted := containsString(message.Labels, "TRASH")
+	var messageID string
+	err = transaction.QueryRow(ctx, `INSERT INTO messages (
+		thread_id, mail_account_id, provider_message_id, message_id_header, in_reply_to, reference_headers,
+		sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sanitized_html,
+		sent_at, received_at, read_state, sender_kind, author_name, provider_labels, automated, deleted_at
+	) VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12, NULLIF($13, ''),
+		$14, $15, $16, $17, $18, $19, $20, CASE WHEN $21 THEN now() END)
+	ON CONFLICT (mail_account_id, provider_message_id) WHERE provider_message_id IS NOT NULL DO UPDATE SET
+		thread_id = EXCLUDED.thread_id, message_id_header = EXCLUDED.message_id_header, in_reply_to = EXCLUDED.in_reply_to,
+		reference_headers = EXCLUDED.reference_headers, sender_address = EXCLUDED.sender_address,
+		recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
+		bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject, text_body = EXCLUDED.text_body,
+		sanitized_html = EXCLUDED.sanitized_html, sent_at = EXCLUDED.sent_at, received_at = EXCLUDED.received_at,
+		read_state = CASE WHEN messages.read_state = 'keep' THEN 'keep' ELSE EXCLUDED.read_state END,
+		sender_kind = EXCLUDED.sender_kind, author_name = EXCLUDED.author_name, provider_labels = EXCLUDED.provider_labels,
+		automated = EXCLUDED.automated, deleted_at = EXCLUDED.deleted_at
+	RETURNING id::text`, threadID, accountID, message.ProviderID, message.MessageID, message.InReplyTo, message.References,
+		message.SenderAddress, message.Recipients, message.CC, message.BCC, message.Subject, message.Text, message.HTML,
+		message.SentAt, message.ReceivedAt, readState, senderKind, displayAuthor(message), message.Labels, message.Automated, deleted).Scan(&messageID)
+	if err != nil {
+		return "", fmt.Errorf("save Gmail message: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, "DELETE FROM attachments WHERE message_id = $1", messageID); err != nil {
+		return "", fmt.Errorf("clear Gmail attachments: %w", err)
+	}
+	for _, attachment := range message.Attachments {
+		if _, err := transaction.Exec(ctx, `INSERT INTO attachments (
+			message_id, provider_attachment_id, file_name, content_type, byte_size, content_id, is_inline
+		) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7)`, messageID, attachment.ProviderID, attachment.Name,
+			attachment.Type, attachment.Size, attachment.ContentID, attachment.Inline); err != nil {
+			return "", fmt.Errorf("save Gmail attachment: %w", err)
+		}
+	}
+	if err := refreshConversationState(ctx, transaction, userID, conversationID); err != nil {
+		return "", err
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit Gmail message: %w", err)
+	}
+	return conversationID, nil
+}
+
+func displayAuthor(message ParsedMessage) string {
+	if message.SenderName != "" {
+		return message.SenderName
+	}
+	return message.SenderAddress
+}
+
+func resolveSyncConversation(ctx context.Context, transaction pgx.Tx, userID, accountID, accountAddress string, message ParsedMessage) (string, error) {
+	var existing string
+	err := transaction.QueryRow(ctx, `SELECT t.conversation_id::text FROM threads t JOIN conversations c ON c.id = t.conversation_id
+		WHERE c.user_id = $1 AND t.mail_account_id = $2 AND t.provider_thread_id = $3`, userID, accountID, message.ProviderThreadID).Scan(&existing)
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("find Gmail thread: %w", err)
+	}
+	participants := externalParticipants(accountAddress, message)
+	addresses := make([]string, 0, len(participants))
+	for address := range participants {
+		addresses = append(addresses, address)
+	}
+	sort.Strings(addresses)
+	if len(addresses) == 0 {
+		addresses = []string{strings.ToLower(accountAddress)}
+		participants[addresses[0]] = "Me"
+	}
+	participantKey := strings.Join(addresses, "\x1f")
+	names := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		name := participants[address]
+		if name == "" {
+			name = address
+		}
+		names = append(names, name)
+	}
+	kind := "person"
+	if len(addresses) > 1 {
+		kind = "group"
+	} else if message.Automated {
+		kind = "service"
+	}
+	var conversationID string
+	err = transaction.QueryRow(ctx, `INSERT INTO conversations (
+		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color, participant_key
+	) VALUES ($1, $2, $3, $4, $5, $6, '#5f6f78', $7)
+	ON CONFLICT (user_id, participant_key) WHERE participant_key <> '' DO UPDATE SET participant_key = EXCLUDED.participant_key
+	RETURNING id::text`, userID, kind, strings.Join(names, ", "), accountID, strings.Join(addresses, ", "),
+		initials(strings.Join(names, ", ")), participantKey).Scan(&conversationID)
+	if err != nil {
+		return "", fmt.Errorf("save synchronized conversation: %w", err)
+	}
+	for _, address := range addresses {
+		if err := ensureConversationParticipant(ctx, transaction, userID, conversationID, address, participants[address]); err != nil {
+			return "", err
+		}
+	}
+	return conversationID, nil
+}
+
+func externalParticipants(accountAddress string, message ParsedMessage) map[string]string {
+	accountAddress = strings.ToLower(accountAddress)
+	result := make(map[string]string)
+	add := func(address, name string) {
+		address = strings.ToLower(strings.TrimSpace(address))
+		if address != "" && address != accountAddress {
+			result[address] = strings.TrimSpace(name)
+		}
+	}
+	add(message.SenderAddress, message.SenderName)
+	for _, address := range append(append(append([]string(nil), message.Recipients...), message.CC...), message.BCC...) {
+		add(address, "")
+	}
+	return result
+}
+
+func ensureConversationParticipant(ctx context.Context, transaction pgx.Tx, userID, conversationID, address, name string) error {
+	var identityID string
+	err := transaction.QueryRow(ctx, `SELECT i.id::text FROM contact_identities i JOIN contacts c ON c.id = i.contact_id
+		WHERE c.user_id = $1 AND lower(i.address) = lower($2) ORDER BY i.id LIMIT 1`, userID, address).Scan(&identityID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if name == "" {
+			name = address
+		}
+		var contactID string
+		if err := transaction.QueryRow(ctx, `INSERT INTO contacts (user_id, display_name) VALUES ($1, $2) RETURNING id::text`,
+			userID, name).Scan(&contactID); err != nil {
+			return fmt.Errorf("save synchronized contact: %w", err)
+		}
+		if err := transaction.QueryRow(ctx, `INSERT INTO contact_identities (contact_id, address)
+			VALUES ($1, $2) RETURNING id::text`, contactID, address).Scan(&identityID); err != nil {
+			return fmt.Errorf("save synchronized identity: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("find synchronized identity: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO conversation_participants (conversation_id, contact_identity_id)
+		VALUES ($1, $2) ON CONFLICT DO NOTHING`, conversationID, identityID); err != nil {
+		return fmt.Errorf("save conversation participant: %w", err)
+	}
+	return nil
+}
+
+func refreshConversationState(ctx context.Context, transaction pgx.Tx, userID, conversationID string) error {
+	if _, err := transaction.Exec(ctx, `UPDATE conversations c SET
+		preview = COALESCE((SELECT left(m.text_body, 500) FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL ORDER BY m.sent_at DESC, m.id DESC LIMIT 1), ''),
+		updated_at = COALESCE((SELECT max(m.sent_at) FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL), c.updated_at),
+		spam = EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND 'SPAM' = ANY(m.provider_labels)),
+		archived = NOT EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND 'INBOX' = ANY(m.provider_labels))
+		WHERE c.user_id = $1 AND c.id = $2`, userID, conversationID); err != nil {
+		return fmt.Errorf("refresh synchronized conversation: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM folder_conversations WHERE conversation_id = $1 AND source = 'automatic'`, conversationID); err != nil {
+		return fmt.Errorf("clear automatic folders: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment, source)
+		SELECT f.id, $2, 'include', 'automatic' FROM folders f WHERE f.user_id = $1 AND (
+			(f.slug = 'important' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND 'IMPORTANT' = ANY(m.provider_labels)))
+			OR (f.slug = 'newsletters' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND 'CATEGORY_PROMOTIONS' = ANY(m.provider_labels)))
+			OR (f.slug = 'services' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND (m.automated OR 'CATEGORY_UPDATES' = ANY(m.provider_labels))))
+			OR (f.slug = 'people' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND NOT m.automated))
+		) ON CONFLICT (folder_id, conversation_id) DO NOTHING`, userID, conversationID); err != nil {
+		return fmt.Errorf("apply automatic folders: %w", err)
+	}
+	return nil
+}
+
+func (syncer *GmailSyncer) deleteMessage(ctx context.Context, userID, accountID, providerMessageID string) error {
+	transaction, err := syncer.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start Gmail deletion: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var conversationID string
+	err = transaction.QueryRow(ctx, `UPDATE messages m SET deleted_at = now() FROM threads t, conversations c
+		WHERE m.thread_id = t.id AND t.conversation_id = c.id AND c.user_id = $1 AND m.mail_account_id = $2
+		AND m.provider_message_id = $3 RETURNING c.id::text`, userID, accountID, providerMessageID).Scan(&conversationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("delete synchronized message: %w", err)
+	}
+	if err := refreshConversationState(ctx, transaction, userID, conversationID); err != nil {
+		return err
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit Gmail deletion: %w", err)
+	}
+	syncer.store.publish(userID, Event{Type: "message.deleted", ID: conversationID})
+	return nil
+}
+
+func (syncer *GmailSyncer) saveCursor(ctx context.Context, accountID, cursor string) error {
+	if cursor == "" {
+		return errors.New("Gmail returned an empty history cursor")
+	}
+	_, err := syncer.pool.Exec(ctx, `INSERT INTO provider_sync_states (mail_account_id, cursor, last_success_at, last_error_code)
+		VALUES ($1, $2, now(), NULL) ON CONFLICT (mail_account_id) DO UPDATE SET cursor = EXCLUDED.cursor,
+		last_success_at = EXCLUDED.last_success_at, last_error_code = NULL, updated_at = now()`, accountID, cursor)
+	if err != nil {
+		return fmt.Errorf("save Gmail cursor: %w", err)
+	}
+	return nil
+}
+
+func syncErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errProviderAuthorization):
+		return "authorization"
+	case errors.Is(err, errProviderCursor):
+		return "cursor"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "temporary"
+	}
+}
