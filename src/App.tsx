@@ -671,6 +671,8 @@ export default function App() {
   const [formattingOpen, setFormattingOpen] = useState(false)
   const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
   const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [folderManagerOpen, setFolderManagerOpen] = useState(false)
+  const [folderSelection, setFolderSelection] = useState<FolderId[]>([])
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
   const [accountAction, setAccountAction] = useState<string | null>(null)
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
@@ -1116,6 +1118,17 @@ export default function App() {
   const openNewFolder = () => {
     setFolderDraft({ name: '', iconId: 'folder', addCurrent: Boolean(activeConversation.id), rules: [] })
     setNewFolderOpen(true)
+  }
+
+  const openFolderManager = () => {
+    setFolderSelection([...activeConversation.folders])
+    setFolderManagerOpen(true)
+    setConversationMenuOpen(false)
+  }
+
+  const saveConversationFolders = () => {
+    updateConversation(activeConversation.id, { folders: folderSelection })
+    setFolderManagerOpen(false)
   }
 
   const createFolder = async (event: FormEvent) => {
@@ -1627,6 +1640,7 @@ export default function App() {
             <IconButton label="More actions" active={conversationMenuOpen} onClick={() => setConversationMenuOpen(value => !value)}><Ellipsis size={20} /></IconButton>
             {conversationMenuOpen && <div className="conversation-menu">
               <button type="button" onClick={() => { setFilesOpen(value => !value); setConversationMenuOpen(false) }}><Paperclip size={16} /><span>Shared files</span></button>
+              <button type="button" onClick={openFolderManager}><Folder size={16} /><span>Manage folders</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { pinned: !activeConversation.pinned }); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
               <button type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
@@ -1879,6 +1893,22 @@ export default function App() {
             {activeConversation.id && <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>}
             <footer><button className="secondary-button" type="button" onClick={() => setNewFolderOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraft.name.trim()}><FolderPlus size={16} /> Create folder</button></footer>
           </form>
+        </div>
+      )}
+
+      {folderManagerOpen && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="folder-manager" role="dialog" aria-modal="true" aria-labelledby="folder-manager-title">
+            <header><div><h2 id="folder-manager-title">Conversation folders</h2><p>One conversation can appear in more than one folder.</p></div><IconButton label="Close folder selection" onClick={() => setFolderManagerOpen(false)}><X size={19} /></IconButton></header>
+            <div className="folder-manager-list">
+              {allFolderItems.filter(folder => !['all', 'unread'].includes(folder.id)).map(folder => {
+                const Icon = folder.icon
+                const selected = folderSelection.includes(folder.id)
+                return <label key={folder.id}><input type="checkbox" checked={selected} onChange={() => setFolderSelection(items => selected ? items.filter(id => id !== folder.id) : [...items, folder.id])} /><Icon size={17} /><span>{folder.label}</span>{selected && <Check size={16} />}</label>
+              })}
+            </div>
+            <footer><button className="secondary-button" type="button" onClick={() => { setFolderManagerOpen(false); openNewFolder() }}><FolderPlus size={15} /> New folder</button><button className="confirm-send" type="button" onClick={saveConversationFolders}>Save folders</button></footer>
+          </section>
         </div>
       )}
 
