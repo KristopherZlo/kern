@@ -49,15 +49,19 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
+import { ApiAttachment, ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
 
 type AccountId = string
 type FolderId = string
 
 type Attachment = {
+  id?: string
   name: string
   size: string
+  bytes?: number
+  mimeType?: string
   type: 'pdf' | 'image' | 'document'
+  inline?: boolean
 }
 
 type MailMessage = {
@@ -93,6 +97,7 @@ type Conversation = {
   muted?: boolean
   draft?: string
   draftHTML?: string
+  draftAttachments?: Attachment[]
   account: AccountId
   folders: FolderId[]
   archived?: boolean
@@ -116,6 +121,7 @@ type SendReview = {
   threadId?: string
   replyToMessageId?: string
   replyMode?: 'reply' | 'reply-all'
+  attachments: Attachment[]
 }
 
 type PendingSend = SendReview & {
@@ -140,6 +146,7 @@ type NewMailDraft = {
   body: string
   html: string
   account: AccountId
+  attachments: Attachment[]
 }
 
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
@@ -147,7 +154,7 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; letter: string; color: string }
 
-const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail' }
+const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail', attachments: [] }
 
 const seedAccounts: MailAccount[] = [
   { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', letter: 'G', color: '#a74e35' },
@@ -270,8 +277,33 @@ function Avatar({ conversation, size = 'normal' }: { conversation: Conversation;
   return <span className={`avatar ${size}`} style={{ backgroundColor: conversation.color }}>{conversation.initials}</span>
 }
 
-function IconButton({ label, children, onClick, active = false, className = '' }: { label: string; children: React.ReactNode; onClick?: () => void; active?: boolean; className?: string }) {
-  return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick}>{children}</button>
+function IconButton({ label, children, onClick, active = false, className = '', disabled = false }: { label: string; children: React.ReactNode; onClick?: () => void; active?: boolean; className?: string; disabled?: boolean }) {
+  return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>
+}
+
+function AttachmentChips({ items, onRemove, disabled }: { items: Attachment[]; onRemove: (id: string | undefined) => void; disabled: boolean }) {
+  if (items.length === 0) return null
+  return <div className="composer-attachments" aria-label="Attached files">
+    {items.map(attachment => (
+      <span key={attachment.id ?? attachment.name}>
+        {attachment.type === 'image' ? <ImageIcon size={15} /> : <FileText size={15} />}
+        <strong>{attachment.name}</strong>
+        <small>{attachment.size}</small>
+        <button type="button" aria-label={`Remove ${attachment.name}`} disabled={disabled} onClick={() => onRemove(attachment.id)}><X size={14} /></button>
+      </span>
+    ))}
+  </div>
+}
+
+function AttachmentDownloadLink({ attachment }: { attachment: Attachment }) {
+  const content = <>
+    <span className="file-icon">{attachment.type === 'image' ? <ImageIcon size={20} /> : <FileText size={20} />}</span>
+    <span><strong>{attachment.name}</strong><small>{attachment.size} · {attachment.type === 'pdf' ? 'PDF document' : attachment.type}</small></span>
+    <Download size={17} />
+  </>
+  return attachment.id
+    ? <a className="attachment-card" href={mailApi.attachmentURL(attachment.id)} download={attachment.name}>{content}</a>
+    : <span className="attachment-card unavailable" aria-label={`${attachment.name} is unavailable in demo mode`}>{content}</span>
 }
 
 const escapeEditorText = (value: string) => value
@@ -388,6 +420,19 @@ const formatBytes = (bytes: number) => {
   return `${(bytes / 1_000_000).toFixed(1)} MB`
 }
 
+const maxAttachmentCount = 10
+const maxAttachmentBytes = 18 * 1024 * 1024
+
+const mapApiAttachment = (attachment: ApiAttachment): Attachment => ({
+  id: attachment.id,
+  name: attachment.name,
+  size: formatBytes(attachment.size),
+  bytes: attachment.size,
+  mimeType: attachment.type,
+  type: attachment.type.includes('image') ? 'image' : attachment.type.includes('pdf') ? 'pdf' : 'document',
+  inline: attachment.inline,
+})
+
 const formatMessageMoment = (value: string) => {
   const date = new Date(value)
   const today = new Date()
@@ -450,11 +495,7 @@ const mapApiMessage = (message: ApiMessage): MailMessage => {
     time: moment.time,
     body: message.body,
     html: message.html,
-    attachments: message.attachments?.map(attachment => ({
-      name: attachment.name,
-      size: formatBytes(attachment.size),
-      type: attachment.type.includes('image') ? 'image' : attachment.type.includes('pdf') ? 'pdf' : 'document',
-    })),
+    attachments: message.attachments?.map(mapApiAttachment),
     readState: message.readState,
     delivery: message.delivery,
   }
@@ -473,6 +514,7 @@ const mapApiConversation = (conversation: ApiConversation): Conversation => ({
   muted: conversation.muted,
   draft: conversation.draft,
   draftHTML: conversation.draftHtml,
+  draftAttachments: conversation.draftAttachments?.map(mapApiAttachment),
   account: conversation.accountId,
   folders: conversation.folderIds,
   archived: conversation.archived,
@@ -497,6 +539,8 @@ export default function App() {
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [composerText, setComposerText] = useState('')
   const [composerHTML, setComposerHTML] = useState('')
+  const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([])
+  const [composerUploading, setComposerUploading] = useState(false)
   const [composerAccount, setComposerAccount] = useState<AccountId>('school')
   const [newTopic, setNewTopic] = useState(false)
   const [newSubject, setNewSubject] = useState('')
@@ -516,6 +560,7 @@ export default function App() {
   const [sendCanceling, setSendCanceling] = useState(false)
   const [newMailOpen, setNewMailOpen] = useState(false)
   const [newMail, setNewMail] = useState<NewMailDraft>(emptyNewMail)
+  const [newMailUploading, setNewMailUploading] = useState(false)
   const [newMailCopiesOpen, setNewMailCopiesOpen] = useState(false)
   const [recipientMenuOpen, setRecipientMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -528,6 +573,9 @@ export default function App() {
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
   const [syncError, setSyncError] = useState<string | null>(null)
+  const composerFileInput = useRef<HTMLInputElement>(null)
+  const newMailFileInput = useRef<HTMLInputElement>(null)
+  const activeIdRef = useRef(activeId)
   const mailboxQuery = useQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
@@ -555,6 +603,10 @@ export default function App() {
   }, [searchQuery])
 
   useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
+
+  useEffect(() => {
     if (!mailboxQuery.data) return
     const nextAccounts = mailboxQuery.data.accounts.map(mapAccount)
     setAccounts(nextAccounts)
@@ -571,7 +623,9 @@ export default function App() {
       if (selected.id !== activeId) {
         setComposerText(selected.draft ?? '')
         setComposerHTML(selected.draftHTML ?? '')
+        setComposerAttachments(selected.draftAttachments ?? [])
       }
+      activeIdRef.current = selected.id
       setActiveId(selected.id)
       setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.account)
       setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
@@ -579,6 +633,7 @@ export default function App() {
         : selected.messages.at(-1)?.topic ?? 'all')
     } else {
       setConversations([])
+      activeIdRef.current = ''
       setActiveId('')
     }
     setCustomFolders(mailboxQuery.data.folders.filter(folder => !folder.system).map(folder => ({
@@ -667,6 +722,8 @@ export default function App() {
   const composerRecipientKey = composerDraftRecipients.map(recipient => recipient.address).join(',')
   const composerCCKey = composerCC.map(recipient => recipient.address).join(',')
   const composerBCCKey = composerBCC.map(recipient => recipient.address).join(',')
+  const composerAttachmentKey = composerAttachments.map(attachment => attachment.id).filter(Boolean).join(',')
+  const storedAttachmentKey = (activeConversation.draftAttachments ?? []).map(attachment => attachment.id).filter(Boolean).join(',')
   const composerEnvelopeError = !validAddressField(composerCc) || !validAddressField(composerBcc)
     ? 'Enter complete CC and BCC addresses.'
     : hasDuplicateEnvelopeAddress(composerDraftRecipients, composerCC, composerBCC) ? 'Each recipient can occur only once.' : ''
@@ -681,10 +738,12 @@ export default function App() {
   const selectConversation = (id: string) => {
     const conversation = conversations.find(item => item.id === id)
     if (!conversation) return
+    activeIdRef.current = id
     setActiveId(id)
     setActiveTopic(conversation.messages.at(-1)?.topic ?? 'all')
     setComposerText(conversation.draft ?? '')
     setComposerHTML(conversation.draftHTML ?? '')
+    setComposerAttachments(conversation.draftAttachments ?? [])
     setComposerAccount(conversation.account)
     setNewTopic(false)
     setComposeMode('reply')
@@ -742,8 +801,68 @@ export default function App() {
     updateConversation(activeConversation.id, { draft: text.trim() || undefined, draftHTML: html || undefined })
   }
 
+  const uploadSelectedFiles = async (target: 'composer' | 'new-mail', fileList: FileList | null) => {
+    const files = Array.from(fileList ?? [])
+    if (files.length === 0 || composerUploading || newMailUploading) return
+    const input = target === 'composer' ? composerFileInput.current : newMailFileInput.current
+    const resetInput = () => { if (input) input.value = '' }
+    const existing = target === 'composer' ? composerAttachments : newMail.attachments
+    const totalBytes = existing.reduce((sum, attachment) => sum + (attachment.bytes ?? 0), 0)
+      + files.reduce((sum, file) => sum + file.size, 0)
+    if (files.some(file => file.size === 0)) {
+      setSyncError('Select a non-empty file.')
+      resetInput()
+      return
+    }
+    if (existing.length + files.length > maxAttachmentCount) {
+      setSyncError(`One email can contain up to ${maxAttachmentCount} files.`)
+      resetInput()
+      return
+    }
+    if (totalBytes > maxAttachmentBytes) {
+      setSyncError('Attachments can use up to 18 MiB in one email.')
+      resetInput()
+      return
+    }
+    target === 'composer' ? setComposerUploading(true) : setNewMailUploading(true)
+    setSyncError(null)
+    const targetConversationID = activeConversation.id
+    try {
+      let nextComposerAttachments = existing
+      for (const file of files) {
+        const attachment = mapApiAttachment(await mailApi.uploadAttachment(file))
+        if (target === 'composer') {
+          nextComposerAttachments = [...nextComposerAttachments, attachment]
+          if (activeIdRef.current === targetConversationID) setComposerAttachments(nextComposerAttachments)
+          updateConversation(targetConversationID, { draftAttachments: nextComposerAttachments })
+        } else {
+          setNewMail(draft => ({ ...draft, attachments: [...draft.attachments, attachment] }))
+        }
+      }
+      if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
+        const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
+        await mailApi.saveDraft(targetConversationID, {
+          accountId: composerAccount, recipients: composerDraftRecipients, cc: composerCC, bcc: composerBCC,
+          subject, body: composerText, html: composerHTML,
+          attachmentIds: nextComposerAttachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
+        })
+      }
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      target === 'composer' ? setComposerUploading(false) : setNewMailUploading(false)
+      resetInput()
+    }
+  }
+
+  const removeComposerAttachment = (id: string | undefined) => {
+    const attachments = composerAttachments.filter(attachment => attachment.id !== id)
+    setComposerAttachments(attachments)
+    updateConversation(activeConversation.id, { draftAttachments: attachments })
+  }
+
   useEffect(() => {
-    if (!mailboxQuery.isSuccess || !composerText.trim() || composerDraftRecipients.length === 0 || composerEnvelopeError) return
+    if (!mailboxQuery.isSuccess || (!composerText.trim() && composerAttachments.length === 0 && !activeConversation.draft && storedAttachmentKey === '') || composerDraftRecipients.length === 0 || composerEnvelopeError) return
     const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
     const timer = window.setTimeout(() => {
       void mailApi.saveDraft(activeConversation.id, {
@@ -754,10 +873,11 @@ export default function App() {
         subject,
         body: composerText,
         html: composerHTML,
+        attachmentIds: composerAttachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
       }).catch(error => setSyncError(apiErrorMessage(error)))
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.id, activeTopic, composerAccount, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, topics])
+  }, [activeConversation.draft, activeConversation.id, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topics])
 
   const openNewMail = () => {
     setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })
@@ -863,7 +983,7 @@ export default function App() {
 
   const requestNewMail = (event: FormEvent) => {
     event.preventDefault()
-    if (newMail.recipients.length === 0 || newMail.recipientQuery.trim() || newMailEnvelopeError || !newMail.subject.trim() || !newMail.body.trim() || pendingSend) return
+    if (newMailUploading || newMail.recipients.length === 0 || newMail.recipientQuery.trim() || newMailEnvelopeError || !newMail.subject.trim() || !newMail.body.trim() || pendingSend) return
     const address = newMail.recipients.map(recipient => recipient.address).join(', ')
     const existing = newMail.recipients.length === 1 ? conversations.find(conversation => conversation.address.toLowerCase() === address.toLowerCase()) : undefined
     const name = existing?.name ?? newMail.recipients.map(recipient => recipient.name).join(', ')
@@ -890,16 +1010,17 @@ export default function App() {
       time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
       body: newMail.body.trim().split('\n').filter(Boolean),
       html: newMail.html,
+      attachments: newMail.attachments,
       delivery: 'waiting',
     }
-    setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients, cc: newMailCC, bcc: newMailBCC })
+    setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients, cc: newMailCC, bcc: newMailBCC, attachments: newMail.attachments })
     setNewMailOpen(false)
   }
 
   const requestSend = (event: FormEvent) => {
     event.preventDefault()
     const recipients = newTopic ? recipientsFromAddresses(conversationAddresses, conversations) : composerRecipients
-    if (pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || recipients.length === 0 || composerEnvelopeError || !composerText.trim() || (newTopic && !newSubject.trim())) return
+    if (composerUploading || pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || recipients.length === 0 || composerEnvelopeError || !composerText.trim() || (newTopic && !newSubject.trim())) return
     const topic = newTopic ? newSubject.trim() : activeTopic === 'all' ? activeReplyTarget?.topic ?? topics.at(-1) ?? 'No subject' : activeTopic
     const newMessage: MailMessage = {
       id: `local-${Date.now()}`,
@@ -911,6 +1032,7 @@ export default function App() {
       time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
       body: composerText.trim().split('\n').filter(Boolean),
       html: composerHTML,
+      attachments: composerAttachments,
       delivery: 'waiting',
     }
     setSendReview({
@@ -920,6 +1042,7 @@ export default function App() {
       threadId: newTopic ? undefined : activeReplyTarget?.threadId,
       replyToMessageId: newTopic ? undefined : activeReplyTarget?.providerId ?? activeReplyTarget?.id,
       replyMode: composeMode,
+      attachments: composerAttachments,
     })
   }
 
@@ -944,6 +1067,7 @@ export default function App() {
             subject: review.message.topic,
             body: review.draft,
             html: review.message.html,
+            attachmentIds: review.attachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
           })
         : {
             conversationId: review.conversationId,
@@ -965,6 +1089,7 @@ export default function App() {
           preview: review.draft.trim(),
           time: 'Now',
           draft: undefined,
+          draftAttachments: undefined,
         })
         if (targetID !== review.conversationId && items.some(item => item.id === targetID)) {
           return items.filter(item => item.id !== review.conversationId).map(item => item.id === targetID ? addMessage(item) : item)
@@ -988,10 +1113,12 @@ export default function App() {
       })
       setPendingSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))
       setActiveTopic(queuedMessage.topic)
+      activeIdRef.current = targetID
       setActiveId(targetID)
       setMobilePane('conversation')
       setComposerText('')
       setComposerHTML('')
+      setComposerAttachments([])
       setNewSubject('')
       setNewTopic(false)
       setComposeMode('reply')
@@ -1019,7 +1146,7 @@ export default function App() {
       setConversations(items => queued.removeConversationOnUndo
         ? items.filter(item => item.id !== queued.conversationId)
         : items.map(item => item.id === queued.conversationId
-          ? { ...item, messages: item.messages.filter(message => message.id !== queued.message.id), preview: queued.previousPreview, time: queued.previousTime, draft: queued.draft }
+          ? { ...item, messages: item.messages.filter(message => message.id !== queued.message.id), preview: queued.previousPreview, time: queued.previousTime, draft: queued.draft, draftHTML: queued.message.html, draftAttachments: queued.attachments }
           : item))
       if (queued.source === 'new-mail') {
         setNewMail({
@@ -1027,6 +1154,7 @@ export default function App() {
           cc: queued.cc?.map(recipient => recipient.address).join(', ') ?? '',
           bcc: queued.bcc?.map(recipient => recipient.address).join(', ') ?? '',
           subject: queued.subjectDraft, body: queued.draft, html: queued.message.html ?? '', account: queued.accountId,
+          attachments: queued.attachments,
         })
         setNewMailCopiesOpen(Boolean(queued.cc?.length || queued.bcc?.length))
         setNewMailOpen(true)
@@ -1034,6 +1162,7 @@ export default function App() {
       } else if (activeId === queued.conversationId) {
         setComposerText(queued.draft)
         setComposerHTML(queued.message.html ?? '')
+        setComposerAttachments(queued.attachments)
         setNewTopic(queued.wasNewTopic)
         setComposeMode(queued.replyMode ?? 'reply')
         setNewSubject(queued.subjectDraft)
@@ -1289,7 +1418,7 @@ export default function App() {
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
-                  <article className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
+                  <article id={`message-${message.id}`} className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
                     <div className="message-meta">
                       <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
                       <div><strong>{message.author}</strong><span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : ''}</span></div>
@@ -1315,13 +1444,7 @@ export default function App() {
                       {message.html
                         ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: message.html }} />
                         : message.body.map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}
-                      {message.attachments?.map(attachment => (
-                        <button className="attachment-card" type="button" key={attachment.name}>
-                          <span className="file-icon">{attachment.type === 'image' ? <ImageIcon size={20} /> : <FileText size={20} />}</span>
-                          <span><strong>{attachment.name}</strong><small>{attachment.size} · {attachment.type === 'pdf' ? 'PDF document' : attachment.type}</small></span>
-                          <Download size={17} />
-                        </button>
-                      ))}
+                      {message.attachments?.map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                     {metadataId === message.id && (
                       <div className="metadata-panel">
@@ -1407,9 +1530,11 @@ export default function App() {
             </div>}
           </div>}
           <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} toolbar={formattingOpen} />
+          <AttachmentChips items={composerAttachments} disabled={composerUploading || Boolean(pendingSend)} onRemove={removeComposerAttachment} />
+          <input ref={composerFileInput} className="file-input" type="file" multiple onChange={event => void uploadSelectedFiles('composer', event.target.files)} />
           <div className="composer-toolbar">
             <div className="attachment-actions">
-              <button type="button"><Paperclip size={17} /><span>Attach file</span></button>
+              <button type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerFileInput.current?.click()}><Paperclip size={17} /><span>{composerUploading ? 'Uploading…' : 'Attach file'}</span></button>
               <button type="button" className={formattingOpen ? 'active' : ''} onClick={() => setFormattingOpen(value => !value)}><Bold size={16} /><span>Format</span></button>
             </div>
             <div className="send-controls">
@@ -1417,7 +1542,7 @@ export default function App() {
                 <i style={{ backgroundColor: sendingAccount.color }}>{sendingAccount.letter}</i><span>{sendingAccount.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
-              <button className="send-button" type="submit" disabled={Boolean(pendingSend) || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
+              <button className="send-button" type="submit" disabled={composerUploading || Boolean(pendingSend) || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
             </div>
           </div>
         </form>
@@ -1464,7 +1589,7 @@ export default function App() {
           <form className="new-mail-dialog" onSubmit={requestNewMail}>
             <header>
               <div><h2>New email</h2><p>Add an address or select a recent contact.</p></div>
-              <IconButton label="Close new email" onClick={() => setNewMailOpen(false)}><X size={19} /></IconButton>
+              <IconButton label="Close new email" disabled={newMailUploading} onClick={() => setNewMailOpen(false)}><X size={19} /></IconButton>
             </header>
             <div className="new-mail-fields">
               <div className="new-recipient-field">
@@ -1517,15 +1642,17 @@ export default function App() {
               initialHeight={210}
               maxHeight={360}
               toolbar
-              toolbarEnd={<button className="rich-attach" type="button"><Paperclip size={16} /> Attach file</button>}
+              toolbarEnd={<button className="rich-attach" type="button" disabled={newMailUploading} onClick={() => newMailFileInput.current?.click()}><Paperclip size={16} /> {newMailUploading ? 'Uploading…' : 'Attach file'}</button>}
             />
+            <AttachmentChips items={newMail.attachments} disabled={newMailUploading} onRemove={id => setNewMail(draft => ({ ...draft, attachments: draft.attachments.filter(attachment => attachment.id !== id) }))} />
+            <input ref={newMailFileInput} className="file-input" type="file" multiple onChange={event => void uploadSelectedFiles('new-mail', event.target.files)} />
             <footer>
               <label className="sending-account">
                 <i style={{ backgroundColor: accounts.find(item => item.id === newMail.account)?.color }}>{accounts.find(item => item.id === newMail.account)?.letter}</i>
                 <span>{accounts.find(item => item.id === newMail.account)?.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={newMail.account} onChange={event => setNewMail(draft => ({ ...draft, account: event.target.value as AccountId }))}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
-              <div><button className="secondary-button" type="button" onClick={() => setNewMailOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={newMail.recipients.length === 0 || Boolean(newMail.recipientQuery.trim()) || Boolean(newMailEnvelopeError) || !newMail.subject.trim() || !newMail.body.trim() || Boolean(pendingSend)}><Send size={16} /> Review email</button></div>
+              <div><button className="secondary-button" type="button" disabled={newMailUploading} onClick={() => setNewMailOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={newMailUploading || newMail.recipients.length === 0 || Boolean(newMail.recipientQuery.trim()) || Boolean(newMailEnvelopeError) || !newMail.subject.trim() || !newMail.body.trim() || Boolean(pendingSend)}><Send size={16} /> Review email</button></div>
             </footer>
           </form>
         </div>
@@ -1550,6 +1677,9 @@ export default function App() {
                 ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: sendReview.message.html }} />
                 : sendReview.message.body.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
             </div>
+            {sendReview.attachments.length > 0 && <div className="review-attachments">
+              {sendReview.attachments.map(attachment => <span key={attachment.id ?? attachment.name}><Paperclip size={14} /><strong>{attachment.name}</strong><small>{attachment.size}</small></span>)}
+            </div>}
             <footer>
               <span><RotateCcw size={15} /> You can undo for 10 seconds after sending.</span>
               <div><button className="secondary-button" type="button" onClick={closeSendReview} disabled={sendSubmitting}>Continue editing</button><button className="confirm-send" type="button" onClick={() => void confirmSend()} disabled={sendSubmitting}><Send size={16} /> {sendSubmitting ? 'Queueing…' : 'Send email'}</button></div>

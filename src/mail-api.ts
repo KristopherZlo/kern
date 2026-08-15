@@ -11,6 +11,7 @@ export type ApiAttachment = {
   name: string
   size: number
   type: string
+  inline?: boolean
 }
 
 export type ApiMessage = {
@@ -46,6 +47,7 @@ export type ApiConversation = {
   muted?: boolean
   draft?: string
   draftHtml?: string
+  draftAttachments?: ApiAttachment[]
   accountId: string
   folderIds: string[]
   archived?: boolean
@@ -77,6 +79,7 @@ export type OutgoingInput = {
   subject: string
   body: string
   html?: string
+  attachmentIds?: string[]
 }
 
 export type OutgoingResult = {
@@ -123,9 +126,9 @@ async function ensureDevelopmentSession() {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, canCreateDevelopmentSession = true): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, canCreateDevelopmentSession = true, timeoutMs = 8_000): Promise<T> {
   const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), 8_000)
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
     const headers = new Headers(init?.headers)
     headers.set('Accept', 'application/json')
@@ -141,7 +144,7 @@ async function request<T>(path: string, init?: RequestInit, canCreateDevelopment
     })
     if (response.status === 401 && import.meta.env.DEV && canCreateDevelopmentSession) {
       await ensureDevelopmentSession()
-      return request<T>(path, init, false)
+      return request<T>(path, init, false, timeoutMs)
     }
     if (response.status === 401 && import.meta.env.DEV) developmentSession = null
     if (response.status === 204) return undefined as T
@@ -204,8 +207,18 @@ export const mailApi = {
     return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
   },
 
-  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string; html?: string }) {
+  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string; html?: string; attachmentIds?: string[] }) {
     return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
+  },
+
+  uploadAttachment(file: File) {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request<ApiAttachment>('/api/v1/attachments', { method: 'POST', body: form }, true, 60_000)
+  },
+
+  attachmentURL(id: string) {
+    return `/api/v1/attachments/${encodeURIComponent(id)}`
   },
 
   createOutgoing(outgoing: OutgoingInput) {

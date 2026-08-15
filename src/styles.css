@@ -1213,11 +1213,17 @@ select:focus-visible {
   color: var(--ink);
   background: #faf9f7;
   cursor: pointer;
+  text-decoration: none;
 }
 
 .attachment-card:hover {
   border-color: #cfc6bd;
   background: #f6f3ef;
+}
+
+.attachment-card.unavailable {
+  cursor: default;
+  opacity: 0.72;
 }
 
 .file-icon {
@@ -1682,6 +1688,73 @@ input[aria-invalid='true'] {
   justify-content: space-between;
   gap: 12px;
   margin-top: 7px;
+}
+
+.file-input {
+  display: none;
+}
+
+.composer-attachments {
+  display: flex;
+  gap: 6px;
+  margin-top: 7px;
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+
+.composer-attachments > span {
+  display: grid;
+  min-width: 0;
+  max-width: 280px;
+  flex: 0 1 280px;
+  grid-template-columns: 16px minmax(60px, 1fr) auto 24px;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 5px 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  background: #faf9f7;
+}
+
+.composer-attachments strong {
+  overflow: hidden;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+
+.composer-attachments small {
+  font-size: 9.5px;
+  white-space: nowrap;
+  color: var(--faint);
+}
+
+.composer-attachments button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.composer-attachments button:hover {
+  color: var(--ink);
+  background: #ece9e4;
+}
+
+.composer-attachments button:disabled,
+.attachment-actions button:disabled,
+.rich-editor-toolbar > button:disabled {
+  cursor: wait;
+  opacity: 0.55;
 }
 
 .composer-toolbar > div,
@@ -2259,6 +2332,10 @@ input[aria-invalid='true'] {
   margin: 0 19px;
 }
 
+.new-mail-dialog > .composer-attachments {
+  margin: 8px 19px 0;
+}
+
 .new-mail-dialog .rich-editor-toolbar {
   min-height: 42px;
 }
@@ -2302,6 +2379,12 @@ input[aria-invalid='true'] {
 .confirm-send:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+}
+
+.secondary-button:disabled,
+.icon-button:disabled {
+  cursor: wait;
+  opacity: 0.5;
 }
 
 .send-review {
@@ -2374,6 +2457,39 @@ input[aria-invalid='true'] {
   margin: 0 0 12px;
   font-size: 13.5px;
   line-height: 1.55;
+}
+
+.review-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.review-attachments > span {
+  display: flex;
+  min-width: 0;
+  max-width: 260px;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #faf9f7;
+}
+
+.review-attachments strong {
+  overflow: hidden;
+  font-size: 10.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.review-attachments small {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  color: var(--muted);
 }
 
 .send-review > footer {
