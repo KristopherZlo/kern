@@ -1,0 +1,43 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Local environment files
+.env
+.env.*
+*.env
+*.env.*
+
+# Local agent and design documents
+*.md
+!README.md
+!**/README.md
+AGENTS.md
+docs/architecture.md
+
+# Desktop and mobile build output
+target/
+Pods/
+android/.gradle/
+android/app/build/
+
+# Logs and local tools
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Large archives and packages
+*.7z
+*.dmg
+*.gz
+*.rar
+*.tar
+*.zip
+*.AppImage
