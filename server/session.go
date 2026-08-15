@@ -152,13 +152,25 @@ func (manager *SessionManager) Revoke(ctx context.Context, userID, sessionID str
 		}
 		return errNotFound
 	}
-	command, err := manager.pool.Exec(ctx, `UPDATE device_sessions SET revoked_at = now()
-		WHERE user_id = $1 AND id::text = $2 AND revoked_at IS NULL`, userID, sessionID)
+	transaction, err := manager.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start session revocation: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var revokedID string
+	err = transaction.QueryRow(ctx, `UPDATE device_sessions SET revoked_at = now()
+		WHERE user_id = $1 AND id::text = $2 AND revoked_at IS NULL RETURNING id::text`, userID, sessionID).Scan(&revokedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("revoke session: %w", err)
 	}
-	if command.RowsAffected() == 0 {
-		return errNotFound
+	if _, err := transaction.Exec(ctx, `DELETE FROM push_subscriptions WHERE device_session_id = $1`, revokedID); err != nil {
+		return fmt.Errorf("remove revoked push subscription: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit session revocation: %w", err)
 	}
 	return nil
 }

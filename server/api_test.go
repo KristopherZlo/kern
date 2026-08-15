@@ -33,6 +33,31 @@ func authenticateTestRequest(request *http.Request, credentials SessionCredentia
 	}
 }
 
+type testPushSubscriptions struct {
+	configuration PushConfiguration
+	saved         PushSubscription
+	deleted       string
+	userID        string
+	sessionID     string
+}
+
+func (subscriptions *testPushSubscriptions) Configuration() PushConfiguration {
+	return subscriptions.configuration
+}
+
+func (subscriptions *testPushSubscriptions) Save(_ context.Context, userID, sessionID string, value PushSubscription) error {
+	subscriptions.userID = userID
+	subscriptions.sessionID = sessionID
+	subscriptions.saved = value
+	return nil
+}
+
+func (subscriptions *testPushSubscriptions) Delete(_ context.Context, userID, endpoint string) error {
+	subscriptions.userID = userID
+	subscriptions.deleted = endpoint
+	return nil
+}
+
 func testConversations(t *testing.T, store *MemoryStore, folderID, accountID, query string) []Conversation {
 	t.Helper()
 	conversations, err := store.Conversations(context.Background(), developmentUserID, folderID, accountID, query)
@@ -606,6 +631,42 @@ func TestDevelopmentLoginSetsSessionCookies(t *testing.T) {
 	cookies := response.Result().Cookies()
 	if len(cookies) != 2 || !cookies[0].HttpOnly || cookies[1].HttpOnly {
 		t.Fatalf("session cookies are %#v", cookies)
+	}
+}
+
+func TestPushSubscriptionUsesCurrentSession(t *testing.T) {
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(t.Context(), developmentUserID, "Push browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	push := &testPushSubscriptions{configuration: PushConfiguration{Enabled: true, PublicKey: "public-key"}}
+	server := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{PushSubscriptions: push}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	configurationRequest := httptest.NewRequest(http.MethodGet, "/api/v1/settings/push", nil)
+	authenticateTestRequest(configurationRequest, credentials, false)
+	configurationResponse := httptest.NewRecorder()
+	server.ServeHTTP(configurationResponse, configurationRequest)
+	if configurationResponse.Code != http.StatusOK || !strings.Contains(configurationResponse.Body.String(), `"publicKey":"public-key"`) {
+		t.Fatalf("push configuration response is %d %s", configurationResponse.Code, configurationResponse.Body.String())
+	}
+
+	endpoint := "https://push.example.test/subscription"
+	saveRequest := httptest.NewRequest(http.MethodPut, "/api/v1/settings/push-subscription", bytes.NewBufferString(
+		`{"endpoint":"`+endpoint+`","keys":{"p256dh":"key","auth":"secret"}}`))
+	authenticateTestRequest(saveRequest, credentials, true)
+	saveResponse := httptest.NewRecorder()
+	server.ServeHTTP(saveResponse, saveRequest)
+	if saveResponse.Code != http.StatusNoContent || push.saved.Endpoint != endpoint || push.userID != developmentUserID || push.sessionID != credentials.Session.ID {
+		t.Fatalf("push save response is %d and record is %#v", saveResponse.Code, push)
+	}
+
+	deleteRequest := httptest.NewRequest(http.MethodDelete, "/api/v1/settings/push-subscription", bytes.NewBufferString(`{"endpoint":"`+endpoint+`"}`))
+	authenticateTestRequest(deleteRequest, credentials, true)
+	deleteResponse := httptest.NewRecorder()
+	server.ServeHTTP(deleteResponse, deleteRequest)
+	if deleteResponse.Code != http.StatusNoContent || push.deleted != endpoint {
+		t.Fatalf("push delete response is %d and endpoint is %q", deleteResponse.Code, push.deleted)
 	}
 }
 

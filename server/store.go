@@ -16,9 +16,10 @@ import (
 )
 
 var (
-	errNotFound    = errors.New("not found")
-	errInvalid     = errors.New("invalid input")
-	errLastAccount = errors.New("last email account")
+	errNotFound      = errors.New("not found")
+	errInvalid       = errors.New("invalid input")
+	errLastAccount   = errors.New("last email account")
+	errNotConfigured = errors.New("not configured")
 )
 
 const outboxUndoWindow = 10 * time.Second

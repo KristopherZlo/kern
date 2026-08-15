@@ -39,6 +39,7 @@ type APIOptions struct {
 	TriggerAccountSync   func(string)
 	TriggerOutbox        func()
 	ProviderActions      *ProviderActions
+	PushSubscriptions    PushSubscriptions
 }
 
 type sessionContextKey struct{}
@@ -55,6 +56,9 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("POST /api/v1/auth/logout", api.logout)
 	protected.HandleFunc("GET /api/v1/sessions", api.listSessions)
 	protected.HandleFunc("DELETE /api/v1/sessions/{id}", api.revokeSession)
+	protected.HandleFunc("GET /api/v1/settings/push", api.pushConfiguration)
+	protected.HandleFunc("PUT /api/v1/settings/push-subscription", api.savePushSubscription)
+	protected.HandleFunc("DELETE /api/v1/settings/push-subscription", api.deletePushSubscription)
 	protected.HandleFunc("GET /api/v1/accounts", api.accounts)
 	protected.HandleFunc("POST /api/v1/accounts/google/start", api.googleAccountStart)
 	protected.HandleFunc("PATCH /api/v1/accounts/{id}", api.patchAccount)
@@ -235,6 +239,51 @@ func (api *API) revokeSession(writer http.ResponseWriter, request *http.Request)
 	}
 	if sessionID == current.ID {
 		api.clearSessionCookies(writer)
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) pushConfiguration(writer http.ResponseWriter, _ *http.Request) {
+	if api.options.PushSubscriptions == nil {
+		writeData(writer, http.StatusOK, PushConfiguration{})
+		return
+	}
+	writeData(writer, http.StatusOK, api.options.PushSubscriptions.Configuration())
+}
+
+func (api *API) savePushSubscription(writer http.ResponseWriter, request *http.Request) {
+	if api.options.PushSubscriptions == nil || !api.options.PushSubscriptions.Configuration().Enabled {
+		writeError(writer, http.StatusServiceUnavailable, "push_unavailable", "Push notifications are not configured.")
+		return
+	}
+	var subscription PushSubscription
+	if err := decodeJSON(writer, request, &subscription); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	session := requestSession(request)
+	if err := api.options.PushSubscriptions.Save(request.Context(), session.UserID, session.ID, subscription); err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) deletePushSubscription(writer http.ResponseWriter, request *http.Request) {
+	if api.options.PushSubscriptions == nil || !api.options.PushSubscriptions.Configuration().Enabled {
+		writeError(writer, http.StatusServiceUnavailable, "push_unavailable", "Push notifications are not configured.")
+		return
+	}
+	var input struct {
+		Endpoint string `json:"endpoint"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if err := api.options.PushSubscriptions.Delete(request.Context(), requestSession(request).UserID, input.Endpoint); err != nil {
+		api.writeStoreError(writer, err)
+		return
 	}
 	writer.WriteHeader(http.StatusNoContent)
 }
@@ -682,6 +731,8 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Check the submitted values.")
 	case errors.Is(err, errLastAccount):
 		writeError(writer, http.StatusConflict, "last_account", "Keep one email account connected so that you can sign in again.")
+	case errors.Is(err, errNotConfigured):
+		writeError(writer, http.StatusServiceUnavailable, "service_unavailable", "The service is not configured.")
 	case errors.Is(err, errProviderAuthorization):
 		writeError(writer, http.StatusConflict, "provider_authorization", "Reconnect the email account and try again.")
 	default:
