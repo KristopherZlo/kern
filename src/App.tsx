@@ -40,12 +40,14 @@ import {
   ReceiptText,
   Reply,
   ReplyAll,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
   Settings,
   ShieldAlert,
   Star,
+  Trash2,
   UserRound,
   X,
 } from 'lucide-react'
@@ -155,13 +157,13 @@ type SharedLink = { href: string; label: string; message: MailMessage }
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
-type MailAccount = { id: AccountId; name: string; address: string; letter: string; color: string }
+type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; lastSyncAt?: string; syncError?: string; letter: string; color: string }
 
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail', attachments: [] }
 
 const seedAccounts: MailAccount[] = [
-  { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', letter: 'G', color: '#a74e35' },
-  { id: 'school' as const, name: 'VAMK School', address: 'e2200123@edu.vamk.fi', letter: 'V', color: '#417164' },
+  { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', provider: 'google', defaultSender: true, letter: 'G', color: '#a74e35' },
+  { id: 'school' as const, name: 'VAMK School', address: 'e2200123@edu.vamk.fi', provider: 'google', defaultSender: false, letter: 'V', color: '#417164' },
 ]
 
 const folderItems: { id: FolderId; label: string; icon: typeof Inbox }[] = [
@@ -437,10 +439,14 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
 
 const accountColors = ['#a74e35', '#417164', '#6d5f4d', '#6e5968']
 
-const mapAccount = (account: { id: string; name: string; address: string }, index: number): MailAccount => ({
+const mapAccount = (account: { id: string; name: string; address: string; provider: string; defaultSender: boolean; lastSyncAt?: string; syncError?: string }, index: number): MailAccount => ({
   id: account.id,
   name: account.name,
   address: account.address,
+  provider: account.provider,
+  defaultSender: account.defaultSender,
+  lastSyncAt: account.lastSyncAt,
+  syncError: account.syncError,
   letter: account.name.trim().charAt(0).toUpperCase() || '@',
   color: accountColors[index % accountColors.length],
 })
@@ -449,6 +455,13 @@ const formatBytes = (bytes: number) => {
   if (bytes < 1_000) return `${bytes} B`
   if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`
   return `${(bytes / 1_000_000).toFixed(1)} MB`
+}
+
+const formatSyncTime = (value?: string) => {
+  if (!value) return 'Not synchronized yet'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return 'Synchronization time is unavailable'
+  return `Last synchronized ${new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(date)}`
 }
 
 const maxAttachmentCount = 10
@@ -648,6 +661,9 @@ export default function App() {
   const [formattingOpen, setFormattingOpen] = useState(false)
   const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
   const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
+  const [accountAction, setAccountAction] = useState<string | null>(null)
+  const [accountNotice, setAccountNotice] = useState<string | null>(null)
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
   const [syncError, setSyncError] = useState<string | null>(null)
   const composerFileInput = useRef<HTMLInputElement>(null)
@@ -681,6 +697,20 @@ export default function App() {
     const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
     return () => window.clearTimeout(timer)
   }, [searchQuery])
+
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const result = url.searchParams.get('oauth')
+    if (!result) return
+    url.searchParams.delete('oauth')
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+    if (result === 'connected') {
+      setAccountNotice('The Google account is connected. Synchronization has started.')
+      setAccountSettingsOpen(true)
+      return
+    }
+    setSyncError(result === 'denied' ? 'Google account access was not granted.' : 'The Google account could not be connected.')
+  }, [])
 
   useEffect(() => {
     activeIdRef.current = activeId
@@ -1355,6 +1385,52 @@ export default function App() {
       .catch(error => setSyncError(apiErrorMessage(error)))
   }
 
+  const setDefaultAccount = async (accountID: string) => {
+    setAccountAction(`default:${accountID}`)
+    setAccountNotice(null)
+    try {
+      await mailApi.setDefaultAccount(accountID)
+      await mailboxQuery.refetch()
+      setAccountNotice('The default sending account was updated.')
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setAccountAction(null)
+    }
+  }
+
+  const synchronizeAccount = async (accountID: string) => {
+    setAccountAction(`sync:${accountID}`)
+    setAccountNotice(null)
+    try {
+      await mailApi.syncAccount(accountID)
+      setAccountNotice('Synchronization was requested. New mail will appear automatically.')
+      setSyncError(null)
+      window.setTimeout(() => void mailboxQuery.refetch(), 1_000)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setAccountAction(null)
+    }
+  }
+
+  const disconnectAccount = async (account: MailAccount) => {
+    if (!window.confirm(`Disconnect ${account.address}? Cached mail and drafts for this account will be removed from Kern.`)) return
+    setAccountAction(`delete:${account.id}`)
+    setAccountNotice(null)
+    try {
+      await mailApi.deleteAccount(account.id)
+      await mailboxQuery.refetch()
+      setAccountNotice(`${account.address} was disconnected.`)
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setAccountAction(null)
+    }
+  }
+
   const markVisibleRead = () => {
     const visibleIds = new Set(visibleMessages.filter(message => message.sender === 'them').map(message => message.id))
     setConversations(items => items.map(item => item.id === activeConversation.id
@@ -1365,6 +1441,8 @@ export default function App() {
 
   const account = accounts.find(item => item.id === activeConversation.account) ?? accounts[0]
   const sendingAccount = accounts.find(item => item.id === composerAccount) ?? account
+  const profileAccount = accounts.find(item => item.defaultSender) ?? accounts[0]
+  const profileInitials = profileAccount?.name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase() || '@'
   const activeFolderName = activeFolder === 'archive' ? 'Archive' : activeFolder === 'spam' ? 'Spam' : allFolderItems.find(item => item.id === activeFolder)?.label ?? 'All mail'
   const visibleUnreadCount = visibleMessages.filter(message => message.sender === 'them' && message.readState !== 'read').length
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
@@ -1443,11 +1521,11 @@ export default function App() {
         </button>
         {showAllFolders && <button className="add-folder" type="button" onClick={openNewFolder}><FolderPlus size={17} /><span>New folder</span></button>}
 
-        <div className="profile-row">
-          <span className="profile-avatar">EL</span>
-          <span><strong>Emma Laine</strong><small>Settings and accounts</small></span>
+        <button className="profile-row" type="button" onClick={() => { setAccountSettingsOpen(true); setAccountNotice(null) }}>
+          <span className="profile-avatar">{profileInitials}</span>
+          <span><strong>{profileAccount?.name ?? 'Email accounts'}</strong><small>Settings and accounts</small></span>
           <Settings size={17} />
-        </div>
+        </button>
       </aside>
 
       <section className="conversation-list">
@@ -1688,6 +1766,35 @@ export default function App() {
           </div>
         </form>
       </section>
+
+      {accountSettingsOpen && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="account-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
+            <header>
+              <div><h2 id="account-dialog-title">Email accounts</h2><p>Manage synchronization and the sending account.</p></div>
+              <IconButton label="Close account settings" disabled={Boolean(accountAction)} onClick={() => setAccountSettingsOpen(false)}><X size={19} /></IconButton>
+            </header>
+            <div className="account-list">
+              {accounts.map(account => (
+                <article className="account-item" key={account.id}>
+                  <i style={{ backgroundColor: account.color }}>{account.letter}</i>
+                  <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : formatSyncTime(account.lastSyncAt)}</small></div>
+                  <div className="account-item-actions">
+                    {account.defaultSender
+                      ? <span className="default-account"><Check size={14} /> Default sender</span>
+                      : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
+                    <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
+                    <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => void disconnectAccount(account)}><Trash2 size={17} /></IconButton>
+                  </div>
+                </article>
+              ))}
+            </div>
+            {accounts.length === 1 && <p className="account-guard"><Info size={15} /> Keep this account connected so that you can sign in again.</p>}
+            {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
+            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => setAccountSettingsOpen(false)}>Close</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button></footer>
+          </section>
+        </div>
+      )}
 
       {newFolderOpen && (
         <div className="modal-backdrop" role="presentation">

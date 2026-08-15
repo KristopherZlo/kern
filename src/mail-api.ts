@@ -4,6 +4,8 @@ export type ApiAccount = {
   address: string
   provider: string
   defaultSender: boolean
+  lastSyncAt?: string
+  syncError?: string
 }
 
 export type ApiAttachment = {
@@ -190,6 +192,18 @@ export const mailApi = {
 
   startGoogleAccount() {
     return request<{ authorizationUrl: string }>('/api/v1/accounts/google/start', jsonRequest('POST', {}))
+  },
+
+  setDefaultAccount(id: string) {
+    return request<ApiAccount>(`/api/v1/accounts/${encodeURIComponent(id)}`, jsonRequest('PATCH', { defaultSender: true }))
+  },
+
+  syncAccount(id: string) {
+    return request<{ status: string }>(`/api/v1/accounts/${encodeURIComponent(id)}/sync`, jsonRequest('POST', {}))
+  },
+
+  deleteAccount(id: string) {
+    return request<void>(`/api/v1/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
   patchConversation(id: string, patch: { pinned?: boolean; muted?: boolean; archived?: boolean; spam?: boolean; folderIds?: string[] }) {
