@@ -763,7 +763,7 @@ export default function App() {
   const searchResultsQuery = useQuery({
     queryKey: ['conversation-search', debouncedSearch],
     queryFn: () => mailApi.searchConversations(debouncedSearch),
-    enabled: mailboxQuery.isSuccess && Boolean(debouncedSearch),
+    enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -841,12 +841,12 @@ export default function App() {
   }, [conversationQuery.data])
 
   useEffect(() => {
-    if (!mailboxQuery.isSuccess) return
+    if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
     return mailApi.subscribe(() => {
       void mailboxQuery.refetch()
       void conversationQuery.refetch()
     })
-  }, [activeId, mailboxQuery.isSuccess])
+  }, [activeId, mailboxQuery.data?.offline, mailboxQuery.isSuccess])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
@@ -964,7 +964,7 @@ export default function App() {
   }
 
   const runServerMutation = (operation: () => Promise<unknown>) => {
-    if (!mailboxQuery.isSuccess) return
+    if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
     void operation()
       .then(() => setSyncError(null))
       .catch(error => {
@@ -1603,6 +1603,19 @@ export default function App() {
     )
   }
 
+  if (mailboxQuery.isError && import.meta.env.PROD) {
+    return (
+      <main className="sign-in-view">
+        <section className="sign-in-panel">
+          <span className="brand-mark">K</span>
+          <strong>Mail is not available offline yet</strong>
+          <p>Connect once to store recent conversations on this device.</p>
+          <button type="button" onClick={() => void mailboxQuery.refetch()}>Try again</button>
+        </section>
+      </main>
+    )
+  }
+
   if (mailboxQuery.isSuccess && accounts.length === 0) {
     return (
       <main className="sign-in-view">
@@ -1676,7 +1689,7 @@ export default function App() {
         <header className="list-header">
           <div className="list-title-row">
             <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
-            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length} conversations{mailboxQuery.isError ? ' · Local demo data' : ''}</span></div>
+            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError ? ' · Local demo data' : ''}</span></div>
           </div>
           <label className="search-field">
             <Search size={17} />

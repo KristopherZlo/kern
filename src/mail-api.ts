@@ -1,3 +1,5 @@
+import { cacheConversation, cachedConversation, cacheMailbox, cachedMailbox, mailboxCacheKey } from './offline-cache'
+
 export type ApiAccount = {
   id: string
   name: string
@@ -71,6 +73,13 @@ export type ApiFolder = {
 }
 
 export type ApiFolderRule = { field: string; value: string; exclude?: boolean }
+
+export type ApiMailbox = {
+  accounts: ApiAccount[]
+  folders: ApiFolder[]
+  conversations: ApiConversation[]
+  offline?: boolean
+}
 
 export type RecipientInput = { name?: string; address: string }
 
@@ -180,13 +189,23 @@ const jsonRequest = (method: string, body: unknown): RequestInit => ({
 })
 
 export const mailApi = {
-  async loadMailbox(folder = 'all', account = 'all') {
-    const [accounts, folders, conversations] = await Promise.all([
-      request<ApiAccount[]>('/api/v1/accounts'),
-      request<ApiFolder[]>('/api/v1/folders'),
-      request<ApiConversation[]>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}`),
-    ])
-    return { accounts, folders, conversations }
+  async loadMailbox(folder = 'all', account = 'all'): Promise<ApiMailbox> {
+    const cacheKey = mailboxCacheKey(folder, account)
+    try {
+      const [accounts, folders, conversations] = await Promise.all([
+        request<ApiAccount[]>('/api/v1/accounts'),
+        request<ApiFolder[]>('/api/v1/folders'),
+        request<ApiConversation[]>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}`),
+      ])
+      const mailbox: ApiMailbox = { accounts, folders, conversations }
+      void cacheMailbox(cacheKey, mailbox).catch(() => undefined)
+      return mailbox
+    } catch (error) {
+      if (!(error instanceof MailApiError) || error.status !== 0) throw error
+      const mailbox = await cachedMailbox(cacheKey).catch(() => undefined)
+      if (!mailbox) throw error
+      return { ...mailbox, offline: true }
+    }
   },
 
   createFolder(name: string, icon: string, rules: ApiFolderRule[] = []) {
@@ -217,8 +236,17 @@ export const mailApi = {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
   },
 
-  loadConversation(id: string) {
-    return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`)
+  async loadConversation(id: string) {
+    try {
+      const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`)
+      void cacheConversation(conversation).catch(() => undefined)
+      return conversation
+    } catch (error) {
+      if (!(error instanceof MailApiError) || error.status !== 0) throw error
+      const conversation = await cachedConversation(id).catch(() => undefined)
+      if (!conversation) throw error
+      return conversation
+    }
   },
 
   searchConversations(query: string) {
