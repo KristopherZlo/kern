@@ -155,14 +155,14 @@ func TestConversationCanUseCustomFolder(t *testing.T) {
 func TestSavedDraftAppearsInConversation(t *testing.T) {
 	store := NewMemoryStore()
 	_, err := store.SaveDraft(context.Background(), developmentUserID, "antti", Draft{
-		AccountID: "school", Recipients: []Recipient{{Address: "antti.virtanen@edu.vamk.fi"}}, Subject: "TCP/IP Course", Body: "I will attend.",
+		AccountID: "school", Recipients: []Recipient{{Address: "antti.virtanen@edu.vamk.fi"}}, Subject: "TCP/IP Course", Body: "I will attend.", HTML: "<p>I will <strong>attend</strong>.</p>",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	conversation := testConversation(t, store, "antti")
-	if conversation.Draft != "I will attend." {
-		t.Fatalf("draft is %q", conversation.Draft)
+	if conversation.Draft != "I will attend." || conversation.DraftHTML != "<p>I will <strong>attend</strong>.</p>" {
+		t.Fatalf("draft is %#v", conversation)
 	}
 }
 

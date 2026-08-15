@@ -177,6 +177,7 @@ func (s *PostgresStore) CreateFolder(ctx context.Context, userID, name, icon str
 const conversationColumns = `c.id::text, c.display_name, c.display_address, c.initials, c.color, c.preview,
 	c.updated_at, c.pinned, c.muted, c.archived, c.spam, COALESCE(c.primary_mail_account_id::text, ''),
 	COALESCE((SELECT d.text_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
+	COALESCE((SELECT d.html_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
 	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folder_conversations fc
 		JOIN folders f ON f.id = fc.folder_id WHERE fc.conversation_id = c.id AND fc.assignment = 'include' ORDER BY f.position),
 	(SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
@@ -187,7 +188,7 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 	if err := row.Scan(
 		&conversation.ID, &conversation.Name, &conversation.Address, &conversation.Initials, &conversation.Color,
 		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
-		&conversation.Spam, &conversation.Account, &conversation.Draft, &conversation.Folders, &conversation.Unread,
+		&conversation.Spam, &conversation.Account, &conversation.Draft, &conversation.DraftHTML, &conversation.Folders, &conversation.Unread,
 	); err != nil {
 		return Conversation{}, err
 	}

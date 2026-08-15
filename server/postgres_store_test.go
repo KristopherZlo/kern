@@ -138,10 +138,14 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		t.Fatalf("message is %#v, error is %v", message, err)
 	}
 	draft, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
-		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Draft body",
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Draft body", HTML: "<p>Draft <strong>body</strong></p>",
 	})
 	if err != nil || draft.ConversationID != fixture.conversationID {
 		t.Fatalf("draft is %#v, error is %v", draft, err)
+	}
+	draftedConversation, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
+	if err != nil || draftedConversation.DraftHTML != "<p>Draft <strong>body</strong></p>" {
+		t.Fatalf("drafted conversation is %#v, error is %v", draftedConversation, err)
 	}
 	reply, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, ReplyToID: "provider-message-1",

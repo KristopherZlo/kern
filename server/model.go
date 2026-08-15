@@ -38,22 +38,23 @@ type Message struct {
 }
 
 type Conversation struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Address  string    `json:"address"`
-	Initials string    `json:"initials"`
-	Color    string    `json:"color"`
-	Preview  string    `json:"preview"`
-	Updated  time.Time `json:"updatedAt"`
-	Unread   int       `json:"unreadCount"`
-	Pinned   bool      `json:"pinned,omitempty"`
-	Muted    bool      `json:"muted,omitempty"`
-	Draft    string    `json:"draft,omitempty"`
-	Account  string    `json:"accountId"`
-	Folders  []string  `json:"folderIds"`
-	Archived bool      `json:"archived,omitempty"`
-	Spam     bool      `json:"spam,omitempty"`
-	Messages []Message `json:"messages"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Address   string    `json:"address"`
+	Initials  string    `json:"initials"`
+	Color     string    `json:"color"`
+	Preview   string    `json:"preview"`
+	Updated   time.Time `json:"updatedAt"`
+	Unread    int       `json:"unreadCount"`
+	Pinned    bool      `json:"pinned,omitempty"`
+	Muted     bool      `json:"muted,omitempty"`
+	Draft     string    `json:"draft,omitempty"`
+	DraftHTML string    `json:"draftHtml,omitempty"`
+	Account   string    `json:"accountId"`
+	Folders   []string  `json:"folderIds"`
+	Archived  bool      `json:"archived,omitempty"`
+	Spam      bool      `json:"spam,omitempty"`
+	Messages  []Message `json:"messages"`
 }
 
 type Folder struct {

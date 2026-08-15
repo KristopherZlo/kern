@@ -163,6 +163,7 @@ func (s *MemoryStore) Conversations(_ context.Context, _ string, folderID, accou
 		clone.Messages = nil
 		if draft, ok := s.drafts[conversation.ID]; ok {
 			clone.Draft = draft.Body
+			clone.DraftHTML = draft.HTML
 		}
 		result = append(result, clone)
 	}
@@ -221,6 +222,7 @@ func (s *MemoryStore) Conversation(_ context.Context, _ string, id string) (Conv
 			clone.Unread = unreadMessageCount(clone.Messages)
 			if draft, ok := s.drafts[id]; ok {
 				clone.Draft = draft.Body
+				clone.DraftHTML = draft.HTML
 			}
 			return clone, nil
 		}
@@ -377,7 +379,7 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 			s.conversations[i].Updated = message.SentAt
 			s.drafts[outgoing.ConversationID] = Draft{ConversationID: outgoing.ConversationID, AccountID: outgoing.AccountID,
 				Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
-				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
+				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML, UpdatedAt: now}
 			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
@@ -396,7 +398,7 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	s.conversations = append(s.conversations, conversation)
 	s.drafts[conversation.ID] = Draft{ConversationID: conversation.ID, AccountID: outgoing.AccountID,
 		Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
-		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
+		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML, UpdatedAt: now}
 	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
