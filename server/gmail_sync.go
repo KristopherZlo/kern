@@ -20,18 +20,19 @@ type GmailSyncer struct {
 	provider     MailProvider
 	store        *PostgresStore
 	logger       *slog.Logger
+	notifier     PushNotifier
 	messageLimit int
 	requests     chan string
 }
 
-func NewGmailSyncer(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger, messageLimit int) *GmailSyncer {
+func NewGmailSyncer(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger, notifier PushNotifier, messageLimit int) *GmailSyncer {
 	if messageLimit <= 0 || messageLimit > 2000 {
 		messageLimit = defaultFullSyncMessages
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &GmailSyncer{pool: pool, provider: provider, store: store, logger: logger, messageLimit: messageLimit,
+	return &GmailSyncer{pool: pool, provider: provider, store: store, logger: logger, notifier: notifier, messageLimit: messageLimit,
 		requests: make(chan string, 32)}
 }
 
@@ -162,7 +163,7 @@ func (syncer *GmailSyncer) fullSync(ctx context.Context, userID, accountID, acco
 			return err
 		}
 		for _, reference := range page.Messages {
-			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, reference.ID); err != nil {
+			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, reference.ID, false); err != nil {
 				return err
 			}
 			remaining--
@@ -190,7 +191,7 @@ func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, a
 			return err
 		}
 		for _, messageID := range page.ChangedIDs {
-			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, messageID); err != nil {
+			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, messageID, true); err != nil {
 				return err
 			}
 		}
@@ -210,7 +211,12 @@ func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, a
 	return syncer.saveCursor(ctx, accountID, lastCursor)
 }
 
-func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, accountAddress, messageID string) error {
+func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, accountAddress, messageID string, notify bool) error {
+	var existed bool
+	if err := syncer.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages
+		WHERE mail_account_id = $1 AND provider_message_id = $2 AND deleted_at IS NULL)`, accountID, messageID).Scan(&existed); err != nil {
+		return fmt.Errorf("check synchronized message: %w", err)
+	}
 	message, err := syncer.provider.GetMessage(ctx, accountID, messageID)
 	if err != nil {
 		return err
@@ -228,7 +234,17 @@ func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, 
 		return err
 	}
 	syncer.store.publish(userID, Event{Type: "message.synchronized", ID: conversationID})
+	if notify && !existed && syncer.notifier != nil && shouldNotifyMessage(parsed, accountAddress) {
+		syncer.notifier.Trigger(PushNotification{UserID: userID, ConversationID: conversationID,
+			Title: displayAuthor(parsed), Subject: parsed.Subject, Account: accountAddress})
+	}
 	return nil
+}
+
+func shouldNotifyMessage(message ParsedMessage, accountAddress string) bool {
+	return !strings.EqualFold(message.SenderAddress, accountAddress) && containsString(message.Labels, "INBOX") &&
+		containsString(message.Labels, "UNREAD") && !containsString(message.Labels, "SPAM") &&
+		!containsString(message.Labels, "TRASH") && !containsString(message.Labels, "CATEGORY_PROMOTIONS")
 }
 
 func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, accountAddress string, message ParsedMessage) (string, error) {

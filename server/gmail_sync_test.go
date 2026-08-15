@@ -21,6 +21,32 @@ type fakeMailProvider struct {
 	sentRaw       []byte
 }
 
+type recordingPushNotifier struct {
+	notifications []PushNotification
+}
+
+func (notifier *recordingPushNotifier) Trigger(notification PushNotification) {
+	notifier.notifications = append(notifier.notifications, notification)
+}
+
+func TestPushNotificationClassification(t *testing.T) {
+	base := ParsedMessage{SenderAddress: "sender@example.com", Labels: []string{"INBOX", "UNREAD"}}
+	if !shouldNotifyMessage(base, "owner@example.com") {
+		t.Fatal("new inbound Inbox mail did not notify")
+	}
+	for _, label := range []string{"SPAM", "TRASH", "CATEGORY_PROMOTIONS"} {
+		message := base
+		message.Labels = append(append([]string(nil), base.Labels...), label)
+		if shouldNotifyMessage(message, "owner@example.com") {
+			t.Fatalf("message with %s notified", label)
+		}
+	}
+	base.SenderAddress = "owner@example.com"
+	if shouldNotifyMessage(base, "owner@example.com") {
+		t.Fatal("outgoing message notified")
+	}
+}
+
 func (provider *fakeMailProvider) Profile(context.Context, string) (ProviderProfile, error) {
 	return provider.profile, nil
 }
@@ -87,7 +113,8 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 		}},
 		history: map[string]ProviderHistoryPage{},
 	}
-	syncer := NewGmailSyncer(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)), 20)
+	notifier := &recordingPushNotifier{}
+	syncer := NewGmailSyncer(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)), notifier, 20)
 	if err := syncer.SyncAccount(t.Context(), fixture.accountID); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +160,26 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	if readState != "read" {
 		t.Fatalf("partial sync read state is %q", readState)
 	}
-	provider.history["101"] = ProviderHistoryPage{DeletedIDs: []string{"sync-message-1"}, HistoryID: "102"}
+	if len(notifier.notifications) != 0 {
+		t.Fatalf("full sync or label update created notifications: %#v", notifier.notifications)
+	}
+	second := provider.messages["sync-message-1"]
+	second.ID = "sync-message-2"
+	second.ThreadID = "sync-thread-2"
+	second.LabelIDs = []string{"INBOX", "UNREAD"}
+	second.Payload.Headers = []ProviderHeader{
+		{Name: "From", Value: "Morgan Example <morgan@example.net>"}, {Name: "To", Value: "owner@example.com"},
+		{Name: "Subject", Value: "A new update"}, {Name: "Message-ID", Value: "<sync-2@example.net>"},
+	}
+	provider.messages[second.ID] = second
+	provider.history["101"] = ProviderHistoryPage{ChangedIDs: []string{second.ID}, HistoryID: "102"}
+	if err := syncer.SyncAccount(t.Context(), fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	if len(notifier.notifications) != 1 || notifier.notifications[0].Title != "Morgan Example" || notifier.notifications[0].Subject != "A new update" {
+		t.Fatalf("new mail notifications are %#v", notifier.notifications)
+	}
+	provider.history["102"] = ProviderHistoryPage{DeletedIDs: []string{"sync-message-1"}, HistoryID: "103"}
 	if err := syncer.SyncAccount(t.Context(), fixture.accountID); err != nil {
 		t.Fatal(err)
 	}

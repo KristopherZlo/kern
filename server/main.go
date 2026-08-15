@@ -50,6 +50,9 @@ func main() {
 	if services.outboxWorker != nil {
 		go services.outboxWorker.Run(shutdownContext)
 	}
+	if services.pushWorker != nil {
+		go services.pushWorker.Run(shutdownContext)
+	}
 	go func() {
 		<-shutdownContext.Done()
 		context, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -73,6 +76,7 @@ type applicationServices struct {
 	outboxWorker      *OutboxWorker
 	providerActions   *ProviderActions
 	pushSubscriptions PushSubscriptions
+	pushWorker        *PostgresPushSubscriptions
 	triggerSync       func(string)
 	triggerOutbox     func()
 	close             func()
@@ -126,10 +130,17 @@ func configuredServices(ctx context.Context, logger *slog.Logger) (applicationSe
 		closePool()
 		return applicationServices{}, err
 	}
+	push, err := NewPostgresPushSubscriptions(pool, PushServiceOptions{
+		PublicKey: os.Getenv("KERN_VAPID_PUBLIC_KEY"), PrivateKey: os.Getenv("KERN_VAPID_PRIVATE_KEY"), Subscriber: os.Getenv("KERN_VAPID_SUBJECT"),
+	}, logger)
+	if err != nil {
+		closePool()
+		return applicationServices{}, err
+	}
 	services := applicationServices{store: store, sessions: NewPostgresSessionManager(pool), google: google,
-		pushSubscriptions: NewPostgresPushSubscriptions(pool, os.Getenv("KERN_VAPID_PUBLIC_KEY")), close: closePool, persistence: "postgresql"}
+		pushSubscriptions: push, pushWorker: push, close: closePool, persistence: "postgresql"}
 	if gmail != nil {
-		services.gmailSyncer = NewGmailSyncer(pool, gmail, store, logger, syncMessageLimit())
+		services.gmailSyncer = NewGmailSyncer(pool, gmail, store, logger, push, syncMessageLimit())
 		services.outboxWorker = NewOutboxWorker(pool, gmail, store, logger)
 		services.providerActions = NewProviderActions(pool, gmail)
 		services.triggerSync = services.gmailSyncer.Trigger
