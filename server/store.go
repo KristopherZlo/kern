@@ -289,11 +289,11 @@ func (s *MemoryStore) SaveDraft(conversationID string, draft Draft) (Draft, erro
 	return draft, nil
 }
 
-func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (Message, error) {
+func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
 	if !s.hasAccount(outgoing.AccountID) || outgoing.Subject == "" || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
-		return Message{}, errInvalid
+		return OutgoingResult{}, errInvalid
 	}
 	accountAddress := ""
 	for _, account := range s.Accounts() {
@@ -322,9 +322,9 @@ func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (Message, error) 
 			s.conversations[i].Updated = message.SentAt
 			delete(s.drafts, outgoing.ConversationID)
 			s.publishLocked(Event{Type: "outbox.created", ID: message.ID})
-			return message, nil
+			return OutgoingResult{ConversationID: outgoing.ConversationID, Message: message}, nil
 		}
-		return Message{}, errNotFound
+		return OutgoingResult{}, errNotFound
 	}
 	first := outgoing.Recipients[0]
 	name := first.Name
@@ -337,7 +337,7 @@ func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (Message, error) 
 	}
 	s.conversations = append(s.conversations, conversation)
 	s.publishLocked(Event{Type: "outbox.created", ID: message.ID})
-	return message, nil
+	return OutgoingResult{ConversationID: conversation.ID, Message: message}, nil
 }
 
 func (s *MemoryStore) hasAccount(id string) bool {

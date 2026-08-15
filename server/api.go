@@ -130,12 +130,12 @@ func (api *API) createOutgoing(writer http.ResponseWriter, request *http.Request
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	message, err := api.store.CreateOutgoing(outgoing)
+	result, err := api.store.CreateOutgoing(outgoing)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
 	}
-	writeData(writer, http.StatusAccepted, message)
+	writeData(writer, http.StatusAccepted, result)
 }
 
 func (api *API) events(writer http.ResponseWriter, request *http.Request) {

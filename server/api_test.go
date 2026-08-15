@@ -80,15 +80,18 @@ func TestConversationCanUseCustomFolder(t *testing.T) {
 
 func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	store := NewMemoryStore()
-	message, err := store.CreateOutgoing(OutgoingMessage{
+	result, err := store.CreateOutgoing(OutgoingMessage{
 		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
 		Recipients: []Recipient{{Address: "alex@example.com"}, {Address: "sam@example.com"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message.Delivery != "waiting" {
-		t.Fatalf("message must wait for a provider, got %q", message.Delivery)
+	if result.ConversationID == "" {
+		t.Fatal("outbox result has no conversation ID")
+	}
+	if result.Message.Delivery != "waiting" {
+		t.Fatalf("message must wait for a provider, got %q", result.Message.Delivery)
 	}
 }
 

@@ -89,6 +89,11 @@ type OutgoingMessage struct {
 	Body           string      `json:"body"`
 }
 
+type OutgoingResult struct {
+	ConversationID string  `json:"conversationId"`
+	Message        Message `json:"message"`
+}
+
 type Event struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
