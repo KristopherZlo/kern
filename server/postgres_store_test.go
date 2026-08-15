@@ -226,3 +226,49 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		t.Fatalf("revoked session error is %v", err)
 	}
 }
+
+func TestPostgresAccountLifecyclePreservesSharedConversation(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	var secondAccountID, secondThreadID string
+	if err := fixture.store.pool.QueryRow(ctx, `INSERT INTO mail_accounts (
+		user_id, provider, address, display_name
+	) VALUES ($1, 'google', 'second@example.com', 'Second') RETURNING id::text`, fixture.userID).Scan(&secondAccountID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.pool.QueryRow(ctx, `INSERT INTO threads (
+		conversation_id, mail_account_id, provider_thread_id, subject, normalized_subject
+	) VALUES ($1, $2, 'provider-thread-second', 'Second topic', 'second topic') RETURNING id::text`,
+		fixture.conversationID, secondAccountID).Scan(&secondThreadID); err != nil {
+		t.Fatal(err)
+	}
+	if account, err := fixture.store.SetDefaultAccount(ctx, fixture.userID, secondAccountID); err != nil || !account.DefaultSender {
+		t.Fatalf("second default account is %#v, error is %v", account, err)
+	}
+	if _, err := fixture.store.SetDefaultAccount(ctx, fixture.userID, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.DeleteAccount(ctx, fixture.userID, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := fixture.store.Accounts(ctx, fixture.userID)
+	if err != nil || len(accounts) != 1 || accounts[0].ID != secondAccountID || !accounts[0].DefaultSender {
+		t.Fatalf("remaining accounts are %#v, error is %v", accounts, err)
+	}
+	var primaryAccountID string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT primary_mail_account_id::text FROM conversations WHERE id = $1`,
+		fixture.conversationID).Scan(&primaryAccountID); err != nil {
+		t.Fatal(err)
+	}
+	if primaryAccountID != secondAccountID {
+		t.Fatalf("primary account is %q", primaryAccountID)
+	}
+	var threadCount int
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM threads WHERE conversation_id = $1 AND id = $2`,
+		fixture.conversationID, secondThreadID).Scan(&threadCount); err != nil || threadCount != 1 {
+		t.Fatalf("remaining thread count is %d, error is %v", threadCount, err)
+	}
+	if err := fixture.store.DeleteAccount(ctx, fixture.userID, secondAccountID); !errors.Is(err, errLastAccount) {
+		t.Fatalf("last account error is %v", err)
+	}
+}

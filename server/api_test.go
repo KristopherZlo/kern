@@ -297,6 +297,54 @@ func TestCreateFolderEndpoint(t *testing.T) {
 	}
 }
 
+func TestAccountLifecycleEndpoints(t *testing.T) {
+	store := NewMemoryStore()
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(t.Context(), developmentUserID, "Account browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggered := ""
+	server := NewAPI(store, sessions, nil, APIOptions{TriggerAccountSync: func(accountID string) { triggered = accountID }},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	setDefault := httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/school", bytes.NewBufferString(`{"defaultSender":true}`))
+	authenticateTestRequest(setDefault, credentials, true)
+	setDefaultResponse := httptest.NewRecorder()
+	server.ServeHTTP(setDefaultResponse, setDefault)
+	if setDefaultResponse.Code != http.StatusOK {
+		t.Fatalf("default status is %d: %s", setDefaultResponse.Code, setDefaultResponse.Body.String())
+	}
+	accounts, err := store.Accounts(t.Context(), developmentUserID)
+	if err != nil || !accounts[1].DefaultSender || accounts[0].DefaultSender {
+		t.Fatalf("accounts are %#v, error is %v", accounts, err)
+	}
+
+	syncRequest := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/school/sync", nil)
+	authenticateTestRequest(syncRequest, credentials, true)
+	syncResponse := httptest.NewRecorder()
+	server.ServeHTTP(syncResponse, syncRequest)
+	if syncResponse.Code != http.StatusAccepted || triggered != "school" {
+		t.Fatalf("sync status is %d and account is %q", syncResponse.Code, triggered)
+	}
+
+	remove := httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/gmail", nil)
+	authenticateTestRequest(remove, credentials, true)
+	removeResponse := httptest.NewRecorder()
+	server.ServeHTTP(removeResponse, remove)
+	if removeResponse.Code != http.StatusNoContent {
+		t.Fatalf("delete status is %d: %s", removeResponse.Code, removeResponse.Body.String())
+	}
+
+	removeLast := httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/school", nil)
+	authenticateTestRequest(removeLast, credentials, true)
+	removeLastResponse := httptest.NewRecorder()
+	server.ServeHTTP(removeLastResponse, removeLast)
+	if removeLastResponse.Code != http.StatusConflict {
+		t.Fatalf("last account status is %d: %s", removeLastResponse.Code, removeLastResponse.Body.String())
+	}
+}
+
 func TestAttachmentUploadEndpoint(t *testing.T) {
 	store := NewMemoryStore()
 	sessions := NewMemorySessionManager()

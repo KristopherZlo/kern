@@ -3,11 +3,13 @@ package main
 import "time"
 
 type Account struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Address       string `json:"address"`
-	Provider      string `json:"provider"`
-	DefaultSender bool   `json:"defaultSender"`
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Address       string     `json:"address"`
+	Provider      string     `json:"provider"`
+	DefaultSender bool       `json:"defaultSender"`
+	LastSyncAt    *time.Time `json:"lastSyncAt,omitempty"`
+	SyncError     string     `json:"syncError,omitempty"`
 }
 
 type Attachment struct {

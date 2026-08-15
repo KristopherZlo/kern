@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net/mail"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,8 +16,9 @@ import (
 )
 
 var (
-	errNotFound = errors.New("not found")
-	errInvalid  = errors.New("invalid input")
+	errNotFound    = errors.New("not found")
+	errInvalid     = errors.New("invalid input")
+	errLastAccount = errors.New("last email account")
 )
 
 const outboxUndoWindow = 10 * time.Second
@@ -28,6 +30,8 @@ const (
 
 type Store interface {
 	Accounts(context.Context, string) ([]Account, error)
+	SetDefaultAccount(context.Context, string, string) (Account, error)
+	DeleteAccount(context.Context, string, string) error
 	Folders(context.Context, string) ([]Folder, error)
 	CreateFolder(context.Context, string, string, string, []FolderRule) (Folder, error)
 	Conversations(context.Context, string, string, string, string) ([]Conversation, error)
@@ -159,6 +163,53 @@ func (s *MemoryStore) Accounts(_ context.Context, _ string) ([]Account, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]Account(nil), s.accounts...), nil
+}
+
+func (s *MemoryStore) SetDefaultAccount(_ context.Context, userID, accountID string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := -1
+	for accountIndex := range s.accounts {
+		if s.accounts[accountIndex].ID == accountID {
+			index = accountIndex
+			break
+		}
+	}
+	if index < 0 {
+		return Account{}, errNotFound
+	}
+	for accountIndex := range s.accounts {
+		s.accounts[accountIndex].DefaultSender = accountIndex == index
+	}
+	s.publishLocked(userID, Event{Type: "account.updated", ID: accountID})
+	return s.accounts[index], nil
+}
+
+func (s *MemoryStore) DeleteAccount(_ context.Context, userID, accountID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := -1
+	wasDefault := false
+	for accountIndex := range s.accounts {
+		if s.accounts[accountIndex].ID == accountID {
+			index = accountIndex
+			wasDefault = s.accounts[accountIndex].DefaultSender
+			break
+		}
+	}
+	if index < 0 {
+		return errNotFound
+	}
+	if len(s.accounts) <= 1 {
+		return errLastAccount
+	}
+	s.accounts = append(s.accounts[:index], s.accounts[index+1:]...)
+	if wasDefault {
+		s.accounts[0].DefaultSender = true
+	}
+	s.conversations = slices.DeleteFunc(s.conversations, func(conversation Conversation) bool { return conversation.Account == accountID })
+	s.publishLocked(userID, Event{Type: "account.deleted", ID: accountID})
+	return nil
 }
 
 func (s *MemoryStore) Folders(_ context.Context, _ string) ([]Folder, error) {

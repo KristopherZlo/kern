@@ -67,8 +67,10 @@ func ensurePostgresUser(ctx context.Context, pool *pgxpool.Pool, userID, email s
 }
 
 func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, is_default_sender
-		FROM mail_accounts WHERE user_id = $1 ORDER BY is_default_sender DESC, created_at`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT a.id::text, COALESCE(NULLIF(a.display_name, ''), a.address), a.address, a.provider,
+		a.is_default_sender, s.last_success_at, COALESCE(s.last_error_code, '')
+		FROM mail_accounts a LEFT JOIN provider_sync_states s ON s.mail_account_id = a.id
+		WHERE a.user_id = $1 ORDER BY a.is_default_sender DESC, a.created_at`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list accounts: %w", err)
 	}
@@ -76,12 +78,88 @@ func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account,
 	accounts := make([]Account, 0)
 	for rows.Next() {
 		var account Account
-		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender); err != nil {
+		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender,
+			&account.LastSyncAt, &account.SyncError); err != nil {
 			return nil, fmt.Errorf("scan account: %w", err)
 		}
 		accounts = append(accounts, account)
 	}
 	return accounts, rows.Err()
+}
+
+func (s *PostgresStore) SetDefaultAccount(ctx context.Context, userID, accountID string) (Account, error) {
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Account{}, fmt.Errorf("start default account update: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var account Account
+	if _, err := transaction.Exec(ctx, `UPDATE mail_accounts SET is_default_sender = false WHERE user_id = $1`, userID); err != nil {
+		return Account{}, fmt.Errorf("clear default account: %w", err)
+	}
+	err = transaction.QueryRow(ctx, `UPDATE mail_accounts SET is_default_sender = true
+		WHERE user_id = $1 AND id::text = $2
+		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider`, userID, accountID).Scan(
+		&account.ID, &account.Name, &account.Address, &account.Provider)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Account{}, errNotFound
+	}
+	if err != nil {
+		return Account{}, fmt.Errorf("update default account: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return Account{}, fmt.Errorf("commit default account update: %w", err)
+	}
+	account.DefaultSender = true
+	s.publish(userID, Event{Type: "account.updated", ID: accountID})
+	return account, nil
+}
+
+func (s *PostgresStore) DeleteAccount(ctx context.Context, userID, accountID string) error {
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start account deletion: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var wasDefault bool
+	if err := transaction.QueryRow(ctx, `SELECT is_default_sender FROM mail_accounts
+		WHERE user_id = $1 AND id::text = $2 FOR UPDATE`, userID, accountID).Scan(&wasDefault); errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound
+	} else if err != nil {
+		return fmt.Errorf("load account for deletion: %w", err)
+	}
+	var accountCount int
+	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM mail_accounts WHERE user_id = $1`, userID).Scan(&accountCount); err != nil {
+		return fmt.Errorf("count email accounts: %w", err)
+	}
+	if accountCount <= 1 {
+		return errLastAccount
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE conversations c SET primary_mail_account_id = (
+		SELECT t.mail_account_id FROM threads t WHERE t.conversation_id = c.id AND t.mail_account_id::text <> $2
+		ORDER BY t.created_at, t.id LIMIT 1
+	) WHERE c.user_id = $1 AND c.primary_mail_account_id::text = $2`, userID, accountID); err != nil {
+		return fmt.Errorf("reassign account conversations: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM mail_accounts WHERE user_id = $1 AND id::text = $2`, userID, accountID); err != nil {
+		return fmt.Errorf("delete email account: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM conversations c WHERE c.user_id = $1
+		AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.conversation_id = c.id)`, userID); err != nil {
+		return fmt.Errorf("delete empty conversations: %w", err)
+	}
+	if wasDefault {
+		if _, err := transaction.Exec(ctx, `UPDATE mail_accounts SET is_default_sender = true WHERE id = (
+			SELECT id FROM mail_accounts WHERE user_id = $1 ORDER BY created_at, id LIMIT 1
+		)`, userID); err != nil {
+			return fmt.Errorf("select replacement default account: %w", err)
+		}
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit account deletion: %w", err)
+	}
+	s.publish(userID, Event{Type: "account.deleted", ID: accountID})
+	return nil
 }
 
 func (s *PostgresStore) Folders(ctx context.Context, userID string) ([]Folder, error) {

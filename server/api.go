@@ -57,6 +57,9 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("DELETE /api/v1/sessions/{id}", api.revokeSession)
 	protected.HandleFunc("GET /api/v1/accounts", api.accounts)
 	protected.HandleFunc("POST /api/v1/accounts/google/start", api.googleAccountStart)
+	protected.HandleFunc("PATCH /api/v1/accounts/{id}", api.patchAccount)
+	protected.HandleFunc("DELETE /api/v1/accounts/{id}", api.deleteAccount)
+	protected.HandleFunc("POST /api/v1/accounts/{id}/sync", api.syncAccount)
 	protected.HandleFunc("GET /api/v1/folders", api.folders)
 	protected.HandleFunc("POST /api/v1/folders", api.createFolder)
 	protected.HandleFunc("GET /api/v1/conversations", api.conversations)
@@ -242,6 +245,60 @@ func (api *API) accounts(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	writeData(writer, http.StatusOK, accounts)
+}
+
+func (api *API) patchAccount(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		DefaultSender *bool `json:"defaultSender"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if input.DefaultSender == nil || !*input.DefaultSender {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Set defaultSender to true.")
+		return
+	}
+	account, err := api.store.SetDefaultAccount(request.Context(), requestSession(request).UserID, request.PathValue("id"))
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, account)
+}
+
+func (api *API) deleteAccount(writer http.ResponseWriter, request *http.Request) {
+	if err := api.store.DeleteAccount(request.Context(), requestSession(request).UserID, request.PathValue("id")); err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) syncAccount(writer http.ResponseWriter, request *http.Request) {
+	if api.options.TriggerAccountSync == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Email synchronization is not configured.")
+		return
+	}
+	accountID := request.PathValue("id")
+	accounts, err := api.store.Accounts(request.Context(), requestSession(request).UserID)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	owned := false
+	for _, account := range accounts {
+		if account.ID == accountID && account.Provider == "google" {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		api.writeStoreError(writer, errNotFound)
+		return
+	}
+	api.options.TriggerAccountSync(accountID)
+	writeData(writer, http.StatusAccepted, map[string]string{"status": "queued"})
 }
 
 func (api *API) folders(writer http.ResponseWriter, request *http.Request) {
@@ -588,6 +645,8 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusNotFound, "not_found", "The requested item does not exist.")
 	case errors.Is(err, errInvalid):
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Check the submitted values.")
+	case errors.Is(err, errLastAccount):
+		writeError(writer, http.StatusConflict, "last_account", "Keep one email account connected so that you can sign in again.")
 	case errors.Is(err, errProviderAuthorization):
 		writeError(writer, http.StatusConflict, "provider_authorization", "Reconnect the email account and try again.")
 	default:
