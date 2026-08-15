@@ -1,0 +1,349 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const googleGmailEndpoint = "https://gmail.googleapis.com/gmail/v1"
+
+var (
+	errProviderAuthorization = errors.New("provider authorization failed")
+	errProviderCursor        = errors.New("provider cursor expired")
+)
+
+type GmailConfig struct {
+	ClientID     string
+	ClientSecret string
+	BaseURL      string
+	TokenURL     string
+	HTTPClient   *http.Client
+	RequireHTTPS bool
+}
+
+type GmailProvider struct {
+	pool   *pgxpool.Pool
+	cipher *CredentialCipher
+	config GmailConfig
+}
+
+func NewGmailProvider(pool *pgxpool.Pool, cipher *CredentialCipher, config GmailConfig) (*GmailProvider, error) {
+	config.ClientID = strings.TrimSpace(config.ClientID)
+	config.ClientSecret = strings.TrimSpace(config.ClientSecret)
+	if pool == nil || cipher == nil || config.ClientID == "" || config.ClientSecret == "" {
+		return nil, errors.New("Gmail provider configuration is incomplete")
+	}
+	if config.BaseURL == "" {
+		config.BaseURL = googleGmailEndpoint
+	}
+	if config.TokenURL == "" {
+		config.TokenURL = googleTokenEndpoint
+	}
+	if config.HTTPClient == nil {
+		config.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	for _, rawURL := range []string{config.BaseURL, config.TokenURL} {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || (config.RequireHTTPS && parsed.Scheme != "https") {
+			return nil, errors.New("Gmail provider contains an invalid URL")
+		}
+	}
+	config.BaseURL = strings.TrimRight(config.BaseURL, "/")
+	return &GmailProvider{pool: pool, cipher: cipher, config: config}, nil
+}
+
+func (provider *GmailProvider) Profile(ctx context.Context, accountID string) (ProviderProfile, error) {
+	var result struct {
+		Address   string `json:"emailAddress"`
+		HistoryID string `json:"historyId"`
+	}
+	if err := provider.doJSON(ctx, accountID, http.MethodGet, "/users/me/profile", nil, nil, &result); err != nil {
+		return ProviderProfile{}, err
+	}
+	if result.Address == "" || result.HistoryID == "" {
+		return ProviderProfile{}, errors.New("Gmail returned an invalid profile")
+	}
+	return ProviderProfile{Address: result.Address, HistoryID: result.HistoryID}, nil
+}
+
+func (provider *GmailProvider) ListMessages(ctx context.Context, accountID, pageToken string, maxResults int) (ProviderMessagePage, error) {
+	if maxResults < 1 || maxResults > 500 {
+		return ProviderMessagePage{}, errInvalid
+	}
+	query := url.Values{"maxResults": {strconv.Itoa(maxResults)}}
+	if pageToken != "" {
+		query.Set("pageToken", pageToken)
+	}
+	var result struct {
+		Messages      []ProviderMessageRef `json:"messages"`
+		NextPageToken string               `json:"nextPageToken"`
+	}
+	if err := provider.doJSON(ctx, accountID, http.MethodGet, "/users/me/messages", query, nil, &result); err != nil {
+		return ProviderMessagePage{}, err
+	}
+	return ProviderMessagePage{Messages: result.Messages, NextPageToken: result.NextPageToken}, nil
+}
+
+func (provider *GmailProvider) GetMessage(ctx context.Context, accountID, messageID string) (ProviderMessage, error) {
+	if strings.TrimSpace(messageID) == "" {
+		return ProviderMessage{}, errInvalid
+	}
+	var message ProviderMessage
+	path := "/users/me/messages/" + url.PathEscape(messageID)
+	if err := provider.doJSON(ctx, accountID, http.MethodGet, path, url.Values{"format": {"FULL"}}, nil, &message); err != nil {
+		return ProviderMessage{}, err
+	}
+	if message.ID == "" || message.ThreadID == "" {
+		return ProviderMessage{}, errors.New("Gmail returned an invalid message")
+	}
+	return message, nil
+}
+
+func (provider *GmailProvider) ListHistory(ctx context.Context, accountID, cursor, pageToken string) (ProviderHistoryPage, error) {
+	if strings.TrimSpace(cursor) == "" {
+		return ProviderHistoryPage{}, errInvalid
+	}
+	query := url.Values{"startHistoryId": {cursor}, "maxResults": {"500"}}
+	for _, historyType := range []string{"messageAdded", "messageDeleted", "labelAdded", "labelRemoved"} {
+		query.Add("historyTypes", historyType)
+	}
+	if pageToken != "" {
+		query.Set("pageToken", pageToken)
+	}
+	type historyMessage struct {
+		Message ProviderMessageRef `json:"message"`
+	}
+	var response struct {
+		History []struct {
+			MessagesAdded   []historyMessage `json:"messagesAdded"`
+			MessagesDeleted []historyMessage `json:"messagesDeleted"`
+			LabelsAdded     []historyMessage `json:"labelsAdded"`
+			LabelsRemoved   []historyMessage `json:"labelsRemoved"`
+		} `json:"history"`
+		NextPageToken string `json:"nextPageToken"`
+		HistoryID     string `json:"historyId"`
+	}
+	err := provider.doJSON(ctx, accountID, http.MethodGet, "/users/me/history", query, nil, &response)
+	if err != nil {
+		return ProviderHistoryPage{}, err
+	}
+	changed := make(map[string]bool)
+	deleted := make(map[string]bool)
+	for _, item := range response.History {
+		for _, message := range item.MessagesAdded {
+			changed[message.Message.ID] = true
+		}
+		for _, message := range item.LabelsAdded {
+			changed[message.Message.ID] = true
+		}
+		for _, message := range item.LabelsRemoved {
+			changed[message.Message.ID] = true
+		}
+		for _, message := range item.MessagesDeleted {
+			deleted[message.Message.ID] = true
+			delete(changed, message.Message.ID)
+		}
+	}
+	return ProviderHistoryPage{ChangedIDs: mapKeys(changed), DeletedIDs: mapKeys(deleted),
+		NextPageToken: response.NextPageToken, HistoryID: response.HistoryID}, nil
+}
+
+func mapKeys(values map[string]bool) []string {
+	result := make([]string, 0, len(values))
+	for value := range values {
+		if value != "" {
+			result = append(result, value)
+		}
+	}
+	return result
+}
+
+func (provider *GmailProvider) ModifyMessage(ctx context.Context, accountID, messageID string, addLabels, removeLabels []string) error {
+	if messageID == "" || (len(addLabels) == 0 && len(removeLabels) == 0) {
+		return errInvalid
+	}
+	body := map[string][]string{"addLabelIds": addLabels, "removeLabelIds": removeLabels}
+	return provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/"+url.PathEscape(messageID)+"/modify", nil, body, nil)
+}
+
+func (provider *GmailProvider) SendMessage(ctx context.Context, accountID, threadID string, raw []byte) (ProviderSentMessage, error) {
+	if len(raw) == 0 || len(raw) > 35<<20 {
+		return ProviderSentMessage{}, errInvalid
+	}
+	body := struct {
+		Raw      string `json:"raw"`
+		ThreadID string `json:"threadId,omitempty"`
+	}{Raw: base64.RawURLEncoding.EncodeToString(raw), ThreadID: threadID}
+	var result ProviderSentMessage
+	if err := provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/send", nil, body, &result); err != nil {
+		return ProviderSentMessage{}, err
+	}
+	if result.ID == "" || result.ThreadID == "" {
+		return ProviderSentMessage{}, errors.New("Gmail returned an invalid send result")
+	}
+	return result, nil
+}
+
+func (provider *GmailProvider) GetAttachment(ctx context.Context, accountID, messageID, attachmentID string) ([]byte, error) {
+	if messageID == "" || attachmentID == "" {
+		return nil, errInvalid
+	}
+	var response struct {
+		Data string `json:"data"`
+		Size int64  `json:"size"`
+	}
+	path := "/users/me/messages/" + url.PathEscape(messageID) + "/attachments/" + url.PathEscape(attachmentID)
+	if err := provider.doJSON(ctx, accountID, http.MethodGet, path, nil, nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Size < 0 || response.Size > 35<<20 {
+		return nil, errors.New("Gmail attachment is too large")
+	}
+	data, err := base64.RawURLEncoding.DecodeString(response.Data)
+	if err != nil || int64(len(data)) != response.Size {
+		return nil, errors.New("Gmail returned an invalid attachment")
+	}
+	return data, nil
+}
+
+func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, path string, query url.Values, body, target any) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := provider.accessToken(ctx, accountID, attempt > 0)
+		if err != nil {
+			return err
+		}
+		var reader io.Reader
+		if body != nil {
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				return fmt.Errorf("encode Gmail request: %w", err)
+			}
+			reader = bytes.NewReader(encoded)
+		}
+		endpoint := provider.config.BaseURL + path
+		if len(query) > 0 {
+			endpoint += "?" + query.Encode()
+		}
+		request, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+		if err != nil {
+			return fmt.Errorf("create Gmail request: %w", err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Accept", "application/json")
+		if body != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		response, err := provider.config.HTTPClient.Do(request)
+		if err != nil {
+			return fmt.Errorf("call Gmail: %w", err)
+		}
+		if response.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			response.Body.Close()
+			continue
+		}
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			response.Body.Close()
+			if response.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/history") {
+				return errProviderCursor
+			}
+			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+				return errProviderAuthorization
+			}
+			return fmt.Errorf("Gmail returned status %d", response.StatusCode)
+		}
+		defer response.Body.Close()
+		if target == nil {
+			_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			return err
+		}
+		if err := json.NewDecoder(io.LimitReader(response.Body, 10<<20)).Decode(target); err != nil {
+			return fmt.Errorf("decode Gmail response: %w", err)
+		}
+		return nil
+	}
+	return errProviderAuthorization
+}
+
+func (provider *GmailProvider) accessToken(ctx context.Context, accountID string, forceRefresh bool) (string, error) {
+	var encrypted []byte
+	err := provider.pool.QueryRow(ctx, `SELECT encrypted_credentials FROM mail_accounts
+		WHERE id::text = $1 AND provider = 'google'`, accountID).Scan(&encrypted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errProviderAuthorization
+	}
+	if err != nil {
+		return "", fmt.Errorf("load Gmail credentials: %w", err)
+	}
+	var credentials GoogleCredentials
+	if err := provider.cipher.Decrypt(encrypted, &credentials); err != nil {
+		return "", err
+	}
+	if !forceRefresh && credentials.AccessToken != "" && time.Until(credentials.ExpiresAt) > time.Minute {
+		return credentials.AccessToken, nil
+	}
+	if credentials.RefreshToken == "" {
+		return "", errProviderAuthorization
+	}
+	form := url.Values{
+		"client_id": {provider.config.ClientID}, "client_secret": {provider.config.ClientSecret},
+		"grant_type": {"refresh_token"}, "refresh_token": {credentials.RefreshToken},
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.config.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", fmt.Errorf("create token refresh request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := provider.config.HTTPClient.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("refresh Google token: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+		return "", errProviderAuthorization
+	}
+	var refreshed struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		Scope       string `json:"scope"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&refreshed); err != nil || refreshed.AccessToken == "" ||
+		refreshed.ExpiresIn <= 0 || !strings.EqualFold(refreshed.TokenType, "Bearer") {
+		return "", errProviderAuthorization
+	}
+	credentials.AccessToken = refreshed.AccessToken
+	credentials.TokenType = refreshed.TokenType
+	credentials.ExpiresAt = time.Now().UTC().Add(time.Duration(refreshed.ExpiresIn) * time.Second)
+	if refreshed.Scope != "" {
+		credentials.Scope = refreshed.Scope
+	}
+	encrypted, err = provider.cipher.Encrypt(credentials)
+	if err != nil {
+		return "", err
+	}
+	command, err := provider.pool.Exec(ctx, `UPDATE mail_accounts SET encrypted_credentials = $2
+		WHERE id::text = $1 AND provider = 'google'`, accountID, encrypted)
+	if err != nil {
+		return "", fmt.Errorf("store refreshed Google token: %w", err)
+	}
+	if command.RowsAffected() != 1 {
+		return "", errProviderAuthorization
+	}
+	return credentials.AccessToken, nil
+}
