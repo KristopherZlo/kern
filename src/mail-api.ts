@@ -104,6 +104,7 @@ export type ApiMailbox = {
 export type ApiPushConfiguration = { enabled: boolean; publicKey?: string }
 export type ApiPushSubscription = { endpoint: string; keys: { p256dh: string; auth: string } }
 export type ApiSession = { id: string; deviceName: string; expiresAt: string; createdAt: string; current?: boolean }
+export type ApiEvent = { type: string; id?: string }
 
 export type RecipientInput = { name?: string; address: string }
 
@@ -118,6 +119,8 @@ export type DraftInput = {
   html?: string
   attachmentIds?: string[]
 }
+
+export type ApiDraft = DraftInput & { id: string; attachments?: ApiAttachment[]; updatedAt?: string; offline?: boolean }
 
 export type OutgoingInput = {
   conversationId?: string
@@ -145,6 +148,7 @@ type Envelope<T> = { data: T }
 type ErrorEnvelope = { error?: { message?: string } }
 
 let developmentSession: Promise<void> | null = null
+const standaloneDraftKey = '__new_message__'
 
 export class MailApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -222,6 +226,18 @@ const jsonRequest = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
+})
+
+const draftInput = (draft: DraftInput): DraftInput => ({
+  accountId: draft.accountId,
+  threadId: draft.threadId,
+  recipients: draft.recipients,
+  cc: draft.cc,
+  bcc: draft.bcc,
+  subject: draft.subject,
+  body: draft.body,
+  html: draft.html,
+  attachmentIds: draft.attachmentIds,
 })
 
 export const mailApi = {
@@ -343,11 +359,41 @@ export const mailApi = {
     }
   },
 
+  async loadStandaloneDraft(offline = false): Promise<ApiDraft | null> {
+    const queued = await queuedDraft(standaloneDraftKey).catch(() => undefined)
+    if (queued && (offline || !queued.synced)) return { id: standaloneDraftKey, ...queued.value, attachments: queued.attachments, offline }
+    if (offline) return null
+    const draft = await request<ApiDraft | null>('/api/v1/drafts/new')
+    if (draft) {
+      await queueDraft(standaloneDraftKey, draftInput(draft), draft.attachments, true).catch(() => undefined)
+    } else if (queued) {
+      await removeQueuedDraft(standaloneDraftKey, queued.revision).catch(() => undefined)
+    }
+    return draft
+  },
+
+  async saveStandaloneDraft(draft: DraftInput, attachments: ApiAttachment[] = []) {
+    try {
+      const result = await request<ApiDraft>('/api/v1/drafts/new', jsonRequest('PUT', draft))
+      await queueDraft(standaloneDraftKey, draft, result.attachments ?? attachments, true).catch(() => undefined)
+      return result
+    } catch (error) {
+      if (!(error instanceof MailApiError) || error.status !== 0) throw error
+      await queueDraft(standaloneDraftKey, draft, attachments)
+      return { id: standaloneDraftKey, ...draft, attachments, offline: true }
+    }
+  },
+
   async flushDrafts() {
     let synchronized = 0
-    for (const draft of await queuedDrafts().catch(() => [])) {
-      await request(`/api/v1/drafts/${encodeURIComponent(draft.key)}`, jsonRequest('PUT', draft.value))
-      await removeQueuedDraft(draft.key, draft.revision)
+    for (const draft of (await queuedDrafts().catch(() => [])).filter(draft => !draft.synced)) {
+      const path = draft.key === standaloneDraftKey ? '/api/v1/drafts/new' : `/api/v1/drafts/${encodeURIComponent(draft.key)}`
+      await request(path, jsonRequest('PUT', draft.value))
+      if (draft.key === standaloneDraftKey) {
+        await queueDraft(draft.key, draft.value, draft.attachments, true)
+      } else {
+        await removeQueuedDraft(draft.key, draft.revision)
+      }
       synchronized += 1
     }
     return synchronized
@@ -371,10 +417,16 @@ export const mailApi = {
     return request<void>(`/api/v1/outbox/${encodeURIComponent(outboxId)}`, { method: 'DELETE' })
   },
 
-  subscribe(onChange: () => void) {
+  subscribe(onChange: (event: ApiEvent) => void) {
     if (typeof EventSource === 'undefined') return () => undefined
     const source = new EventSource('/api/v1/events', { withCredentials: true })
-    source.addEventListener('change', onChange)
+    source.addEventListener('change', event => {
+      try {
+        onChange(JSON.parse((event as MessageEvent<string>).data) as ApiEvent)
+      } catch {
+        onChange({ type: 'change' })
+      }
+    })
     return () => source.close()
   },
 }

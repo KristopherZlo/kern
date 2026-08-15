@@ -796,7 +796,7 @@ func (s *PostgresStore) SaveStandaloneDraft(ctx context.Context, userID string, 
 	draft.ConversationID = ""
 	draft.ThreadID = ""
 	draft.Attachments = attachments
-	s.publish(userID, Event{Type: "draft.updated", ID: draft.ID})
+	s.publish(userID, Event{Type: "draft.standalone_updated", ID: draft.ID})
 	return draft, nil
 }
 

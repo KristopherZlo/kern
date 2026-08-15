@@ -1,4 +1,4 @@
-import type { ApiConversation, ApiMailbox, DraftInput } from './mail-api'
+import type { ApiAttachment, ApiConversation, ApiMailbox, DraftInput } from './mail-api'
 
 const databaseName = 'kern-mail'
 const databaseVersion = 2
@@ -11,7 +11,7 @@ type CacheRecord<T> = {
   value: T
 }
 
-export type QueuedDraft = CacheRecord<DraftInput> & { revision: string }
+export type QueuedDraft = CacheRecord<DraftInput> & { revision: string; attachments?: ApiAttachment[]; synced?: boolean }
 
 let databasePromise: Promise<IDBDatabase> | undefined
 
@@ -88,7 +88,7 @@ export const cacheConversation = (conversation: ApiConversation) => writeBounded
 
 export const cachedConversation = (id: string) => read<ApiConversation>('conversations', id)
 
-export const queueDraft = async (conversationId: string, draft: DraftInput) => {
+export const queueDraft = async (conversationId: string, draft: DraftInput, attachments?: ApiAttachment[], synced = false) => {
   const database = await openDatabase()
   const transaction = database.transaction('drafts', 'readwrite')
   const record: QueuedDraft = {
@@ -96,6 +96,8 @@ export const queueDraft = async (conversationId: string, draft: DraftInput) => {
     savedAt: Date.now(),
     revision: crypto.randomUUID(),
     value: draft,
+    attachments,
+    synced,
   }
   transaction.objectStore('drafts').put(record)
   await transactionDone(transaction)

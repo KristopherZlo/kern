@@ -548,7 +548,7 @@ func (s *MemoryStore) SaveStandaloneDraft(_ context.Context, userID string, draf
 	draft.UpdatedAt = time.Now().UTC()
 	s.mu.Lock()
 	s.drafts[draft.ID] = draft
-	s.publishLocked(userID, Event{Type: "draft.updated", ID: draft.ID})
+	s.publishLocked(userID, Event{Type: "draft.standalone_updated", ID: draft.ID})
 	s.mu.Unlock()
 	return draft, nil
 }
@@ -712,7 +712,18 @@ func validEnvelope(recipients, cc, bcc []Recipient) bool {
 }
 
 func validDraftEnvelope(recipients, cc, bcc []Recipient) bool {
-	return len(recipients)+len(cc)+len(bcc) == 0 || validEnvelope(recipients, cc, bcc)
+	if !validOptionalRecipients(recipients) || !validOptionalRecipients(cc) || !validOptionalRecipients(bcc) || len(recipients)+len(cc)+len(bcc) > 50 {
+		return false
+	}
+	seen := make(map[string]bool, len(recipients)+len(cc)+len(bcc))
+	for _, recipient := range append(append(append([]Recipient(nil), recipients...), cc...), bcc...) {
+		address := strings.ToLower(strings.TrimSpace(recipient.Address))
+		if seen[address] {
+			return false
+		}
+		seen[address] = true
+	}
+	return true
 }
 
 func validAttachmentIDs(ids []string) bool {

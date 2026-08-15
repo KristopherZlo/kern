@@ -494,6 +494,15 @@ const mapApiAttachment = (attachment: ApiAttachment): Attachment => ({
   contentId: attachment.contentId,
 })
 
+const toApiAttachment = (attachment: Attachment): ApiAttachment | null => attachment.id ? {
+  id: attachment.id,
+  name: attachment.name,
+  size: attachment.bytes ?? 0,
+  type: attachment.mimeType ?? 'application/octet-stream',
+  inline: attachment.inline,
+  contentId: attachment.contentId,
+} : null
+
 const hydrateInlineImages = (source: string, attachments: Attachment[], loadRemote = false) => {
   if (!source || (!source.includes('data-kern-content-id') && (!loadRemote || !source.includes('data-kern-remote-src')))) return source
   const document = new DOMParser().parseFromString(source, 'text/html')
@@ -780,6 +789,7 @@ export default function App() {
   const [sendCanceling, setSendCanceling] = useState(false)
   const [newMailOpen, setNewMailOpen] = useState(false)
   const [newMail, setNewMail] = useState<NewMailDraft>(emptyNewMail)
+  const [newMailDraftReady, setNewMailDraftReady] = useState(false)
   const [newMailUploading, setNewMailUploading] = useState(false)
   const [newMailInsertImage, setNewMailInsertImage] = useState<Attachment | null>(null)
   const [newMailCopiesOpen, setNewMailCopiesOpen] = useState(false)
@@ -812,6 +822,8 @@ export default function App() {
   const activeIdRef = useRef(activeId)
   const composerConversationRef = useRef('')
   const draftSaveChain = useRef(Promise.resolve())
+  const newMailDraftSaveChain = useRef(Promise.resolve())
+  const lastLocalDraftSave = useRef(0)
   const mailboxQuery = useQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
@@ -836,6 +848,13 @@ export default function App() {
     queryKey: ['push-configuration'],
     queryFn: mailApi.pushConfiguration,
     enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const standaloneDraftQuery = useQuery({
+    queryKey: ['standalone-draft', Boolean(mailboxQuery.data?.offline)],
+    queryFn: () => mailApi.loadStandaloneDraft(Boolean(mailboxQuery.data?.offline)),
+    enabled: mailboxQuery.isSuccess,
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -919,6 +938,28 @@ export default function App() {
   }, [mailboxQuery.data])
 
   useEffect(() => {
+    if (!standaloneDraftQuery.isSuccess) return
+    const draft = standaloneDraftQuery.data
+    if (draft) {
+      setNewMail({
+        recipients: draft.recipients.map(recipient => ({ address: recipient.address, name: recipient.name || recipientName(recipient.address, []) })),
+        recipientQuery: '',
+        cc: draft.cc?.map(recipient => recipient.address).join(', ') ?? '',
+        bcc: draft.bcc?.map(recipient => recipient.address).join(', ') ?? '',
+        subject: draft.subject,
+        body: draft.body,
+        html: draft.html ?? '',
+        account: draft.accountId,
+        attachments: draft.attachments?.map(mapApiAttachment) ?? [],
+      })
+      setNewMailCopiesOpen(Boolean(draft.cc?.length || draft.bcc?.length))
+    } else {
+      setNewMail(current => ({ ...current, account: mailboxQuery.data?.accounts[0]?.id ?? current.account }))
+    }
+    setNewMailDraftReady(true)
+  }, [standaloneDraftQuery.data, standaloneDraftQuery.isSuccess])
+
+  useEffect(() => {
     if (!conversationQuery.data) return
     const detail = mapApiConversation(conversationQuery.data, activeFolder)
     setConversations(items => items.some(item => item.id === detail.id)
@@ -932,7 +973,12 @@ export default function App() {
 
   useEffect(() => {
     if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
-    return mailApi.subscribe(() => {
+    return mailApi.subscribe(event => {
+      if (event.type.startsWith('draft.') && Date.now() - lastLocalDraftSave.current < 1_500) return
+      if (event.type === 'draft.standalone_updated') {
+        void standaloneDraftQuery.refetch()
+        return
+      }
       void mailboxQuery.refetch()
       void conversationQuery.refetch()
     })
@@ -1229,6 +1275,7 @@ export default function App() {
       }
       if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
         const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
+        lastLocalDraftSave.current = Date.now()
         await mailApi.saveDraft(targetConversationID, {
           accountId: composerAccount, threadId: newTopic ? undefined : activeReplyTarget?.threadId, recipients: composerDraftRecipients, cc: composerCC, bcc: composerBCC,
           subject, body: composerText, html: composerHTML,
@@ -1267,6 +1314,7 @@ export default function App() {
     const timer = window.setTimeout(() => {
       draftSaveChain.current = draftSaveChain.current.then(async () => {
         try {
+          lastLocalDraftSave.current = Date.now()
           await mailApi.saveDraft(conversationId, {
             accountId: composerAccount,
             threadId: newTopic ? undefined : activeReplyTarget?.threadId,
@@ -1295,10 +1343,43 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topicKey])
 
+  const newMailRecipientKey = newMail.recipients.map(recipient => recipient.address).join(',')
+  const newMailAttachmentKey = newMail.attachments.map(attachment => attachment.id).filter(Boolean).join(',')
+  const hasNewMailDraft = Boolean(newMail.recipients.length || newMail.recipientQuery.trim() || newMail.cc.trim() || newMail.bcc.trim() ||
+    newMail.subject.trim() || newMail.body.trim() || newMail.attachments.length)
+
+  useEffect(() => {
+    if (!newMailDraftReady || !mailboxQuery.isSuccess || !newMail.account || newMailEnvelopeError) return
+    const draft = {
+      accountId: newMail.account,
+      recipients: newMail.recipients,
+      cc: newMailCC,
+      bcc: newMailBCC,
+      subject: newMail.subject,
+      body: newMail.body,
+      html: newMail.html,
+      attachmentIds: newMail.attachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
+    }
+    const attachmentMetadata = newMail.attachments.flatMap(attachment => {
+      const value = toApiAttachment(attachment)
+      return value ? [value] : []
+    })
+    const timer = window.setTimeout(() => {
+      newMailDraftSaveChain.current = newMailDraftSaveChain.current.then(async () => {
+        try {
+          lastLocalDraftSave.current = Date.now()
+          await mailApi.saveStandaloneDraft(draft, attachmentMetadata)
+        } catch (error) {
+          setSyncError(apiErrorMessage(error))
+        }
+      })
+    }, 700)
+    return () => window.clearTimeout(timer)
+  }, [mailboxQuery.isSuccess, newMail.account, newMail.body, newMail.html, newMail.subject, newMail.cc, newMail.bcc, newMailAttachmentKey, newMailDraftReady, newMailEnvelopeError, newMailRecipientKey])
+
   const openNewMail = () => {
-    setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })
+    setNewMail(draft => ({ ...draft, account: accounts.some(account => account.id === draft.account) ? draft.account : accounts[0]?.id ?? '' }))
     setNewMailInsertImage(null)
-    setNewMailCopiesOpen(false)
     setRecipientMenuOpen(false)
     setNewMailOpen(true)
   }
@@ -1569,7 +1650,7 @@ export default function App() {
       setShowCopies(false)
       setComposerDetailsOpen(false)
       setFormattingOpen(false)
-      setNewMail(emptyNewMail)
+      setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? '' })
       setSendReview(null)
       setSyncError(null)
     } catch (error) {
@@ -1928,7 +2009,7 @@ export default function App() {
         <div className="brand-row">
           <span className="brand-mark">K</span>
           <span className="brand-name">Kern</span>
-          <IconButton label="New message" onClick={openNewMail}><Pencil size={18} /></IconButton>
+          <IconButton label={hasNewMailDraft ? 'Continue new message draft' : 'New message'} active={hasNewMailDraft} onClick={openNewMail}><Pencil size={18} /></IconButton>
           <IconButton className="sidebar-collapse" label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => { if (!sidebarCollapsed) setShowAllFolders(false); setSidebarCollapsed(!sidebarCollapsed) }}>{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</IconButton>
         </div>
 
