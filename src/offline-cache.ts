@@ -174,3 +174,18 @@ export const clearOfflineData = async () => {
     request.onblocked = () => reject(new Error('Close other Kern tabs before you sign out.'))
   })
 }
+
+export const clearOfflineAccount = async (accountId: string) => {
+  const database = await openDatabase()
+  const transaction = database.transaction(['mailboxes', 'conversations', 'drafts'], 'readwrite')
+  const removeMatches = <T extends { key: string }>(storeName: 'mailboxes' | 'conversations' | 'drafts', matches: (record: T) => boolean) => {
+    const store = transaction.objectStore(storeName)
+    const request = store.getAll()
+    request.onsuccess = () => (request.result as T[]).filter(matches).forEach(record => store.delete(record.key))
+  }
+  removeMatches<CacheRecord<ApiMailbox>>('mailboxes', record => record.value.accounts.some(account => account.id === accountId) ||
+    record.value.conversations.some(conversation => conversation.accountId === accountId))
+  removeMatches<CacheRecord<ApiConversation>>('conversations', record => record.value.accountId === accountId)
+  removeMatches<QueuedDraft>('drafts', record => record.value.accountId === accountId)
+  await transactionDone(transaction)
+}

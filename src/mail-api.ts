@@ -11,6 +11,7 @@ import {
   queuedDrafts,
   removeQueuedDraft,
   clearOfflineData,
+  clearOfflineAccount,
 } from './offline-cache'
 
 export type ApiAccount = {
@@ -285,6 +286,8 @@ export const mailApi = {
   },
 
   clearOfflineData,
+
+  clearOfflineAccount,
 
   syncAccount(id: string) {
     return request<{ status: string }>(`/api/v1/accounts/${encodeURIComponent(id)}/sync`, jsonRequest('POST', {}))

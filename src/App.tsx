@@ -1835,6 +1835,11 @@ export default function App() {
     setAccountNotice(null)
     try {
       await mailApi.deleteAccount(account.id)
+      try {
+        await mailApi.clearOfflineAccount(account.id)
+      } catch {
+        await mailApi.clearOfflineData()
+      }
       await mailboxQuery.refetch()
       setAccountNotice(`${account.address} was disconnected.`)
       setSyncError(null)
