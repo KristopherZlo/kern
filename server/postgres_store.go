@@ -259,7 +259,7 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 	}
 	rows, err := s.pool.Query(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
 		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
-		m.subject, m.sent_at, m.text_body, m.read_state,
+		m.subject, m.sent_at, m.text_body, COALESCE(m.sanitized_html, ''), m.read_state,
 		COALESCE(m.delivery_state, '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id
 		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL ORDER BY m.sent_at, m.id`, conversation.ID)
@@ -273,7 +273,7 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 		var body string
 		if err := rows.Scan(&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
 			&message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
-			&message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery); err != nil {
+			&message.Topic, &message.SentAt, &body, &message.HTML, &message.ReadState, &message.Delivery); err != nil {
 			return Conversation{}, fmt.Errorf("scan message: %w", err)
 		}
 		message.Body = strings.Split(body, "\n")
@@ -417,13 +417,13 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 	var body string
 	err := s.pool.QueryRow(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
 		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
-		m.subject, m.sent_at, m.text_body,
+		m.subject, m.sent_at, m.text_body, COALESCE(m.sanitized_html, ''),
 		m.read_state, COALESCE(m.delivery_state, '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		WHERE c.user_id = $1 AND m.id::text = $2`, userID, messageID).Scan(
 		&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
 		&message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
-		&message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery,
+		&message.Topic, &message.SentAt, &body, &message.HTML, &message.ReadState, &message.Delivery,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, errNotFound
@@ -441,7 +441,8 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID string, draft Draft) (Draft, error) {
 	draft.Subject = strings.TrimSpace(draft.Subject)
 	draft.Body = strings.TrimSpace(draft.Body)
-	if conversationID == "" || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
+	draft.HTML = sanitizeEmailHTML(draft.HTML)
+	if conversationID == "" || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || len(draft.HTML) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
 		return Draft{}, errInvalid
 	}
 	addresses := make([]string, 0, len(draft.Recipients))
@@ -451,14 +452,14 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 	ccAddresses := recipientAddresses(draft.CC)
 	bccAddresses := recipientAddresses(draft.BCC)
 	var savedAt time.Time
-	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body)
-		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8 FROM mail_accounts a, conversations c
+	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body)
+		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8, $9 FROM mail_accounts a, conversations c
 		WHERE a.user_id = $1 AND a.id::text = $2 AND c.user_id = $1 AND c.id::text = $3
 		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
 			mail_account_id = EXCLUDED.mail_account_id, recipient_addresses = EXCLUDED.recipient_addresses,
 			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
-			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, updated_at = now()
-		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses, draft.Subject, draft.Body).Scan(&savedAt)
+			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body, updated_at = now()
+		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses, draft.Subject, draft.Body, draft.HTML).Scan(&savedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, errInvalid
 	}
@@ -474,7 +475,8 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
-	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
+	outgoing.HTML = sanitizeEmailHTML(outgoing.HTML)
+	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
 	transaction, err := s.pool.Begin(ctx)
@@ -547,10 +549,10 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	sendAt := now.Add(outboxUndoWindow)
 	var messageID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO messages (
-		thread_id, mail_account_id, sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sent_at, received_at,
+		thread_id, mail_account_id, sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sanitized_html, sent_at, received_at,
 		read_state, delivery_state, sender_kind, author_name
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'read', 'waiting', 'you', 'You') RETURNING id::text`,
-		threadID, outgoing.AccountID, accountAddress, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, now).Scan(&messageID); err != nil {
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $10, 'read', 'waiting', 'you', 'You') RETURNING id::text`,
+		threadID, outgoing.AccountID, accountAddress, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, outgoing.HTML, now).Scan(&messageID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("create outgoing message: %w", err)
 	}
 	recipientJSON, err := json.Marshal(outgoing.Recipients)
@@ -568,20 +570,20 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	var outboxID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO outbox (
 		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients, cc_recipients, bcc_recipients,
-		subject, text_body, send_at, idempotency_key, message_id
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
-		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
+		subject, text_body, html_body, send_at, idempotency_key, message_id
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
+		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, outgoing.HTML, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO drafts (
-		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
 		mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id,
 		recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
 		bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
-		text_body = EXCLUDED.text_body, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
-		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, now); err != nil {
+		text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
+		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, outgoing.HTML, now); err != nil {
 		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
@@ -593,7 +595,7 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	}
 	message := Message{ID: messageID, ThreadID: threadID, Sender: "you", Author: "You", Address: accountAddress,
 		Recipients: addresses, CC: ccAddresses, BCC: bccAddresses,
-		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), Delivery: "waiting"}
+		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), HTML: outgoing.HTML, Delivery: "waiting"}
 	s.publish(userID, Event{Type: "outbox.created", ID: messageID})
 	return OutgoingResult{ConversationID: conversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
 }

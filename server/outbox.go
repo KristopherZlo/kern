@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net/mail"
+	"net/textproto"
 	"strings"
 	"time"
 
@@ -37,6 +40,7 @@ type outboxJob struct {
 	BCC              []Recipient
 	Subject          string
 	Body             string
+	HTML             string
 	ReplyMessageID   string
 	References       []string
 	CreatedAt        time.Time
@@ -161,7 +165,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	)
 	SELECT o.id::text, o.user_id::text, o.mail_account_id::text, o.conversation_id::text,
 		o.thread_id::text, o.message_id::text, COALESCE(t.provider_thread_id, ''),
-		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.cc_recipients, o.bcc_recipients, o.subject, o.text_body,
+		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.cc_recipients, o.bcc_recipients, o.subject, o.text_body, o.html_body,
 		COALESCE(reply.message_id_header, ''), COALESCE(reply.reference_headers, '{}'::text[]), o.created_at
 	FROM claimed o
 	JOIN mail_accounts a ON a.id = o.mail_account_id
@@ -169,7 +173,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	JOIN messages m ON m.id = o.message_id
 	LEFT JOIN messages reply ON reply.id = o.reply_to_message_id`).Scan(
 		&job.ID, &job.UserID, &job.AccountID, &job.ConversationID, &job.ThreadID, &job.MessageID,
-		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body,
+		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body, &job.HTML,
 		&job.ReplyMessageID, &job.References, &job.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outboxJob{}, false, nil
@@ -218,19 +222,55 @@ func buildRFCMessage(job outboxJob) ([]byte, string, error) {
 		}
 	}
 	writeMailHeader(&message, "MIME-Version", "1.0")
+	if job.HTML != "" {
+		writer := multipart.NewWriter(&message)
+		if err := writer.SetBoundary("kern-" + strings.ReplaceAll(job.ID, "-", "")); err != nil {
+			return nil, "", fmt.Errorf("set outgoing MIME boundary: %w", err)
+		}
+		writeMailHeader(&message, "Content-Type", `multipart/alternative; boundary="`+writer.Boundary()+`"`)
+		message.WriteString("\r\n")
+		if err := writeMIMEPart(writer, `text/plain; charset="UTF-8"`, job.Body); err != nil {
+			return nil, "", err
+		}
+		if err := writeMIMEPart(writer, `text/html; charset="UTF-8"`, job.HTML); err != nil {
+			return nil, "", err
+		}
+		if err := writer.Close(); err != nil {
+			return nil, "", fmt.Errorf("finish outgoing MIME message: %w", err)
+		}
+		return message.Bytes(), messageID, nil
+	}
 	writeMailHeader(&message, "Content-Type", `text/plain; charset="UTF-8"`)
 	writeMailHeader(&message, "Content-Transfer-Encoding", "quoted-printable")
 	message.WriteString("\r\n")
-	body := strings.ReplaceAll(strings.ReplaceAll(job.Body, "\r\n", "\n"), "\r", "\n")
-	body = strings.ReplaceAll(body, "\n", "\r\n")
-	encoded := quotedprintable.NewWriter(&message)
-	if _, err := encoded.Write([]byte(body)); err != nil {
-		return nil, "", fmt.Errorf("encode outgoing body: %w", err)
-	}
-	if err := encoded.Close(); err != nil {
-		return nil, "", fmt.Errorf("finish outgoing body: %w", err)
+	if err := writeQuotedPrintable(&message, job.Body); err != nil {
+		return nil, "", err
 	}
 	return message.Bytes(), messageID, nil
+}
+
+func writeMIMEPart(writer *multipart.Writer, contentType, body string) error {
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Type", contentType)
+	header.Set("Content-Transfer-Encoding", "quoted-printable")
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return fmt.Errorf("create outgoing MIME part: %w", err)
+	}
+	return writeQuotedPrintable(part, body)
+}
+
+func writeQuotedPrintable(output io.Writer, body string) error {
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
+	body = strings.ReplaceAll(body, "\n", "\r\n")
+	encoded := quotedprintable.NewWriter(output)
+	if _, err := encoded.Write([]byte(body)); err != nil {
+		return fmt.Errorf("encode outgoing body: %w", err)
+	}
+	if err := encoded.Close(); err != nil {
+		return fmt.Errorf("finish outgoing body: %w", err)
+	}
+	return nil
 }
 
 func formatRecipients(recipients []Recipient) string {

@@ -327,7 +327,8 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 	draft.ConversationID = conversationID
 	draft.Subject = strings.TrimSpace(draft.Subject)
 	draft.Body = strings.TrimSpace(draft.Body)
-	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
+	draft.HTML = sanitizeEmailHTML(draft.HTML)
+	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || len(draft.HTML) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
 		return Draft{}, errInvalid
 	}
 	draft.UpdatedAt = time.Now().UTC()
@@ -341,7 +342,8 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
-	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
+	outgoing.HTML = sanitizeEmailHTML(outgoing.HTML)
+	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
 	accountAddress := ""
@@ -358,7 +360,7 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",
 		Address: accountAddress, Recipients: recipientAddresses(outgoing.Recipients),
 		CC: recipientAddresses(outgoing.CC), BCC: recipientAddresses(outgoing.BCC), Topic: outgoing.Subject, SentAt: now,
-		Body: []string{outgoing.Body}, Delivery: "waiting",
+		Body: []string{outgoing.Body}, HTML: outgoing.HTML, Delivery: "waiting",
 	}
 	if message.ThreadID == "" {
 		message.ThreadID = newID("thread")

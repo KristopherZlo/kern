@@ -31,6 +31,7 @@ type Message struct {
 	Topic            string       `json:"topic"`
 	SentAt           time.Time    `json:"sentAt"`
 	Body             []string     `json:"body"`
+	HTML             string       `json:"html,omitempty"`
 	Attachments      []Attachment `json:"attachments,omitempty"`
 	ReadState        string       `json:"readState,omitempty"`
 	Delivery         string       `json:"delivery,omitempty"`
@@ -83,6 +84,7 @@ type Draft struct {
 	BCC            []Recipient `json:"bcc,omitempty"`
 	Subject        string      `json:"subject"`
 	Body           string      `json:"body"`
+	HTML           string      `json:"html,omitempty"`
 	UpdatedAt      time.Time   `json:"updatedAt"`
 }
 
@@ -96,6 +98,7 @@ type OutgoingMessage struct {
 	BCC            []Recipient `json:"bcc,omitempty"`
 	Subject        string      `json:"subject"`
 	Body           string      `json:"body"`
+	HTML           string      `json:"html,omitempty"`
 }
 
 type OutgoingResult struct {

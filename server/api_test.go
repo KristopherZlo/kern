@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -194,6 +195,7 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	store := NewMemoryStore()
 	result, err := store.CreateOutgoing(context.Background(), developmentUserID, OutgoingMessage{
 		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
+		HTML:       `<p>The report is <strong>ready</strong>.<script>alert(1)</script></p>`,
 		Recipients: []Recipient{{Address: "alex@example.com"}, {Address: "sam@example.com"}},
 	})
 	if err != nil {
@@ -204,6 +206,9 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	}
 	if result.Message.Delivery != "waiting" {
 		t.Fatalf("message must wait for a provider, got %q", result.Message.Delivery)
+	}
+	if !strings.Contains(result.Message.HTML, "<strong>ready</strong>") || strings.Contains(result.Message.HTML, "script") {
+		t.Fatalf("sanitized outgoing HTML is %q", result.Message.HTML)
 	}
 	if err := store.CancelOutgoing(context.Background(), developmentUserID, result.OutboxID); err != nil {
 		t.Fatal(err)
@@ -293,7 +298,7 @@ func TestCreateFolderEndpoint(t *testing.T) {
 
 func TestUnknownJSONFieldIsRejected(t *testing.T) {
 	server, _, credentials := newTestAPI(t)
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/outbox", bytes.NewBufferString(`{"accountId":"gmail","recipients":[{"address":"a@example.com"}],"subject":"Hello","body":"Text","html":"unsafe"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/outbox", bytes.NewBufferString(`{"accountId":"gmail","recipients":[{"address":"a@example.com"}],"subject":"Hello","body":"Text","unexpected":"value"}`))
 	authenticateTestRequest(request, credentials, true)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)

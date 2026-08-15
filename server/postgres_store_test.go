@@ -173,7 +173,7 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	group, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}},
 		CC: []Recipient{{Name: "Lee", Address: "lee@example.com"}}, BCC: []Recipient{{Name: "Pat", Address: "pat@example.com"}},
-		Subject: "New project", Body: "Group body",
+		Subject: "New project", Body: "Group body", HTML: "<p>Group <strong>body</strong></p>",
 	})
 	if err != nil || group.ConversationID == "" || group.Message.Delivery != "waiting" {
 		t.Fatalf("group message is %#v, error is %v", group, err)
@@ -198,7 +198,8 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	}
 	loadedGroup, err := fixture.store.Conversation(ctx, fixture.userID, group.ConversationID)
 	if err != nil || len(loadedGroup.Messages) != 1 || len(loadedGroup.Messages[0].Recipients) != 1 ||
-		len(loadedGroup.Messages[0].CC) != 1 || len(loadedGroup.Messages[0].BCC) != 1 {
+		len(loadedGroup.Messages[0].CC) != 1 || len(loadedGroup.Messages[0].BCC) != 1 ||
+		loadedGroup.Messages[0].HTML != "<p>Group <strong>body</strong></p>" {
 		t.Fatalf("loaded group is %#v, error is %v", loadedGroup, err)
 	}
 	sessionManager := NewPostgresSessionManager(fixture.store.pool)

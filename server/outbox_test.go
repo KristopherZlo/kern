@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net/mail"
 	"strings"
@@ -60,6 +61,44 @@ func TestBuildRFCMessageKeepsThreadHeaders(t *testing.T) {
 	}
 }
 
+func TestBuildRFCMessageIncludesRichAlternative(t *testing.T) {
+	job := outboxJob{
+		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner", FromAddress: "owner@example.com",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Rich message",
+		Body: "Important link", HTML: `<p><strong>Important</strong> <a href="https://example.com">link</a></p>`,
+		CreatedAt: time.Date(2026, time.August, 15, 12, 30, 0, 0, time.UTC),
+	}
+	raw, _, err := buildRFCMessage(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaType, parameters, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/alternative" {
+		t.Fatalf("content type is %q, parameters are %#v, error is %v", mediaType, parameters, err)
+	}
+	reader := multipart.NewReader(message.Body, parameters["boundary"])
+	plainPart, err := reader.NextPart()
+	if err != nil || plainPart.Header.Get("Content-Type") != `text/plain; charset="UTF-8"` {
+		t.Fatalf("plain part is %#v, error is %v", plainPart, err)
+	}
+	plain, err := io.ReadAll(quotedprintable.NewReader(plainPart))
+	if err != nil || string(plain) != job.Body {
+		t.Fatalf("plain body is %q, error is %v", plain, err)
+	}
+	richPart, err := reader.NextPart()
+	if err != nil || richPart.Header.Get("Content-Type") != `text/html; charset="UTF-8"` {
+		t.Fatalf("rich part is %#v, error is %v", richPart, err)
+	}
+	rich, err := io.ReadAll(quotedprintable.NewReader(richPart))
+	if err != nil || string(rich) != job.HTML {
+		t.Fatalf("rich body is %q, error is %v", rich, err)
+	}
+}
+
 func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	ctx := t.Context()
@@ -68,7 +107,7 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
-		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Reply body",
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Reply body", HTML: "<p>Reply <strong>body</strong></p>",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +115,7 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, ReplyToID: fixture.firstMessageID,
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Alex Example", Address: "alex@example.com"}},
 		CC: []Recipient{{Name: "Lee", Address: "lee@example.org"}}, BCC: []Recipient{{Name: "Pat", Address: "pat@example.org"}},
-		Subject: "Project status", Body: "Reply body",
+		Subject: "Project status", Body: "Reply body", HTML: "<p>Reply <strong>body</strong></p>",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +132,9 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	if provider.sentAccountID != fixture.accountID || provider.sentThreadID != "provider-thread-1" ||
 		!strings.Contains(string(provider.sentRaw), "In-Reply-To: <reply@example.com>") ||
 		!strings.Contains(string(provider.sentRaw), "Cc: \"Lee\" <lee@example.org>") ||
-		!strings.Contains(string(provider.sentRaw), "Bcc: \"Pat\" <pat@example.org>") {
+		!strings.Contains(string(provider.sentRaw), "Bcc: \"Pat\" <pat@example.org>") ||
+		!strings.Contains(string(provider.sentRaw), "multipart/alternative") ||
+		!strings.Contains(string(provider.sentRaw), "<strong>body</strong>") {
 		t.Fatalf("provider call used account %q, thread %q, raw %q", provider.sentAccountID, provider.sentThreadID, provider.sentRaw)
 	}
 	var outboxState, providerMessageID, deliveryState, storedMessageID string
