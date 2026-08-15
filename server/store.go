@@ -132,7 +132,11 @@ func (s *MemoryStore) Conversations(folderID, accountID, query string) []Convers
 		if query != "" && !conversationMatches(conversation, query) {
 			continue
 		}
-		result = append(result, cloneConversation(conversation))
+		clone := cloneConversation(conversation)
+		if draft, ok := s.drafts[conversation.ID]; ok {
+			clone.Draft = draft.Body
+		}
+		result = append(result, clone)
 	}
 	sort.SliceStable(result, func(i, j int) bool {
 		if result[i].Pinned != result[j].Pinned {
@@ -183,7 +187,11 @@ func (s *MemoryStore) Conversation(id string) (Conversation, error) {
 	defer s.mu.RUnlock()
 	for _, conversation := range s.conversations {
 		if conversation.ID == id {
-			return cloneConversation(conversation), nil
+			clone := cloneConversation(conversation)
+			if draft, ok := s.drafts[id]; ok {
+				clone.Draft = draft.Body
+			}
+			return clone, nil
 		}
 	}
 	return Conversation{}, errNotFound

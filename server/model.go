@@ -43,6 +43,7 @@ type Conversation struct {
 	Updated  time.Time `json:"updatedAt"`
 	Pinned   bool      `json:"pinned,omitempty"`
 	Muted    bool      `json:"muted,omitempty"`
+	Draft    string    `json:"draft,omitempty"`
 	Account  string    `json:"accountId"`
 	Folders  []string  `json:"folderIds"`
 	Archived bool      `json:"archived,omitempty"`

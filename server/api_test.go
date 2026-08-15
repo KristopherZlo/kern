@@ -78,6 +78,23 @@ func TestConversationCanUseCustomFolder(t *testing.T) {
 	}
 }
 
+func TestSavedDraftAppearsInConversation(t *testing.T) {
+	store := NewMemoryStore()
+	_, err := store.SaveDraft("antti", Draft{
+		AccountID: "school", Recipients: []Recipient{{Address: "antti.virtanen@edu.vamk.fi"}}, Subject: "TCP/IP Course", Body: "I will attend.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := store.Conversation("antti")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conversation.Draft != "I will attend." {
+		t.Fatalf("draft is %q", conversation.Draft)
+	}
+}
+
 func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	store := NewMemoryStore()
 	result, err := store.CreateOutgoing(OutgoingMessage{
