@@ -330,8 +330,8 @@ export const mailApi = {
     }
   },
 
-  searchConversations(query: string) {
-    return request<ApiConversation[]>(`/api/v1/conversations?folder=everything&q=${encodeURIComponent(query)}`)
+  searchConversations(query: string, account = 'all') {
+    return request<ApiConversation[]>(`/api/v1/conversations?folder=everything&account=${encodeURIComponent(account)}&q=${encodeURIComponent(query)}`)
   },
 
   setReadState(id: string, state: 'unread' | 'read' | 'keep') {

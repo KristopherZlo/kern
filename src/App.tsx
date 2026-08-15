@@ -861,8 +861,8 @@ export default function App() {
     refetchOnWindowFocus: false,
   })
   const searchResultsQuery = useQuery({
-    queryKey: ['conversation-search', debouncedSearch],
-    queryFn: () => mailApi.searchConversations(debouncedSearch),
+    queryKey: ['conversation-search', debouncedSearch, accountFilter],
+    queryFn: () => mailApi.searchConversations(debouncedSearch, accountFilter),
     enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
     retry: false,
     refetchOnWindowFocus: false,
@@ -1005,8 +1005,9 @@ export default function App() {
       }
       void mailboxQuery.refetch()
       void conversationQuery.refetch()
+      if (debouncedSearch) void searchResultsQuery.refetch()
     })
-  }, [activeId, mailboxQuery.data?.offline, mailboxQuery.isSuccess])
+  }, [activeId, debouncedSearch, mailboxQuery.data?.offline, mailboxQuery.isSuccess])
 
   useEffect(() => {
     const reconnect = () => void mailboxQuery.refetch()
@@ -1074,20 +1075,32 @@ export default function App() {
 
   const filteredConversations = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase()
-    const serverMatches = normalizedQuery && debouncedSearch.toLowerCase() === normalizedQuery && searchResultsQuery.isSuccess
-      ? new Set(searchResultsQuery.data.map(conversation => conversation.id))
-      : null
-    return conversations
+    const hasServerResults = Boolean(normalizedQuery && debouncedSearch.toLowerCase() === normalizedQuery && searchResultsQuery.isSuccess)
+    const source = hasServerResults ? (searchResultsQuery.data ?? []).map(result => {
+      const summary = mapApiConversation(result, 'all')
+      const loaded = conversations.find(conversation => conversation.id === summary.id)
+      return loaded ? {
+        ...summary,
+        pinned: loaded.pinnedFolders?.includes('all') ?? summary.pinned,
+        pinnedFolders: loaded.pinnedFolders,
+        muted: loaded.muted,
+        archived: loaded.archived,
+        spam: loaded.spam,
+        folders: loaded.folders,
+        messages: loaded.messages.length ? loaded.messages : summary.messages,
+      } : summary
+    }) : conversations
+    return source
       .filter(conversation => mailboxQuery.isSuccess || accountFilter === 'all' || conversation.account === accountFilter)
-      .filter(conversation => mailboxQuery.isSuccess || (activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam))
+      .filter(conversation => hasServerResults || (activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam))
       .filter(conversation => {
-        if (mailboxQuery.isSuccess) return true
+        if (hasServerResults) return true
         if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
         if (activeFolder === 'unread') return unreadCount(conversation) > 0
         return conversation.folders.includes(activeFolder)
       })
-      .filter(conversation => !normalizedQuery || serverMatches?.has(conversation.id)
-        || (!serverMatches && [conversation.name, conversation.address, conversation.preview, ...conversation.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(normalizedQuery)))
+      .filter(conversation => !normalizedQuery || hasServerResults
+        || [conversation.name, conversation.address, conversation.preview, ...conversation.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(normalizedQuery))
       .sort((a, b) => {
         const score = (conversation: Conversation) => Number(Boolean(conversation.pinned)) * 100
           + Number(conversation.folders.includes('important')) * 20
@@ -1139,8 +1152,9 @@ export default function App() {
   const sharedLinks = activeConversation.messages.flatMap(linksFromMessage)
 
   const selectConversation = (id: string) => {
-    const conversation = conversations.find(item => item.id === id)
+    const conversation = filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
     if (!conversation) return
+    setConversations(items => items.some(item => item.id === id) ? items : [conversation, ...items])
     activeIdRef.current = id
     composerConversationRef.current = id
     setActiveId(id)
@@ -1202,7 +1216,11 @@ export default function App() {
       setSyncError('This action needs a connection. Offline drafts remain available.')
       return
     }
-    setConversations(items => items.map(item => item.id === id ? { ...item, ...change } : item))
+    setConversations(items => {
+      if (items.some(item => item.id === id)) return items.map(item => item.id === id ? { ...item, ...change } : item)
+      const visible = filteredConversations.find(item => item.id === id)
+      return visible ? [{ ...visible, ...change }, ...items] : items
+    })
     if (Object.keys(patch).length > 0) runServerMutation(() => mailApi.patchConversation(id, patch))
   }
 
@@ -1211,16 +1229,17 @@ export default function App() {
       setSyncError('Pin changes need a connection. Offline drafts remain available.')
       return
     }
-    const conversation = conversations.find(item => item.id === id)
+    const conversation = filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
     if (!conversation) return
-    const pinFolder = activeFolder === 'everything' ? 'all' : activeFolder
+    const pinFolder = searchQuery.trim() || activeFolder === 'everything' ? 'all' : activeFolder
     const pinnedFolders = (conversation.pinnedFolders ?? []).filter(folder => folder !== pinFolder)
     if (!conversation.pinned) pinnedFolders.push(pinFolder)
-    setConversations(items => items.map(item => item.id === id ? {
-      ...item,
-      pinned: !conversation.pinned,
-      pinnedFolders,
-    } : item))
+    setConversations(items => {
+      const updated = { ...conversation, pinned: !conversation.pinned, pinnedFolders }
+      return items.some(item => item.id === id)
+        ? items.map(item => item.id === id ? updated : item)
+        : [updated, ...items]
+    })
     runServerMutation(() => mailApi.patchConversation(id, { pinned: !conversation.pinned, pinFolderId: pinFolder }))
   }
 
@@ -2113,7 +2132,7 @@ export default function App() {
         <header className="list-header">
           <div className="list-title-row">
             <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
-            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError ? ' · Local demo data' : ''}</span></div>
+            <div><h1>{searchQuery.trim() ? 'Search results' : activeFolderName}</h1><span>{filteredConversations.length} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError ? ' · Local demo data' : ''}</span></div>
           </div>
           <label className="search-field">
             <Search size={17} />
