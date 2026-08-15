@@ -11,17 +11,19 @@ type Account struct {
 }
 
 type Attachment struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	Type   string `json:"type"`
-	Inline bool   `json:"inline,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	Type      string `json:"type"`
+	Inline    bool   `json:"inline,omitempty"`
+	ContentID string `json:"contentId,omitempty"`
 }
 
 type AttachmentDownload struct {
-	Name string
-	Type string
-	Data []byte
+	Name   string
+	Type   string
+	Data   []byte
+	Inline bool
 }
 
 type Message struct {

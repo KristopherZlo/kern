@@ -34,7 +34,7 @@ type Store interface {
 	Conversation(context.Context, string, string) (Conversation, error)
 	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
 	SetReadState(context.Context, string, string, string) (Message, error)
-	CreateAttachmentUpload(context.Context, string, string, string, []byte) (Attachment, error)
+	CreateAttachmentUpload(context.Context, string, string, string, []byte, bool) (Attachment, error)
 	SaveDraft(context.Context, string, string, Draft) (Draft, error)
 	CreateOutgoing(context.Context, string, OutgoingMessage) (OutgoingResult, error)
 	CancelOutgoing(context.Context, string, string) error
@@ -112,13 +112,16 @@ type memoryAttachmentUpload struct {
 	ExpiresAt  time.Time
 }
 
-func (s *MemoryStore) CreateAttachmentUpload(_ context.Context, userID, name, contentType string, data []byte) (Attachment, error) {
+func (s *MemoryStore) CreateAttachmentUpload(_ context.Context, userID, name, contentType string, data []byte, inline bool) (Attachment, error) {
 	name = strings.TrimSpace(name)
 	contentType = strings.TrimSpace(contentType)
-	if userID == "" || !validAttachmentUpload(name, contentType, data) {
+	if userID == "" || !validAttachmentUpload(name, contentType, data) || inline && !strings.HasPrefix(strings.ToLower(contentType), "image/") {
 		return Attachment{}, errInvalid
 	}
-	attachment := Attachment{ID: newID("upload"), Name: name, Size: int64(len(data)), Type: contentType}
+	attachment := Attachment{ID: newID("upload"), Name: name, Size: int64(len(data)), Type: contentType, Inline: inline}
+	if inline {
+		attachment.ContentID = "kern-" + attachment.ID
+	}
 	s.mu.Lock()
 	s.uploads[attachment.ID] = memoryAttachmentUpload{UserID: userID, Attachment: attachment,
 		Data: append([]byte(nil), data...), ExpiresAt: time.Now().UTC().Add(24 * time.Hour)}

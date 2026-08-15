@@ -337,6 +337,12 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 }
 
 func (api *API) uploadAttachment(writer http.ResponseWriter, request *http.Request) {
+	inlineValue := request.URL.Query().Get("inline")
+	if inlineValue != "" && inlineValue != "true" {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "The inline value must be true when present.")
+		return
+	}
+	inline := inlineValue == "true"
 	request.Body = http.MaxBytesReader(writer, request.Body, maxOutgoingAttachmentSize+(64<<10))
 	reader, err := request.MultipartReader()
 	if err != nil {
@@ -378,7 +384,7 @@ func (api *API) uploadAttachment(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	attachment, err := api.store.CreateAttachmentUpload(request.Context(), requestSession(request).UserID,
-		name, http.DetectContentType(data), data)
+		name, http.DetectContentType(data), data, inline)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -423,7 +429,11 @@ func (api *API) downloadAttachment(writer http.ResponseWriter, request *http.Req
 	if err != nil {
 		contentType = "application/octet-stream"
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": attachment.Name})
+	dispositionType := "attachment"
+	if request.URL.Query().Get("inline") == "true" && attachment.Inline {
+		dispositionType = "inline"
+	}
+	disposition := mime.FormatMediaType(dispositionType, map[string]string{"filename": attachment.Name})
 	writer.Header().Set("Content-Type", contentType)
 	writer.Header().Set("Content-Disposition", disposition)
 	writer.Header().Set("Cache-Control", "private, no-store")

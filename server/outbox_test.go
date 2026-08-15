@@ -141,6 +141,95 @@ func TestBuildRFCMessageIncludesAttachment(t *testing.T) {
 	}
 }
 
+func TestBuildRFCMessageIncludesInlineImage(t *testing.T) {
+	imageData := []byte("image content")
+	contentID := "kern-upload-1"
+	job := outboxJob{
+		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner", FromAddress: "owner@example.com",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Message with image",
+		Body: "See the image", HTML: `<p>See the image</p><img data-kern-content-id="kern-upload-1" alt="Diagram">`,
+		Attachments: []outgoingAttachment{{Attachment: Attachment{ID: "upload-1", Name: "diagram.png",
+			Size: int64(len(imageData)), Type: "image/png", Inline: true, ContentID: contentID}, Data: imageData}},
+		CreatedAt: time.Date(2026, time.August, 15, 12, 30, 0, 0, time.UTC),
+	}
+	raw, _, err := buildRFCMessage(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaType, parameters, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/related" {
+		t.Fatalf("content type is %q, parameters are %#v, error is %v", mediaType, parameters, err)
+	}
+	reader := multipart.NewReader(message.Body, parameters["boundary"])
+	bodyPart, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, bodyParameters, err := mime.ParseMediaType(bodyPart.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alternative := multipart.NewReader(bodyPart, bodyParameters["boundary"])
+	if _, err := alternative.NextPart(); err != nil {
+		t.Fatal(err)
+	}
+	richPart, err := alternative.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rich, err := io.ReadAll(quotedprintable.NewReader(richPart))
+	if err != nil || !strings.Contains(string(rich), `src="cid:`+contentID+`"`) || strings.Count(string(rich), "data-kern-content-id") != 1 {
+		t.Fatalf("rich body is %q, error is %v", rich, err)
+	}
+	imagePart, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, imagePart))
+	if err != nil || !bytes.Equal(decoded, imageData) || imagePart.Header.Get("Content-ID") != "<"+contentID+">" ||
+		!strings.HasPrefix(imagePart.Header.Get("Content-Disposition"), "inline") {
+		t.Fatalf("inline headers are %#v, body is %q, error is %v", imagePart.Header, decoded, err)
+	}
+}
+
+func TestBuildRFCMessageNestsInlineImageWithFile(t *testing.T) {
+	job := outboxJob{
+		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner", FromAddress: "owner@example.com",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Image and file", Body: "See both",
+		HTML: `<p>See both</p><img data-kern-content-id="kern-image">`,
+		Attachments: []outgoingAttachment{
+			{Attachment: Attachment{Name: "diagram.png", Size: 5, Type: "image/png", Inline: true, ContentID: "kern-image"}, Data: []byte("image")},
+			{Attachment: Attachment{Name: "report.txt", Size: 4, Type: "text/plain"}, Data: []byte("file")},
+		},
+		CreatedAt: time.Date(2026, time.August, 15, 12, 30, 0, 0, time.UTC),
+	}
+	raw, _, err := buildRFCMessage(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaType, parameters, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/mixed" {
+		t.Fatalf("content type is %q, parameters are %#v, error is %v", mediaType, parameters, err)
+	}
+	reader := multipart.NewReader(message.Body, parameters["boundary"])
+	relatedPart, err := reader.NextPart()
+	if err != nil || !strings.HasPrefix(relatedPart.Header.Get("Content-Type"), "multipart/related;") {
+		t.Fatalf("related part is %#v, error is %v", relatedPart, err)
+	}
+	filePart, err := reader.NextPart()
+	if err != nil || filePart.FileName() != "report.txt" {
+		t.Fatalf("file part is %#v, error is %v", filePart, err)
+	}
+}
+
 func TestBuildRFCMessageRejectsInvalidAttachment(t *testing.T) {
 	job := outboxJob{
 		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner", FromAddress: "owner@example.com",
@@ -160,7 +249,7 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 		reference_headers = ARRAY['<first@example.com>'] WHERE id = $1`, fixture.firstMessageID); err != nil {
 		t.Fatal(err)
 	}
-	upload, err := fixture.store.CreateAttachmentUpload(ctx, fixture.userID, "status.txt", "text/plain", []byte("status attachment"))
+	upload, err := fixture.store.CreateAttachmentUpload(ctx, fixture.userID, "status.txt", "text/plain", []byte("status attachment"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +359,7 @@ func TestOutboxWorkerKeepsDraftAfterProviderFailure(t *testing.T) {
 
 func TestOutboxWorkerRemovesExpiredAttachmentUploads(t *testing.T) {
 	fixture := newPostgresFixture(t)
-	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "old.txt", "text/plain", []byte("old"))
+	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "old.txt", "text/plain", []byte("old"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +375,7 @@ func TestOutboxWorkerRemovesExpiredAttachmentUploads(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("expired upload count is %d", count)
 	}
-	referenced, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft"))
+	referenced, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft"), false)
 	if err != nil {
 		t.Fatal(err)
 	}

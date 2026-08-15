@@ -178,7 +178,8 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 	c.updated_at, c.pinned, c.muted, c.archived, c.spam, COALESCE(c.primary_mail_account_id::text, ''),
 	COALESCE((SELECT d.text_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
 	COALESCE((SELECT d.html_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
-	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id::text, 'name', u.file_name, 'size', u.byte_size, 'type', u.content_type)
+	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id::text, 'name', u.file_name, 'size', u.byte_size, 'type', u.content_type,
+		'inline', u.is_inline, 'contentId', CASE WHEN u.is_inline THEN 'kern-' || u.id::text ELSE '' END)
 		ORDER BY array_position(d.attachment_upload_ids, u.id)) FROM drafts d
 		JOIN attachment_uploads u ON u.id = ANY(d.attachment_upload_ids)
 		WHERE d.user_id = c.user_id AND d.conversation_id = c.id), '[]'::jsonb),
@@ -295,7 +296,8 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 	if err := rows.Err(); err != nil {
 		return Conversation{}, fmt.Errorf("list messages: %w", err)
 	}
-	attachmentRows, err := s.pool.Query(ctx, `SELECT a.message_id::text, a.id::text, a.file_name, a.byte_size, a.content_type
+	attachmentRows, err := s.pool.Query(ctx, `SELECT a.message_id::text, a.id::text, a.file_name, a.byte_size, a.content_type,
+		a.is_inline, COALESCE(a.content_id, '')
 		FROM attachments a JOIN messages m ON m.id = a.message_id JOIN threads t ON t.id = m.thread_id
 		WHERE t.conversation_id = $1 ORDER BY a.id`, conversation.ID)
 	if err != nil {
@@ -305,7 +307,8 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 	for attachmentRows.Next() {
 		var messageID string
 		var attachment Attachment
-		if err := attachmentRows.Scan(&messageID, &attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type); err != nil {
+		if err := attachmentRows.Scan(&messageID, &attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type,
+			&attachment.Inline, &attachment.ContentID); err != nil {
 			return Conversation{}, fmt.Errorf("scan attachment: %w", err)
 		}
 		if index, ok := messageIndexes[messageID]; ok {
@@ -447,10 +450,10 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 	return message, nil
 }
 
-func (s *PostgresStore) CreateAttachmentUpload(ctx context.Context, userID, name, contentType string, data []byte) (Attachment, error) {
+func (s *PostgresStore) CreateAttachmentUpload(ctx context.Context, userID, name, contentType string, data []byte, inline bool) (Attachment, error) {
 	name = strings.TrimSpace(name)
 	contentType = strings.TrimSpace(contentType)
-	if userID == "" || !validAttachmentUpload(name, contentType, data) {
+	if userID == "" || !validAttachmentUpload(name, contentType, data) || inline && !strings.HasPrefix(strings.ToLower(contentType), "image/") {
 		return Attachment{}, errInvalid
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM attachment_uploads WHERE id IN (
@@ -462,15 +465,18 @@ func (s *PostgresStore) CreateAttachmentUpload(ctx context.Context, userID, name
 		return Attachment{}, fmt.Errorf("remove expired attachment uploads: %w", err)
 	}
 	var attachment Attachment
-	err := s.pool.QueryRow(ctx, `INSERT INTO attachment_uploads (user_id, file_name, content_type, byte_size, content)
-		SELECT id, $2, $3, $4, $5 FROM users WHERE id::text = $1
-		RETURNING id::text, file_name, byte_size, content_type`, userID, name, contentType, len(data), data).Scan(
-		&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type)
+	err := s.pool.QueryRow(ctx, `INSERT INTO attachment_uploads (user_id, file_name, content_type, byte_size, content, is_inline)
+		SELECT id, $2, $3, $4, $5, $6 FROM users WHERE id::text = $1
+		RETURNING id::text, file_name, byte_size, content_type, is_inline`, userID, name, contentType, len(data), data, inline).Scan(
+		&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type, &attachment.Inline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Attachment{}, errInvalid
 	}
 	if err != nil {
 		return Attachment{}, fmt.Errorf("store attachment upload: %w", err)
+	}
+	if attachment.Inline {
+		attachment.ContentID = "kern-" + attachment.ID
 	}
 	return attachment, nil
 }
@@ -486,7 +492,7 @@ func loadAttachmentMetadata(ctx context.Context, queryer attachmentQueryer, user
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := queryer.Query(ctx, `SELECT id::text, file_name, byte_size, content_type FROM attachment_uploads
+	rows, err := queryer.Query(ctx, `SELECT id::text, file_name, byte_size, content_type, is_inline FROM attachment_uploads
 		WHERE user_id::text = $1 AND id::text = ANY($2) AND (expires_at > now() OR EXISTS (
 			SELECT 1 FROM drafts d WHERE d.user_id = attachment_uploads.user_id
 			AND attachment_uploads.id = ANY(d.attachment_upload_ids)
@@ -499,8 +505,11 @@ func loadAttachmentMetadata(ctx context.Context, queryer attachmentQueryer, user
 	var total int64
 	for rows.Next() {
 		var attachment Attachment
-		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type); err != nil {
+		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type, &attachment.Inline); err != nil {
 			return nil, fmt.Errorf("scan attachment upload: %w", err)
+		}
+		if attachment.Inline {
+			attachment.ContentID = "kern-" + attachment.ID
 		}
 		total += attachment.Size
 		byID[attachment.ID] = attachment
@@ -659,9 +668,9 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	for _, attachment := range attachments {
 		stored := attachment
 		if err := transaction.QueryRow(ctx, `INSERT INTO attachments (
-			message_id, provider_attachment_id, upload_id, file_name, content_type, byte_size
-		) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`, messageID, "upload:"+attachment.ID,
-			attachment.ID, attachment.Name, attachment.Type, attachment.Size).Scan(&stored.ID); err != nil {
+			message_id, provider_attachment_id, upload_id, file_name, content_type, byte_size, content_id, is_inline
+		) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8) RETURNING id::text`, messageID, "upload:"+attachment.ID,
+			attachment.ID, attachment.Name, attachment.Type, attachment.Size, attachment.ContentID, attachment.Inline).Scan(&stored.ID); err != nil {
 			return OutgoingResult{}, fmt.Errorf("attach outgoing file: %w", err)
 		}
 		messageAttachments = append(messageAttachments, stored)

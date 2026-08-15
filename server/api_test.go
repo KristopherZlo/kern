@@ -351,6 +351,70 @@ func TestAttachmentUploadEndpoint(t *testing.T) {
 	}
 }
 
+func TestAttachmentUploadAcceptsInlineImage(t *testing.T) {
+	store := NewMemoryStore()
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(t.Context(), developmentUserID, "Inline image browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewAPI(store, sessions, nil, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var requestBody bytes.Buffer
+	multipartWriter := multipart.NewWriter(&requestBody)
+	part, err := multipartWriter.CreateFormFile("file", "diagram.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imageData := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	if _, err := part.Write(imageData); err != nil {
+		t.Fatal(err)
+	}
+	if err := multipartWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/attachments?inline=true", &requestBody)
+	request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Data Attachment `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Data.Inline || !strings.HasPrefix(body.Data.Type, "image/png") || body.Data.ContentID != "kern-"+body.Data.ID {
+		t.Fatalf("inline attachment is %#v", body.Data)
+	}
+}
+
+func TestAttachmentUploadRejectsInlineText(t *testing.T) {
+	server, _, credentials := newTestAPI(t)
+	var requestBody bytes.Buffer
+	multipartWriter := multipart.NewWriter(&requestBody)
+	part, err := multipartWriter.CreateFormFile("file", "notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("not an image")); err != nil {
+		t.Fatal(err)
+	}
+	if err := multipartWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/attachments?inline=true", &requestBody)
+	request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestAttachmentUploadRejectsMissingFile(t *testing.T) {
 	server, _, credentials := newTestAPI(t)
 	var requestBody bytes.Buffer

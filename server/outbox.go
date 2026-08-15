@@ -231,7 +231,7 @@ func (worker *OutboxWorker) loadAttachments(ctx context.Context, job outboxJob) 
 	if len(job.AttachmentIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := worker.pool.Query(ctx, `SELECT id::text, file_name, byte_size, content_type, content
+	rows, err := worker.pool.Query(ctx, `SELECT id::text, file_name, byte_size, content_type, content, is_inline
 		FROM attachment_uploads WHERE user_id::text = $1 AND id::text = ANY($2)`, job.UserID, job.AttachmentIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load outgoing attachments: %w", err)
@@ -241,8 +241,11 @@ func (worker *OutboxWorker) loadAttachments(ctx context.Context, job outboxJob) 
 	var total int64
 	for rows.Next() {
 		var attachment outgoingAttachment
-		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type, &attachment.Data); err != nil {
+		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type, &attachment.Data, &attachment.Inline); err != nil {
 			return nil, fmt.Errorf("scan outgoing attachment: %w", err)
+		}
+		if attachment.Inline {
+			attachment.ContentID = "kern-" + attachment.ID
 		}
 		if int64(len(attachment.Data)) != attachment.Size {
 			return nil, errInvalid
@@ -293,39 +296,35 @@ func buildRFCMessage(job outboxJob) ([]byte, string, error) {
 	}
 	writeMailHeader(&message, "MIME-Version", "1.0")
 	if len(job.Attachments) > 0 {
+		inlineAttachments, regularAttachments := splitOutgoingAttachments(job.Attachments)
+		job.HTML = restoreInlineImageSources(job.HTML, inlineAttachments)
+		mediaType := "mixed"
+		if len(regularAttachments) == 0 {
+			mediaType = "related"
+		}
 		writer := multipart.NewWriter(&message)
-		if err := writer.SetBoundary("kern-mixed-" + strings.ReplaceAll(job.ID, "-", "")); err != nil {
+		if err := writer.SetBoundary("kern-" + mediaType + "-" + strings.ReplaceAll(job.ID, "-", "")); err != nil {
 			return nil, "", fmt.Errorf("set outgoing MIME boundary: %w", err)
 		}
-		writeMailHeader(&message, "Content-Type", `multipart/mixed; boundary="`+writer.Boundary()+`"`)
+		writeMailHeader(&message, "Content-Type", `multipart/`+mediaType+`; boundary="`+writer.Boundary()+`"`)
 		message.WriteString("\r\n")
-		if job.HTML == "" {
-			if err := writeMIMEPart(writer, `text/plain; charset="UTF-8"`, job.Body); err != nil {
+		if mediaType == "mixed" && len(inlineAttachments) > 0 {
+			if err := writeRelatedPart(writer, job, inlineAttachments); err != nil {
 				return nil, "", err
 			}
 		} else {
-			boundary := "kern-alternative-" + strings.ReplaceAll(job.ID, "-", "")
-			header := make(textproto.MIMEHeader)
-			header.Set("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
-			part, err := writer.CreatePart(header)
-			if err != nil {
-				return nil, "", fmt.Errorf("create outgoing alternative: %w", err)
-			}
-			alternative := multipart.NewWriter(part)
-			if err := alternative.SetBoundary(boundary); err != nil {
-				return nil, "", fmt.Errorf("set outgoing alternative boundary: %w", err)
-			}
-			if err := writeMIMEPart(alternative, `text/plain; charset="UTF-8"`, job.Body); err != nil {
+			if err := writeMessageBody(writer, job); err != nil {
 				return nil, "", err
-			}
-			if err := writeMIMEPart(alternative, `text/html; charset="UTF-8"`, job.HTML); err != nil {
-				return nil, "", err
-			}
-			if err := alternative.Close(); err != nil {
-				return nil, "", fmt.Errorf("finish outgoing alternative: %w", err)
 			}
 		}
-		for _, attachment := range job.Attachments {
+		if mediaType == "related" {
+			for _, attachment := range inlineAttachments {
+				if err := writeAttachmentPart(writer, attachment); err != nil {
+					return nil, "", err
+				}
+			}
+		}
+		for _, attachment := range regularAttachments {
 			if err := writeAttachmentPart(writer, attachment); err != nil {
 				return nil, "", err
 			}
@@ -368,7 +367,8 @@ func validateOutgoingAttachments(attachments []outgoingAttachment) error {
 	}
 	var total int64
 	for _, attachment := range attachments {
-		if !validAttachmentUpload(attachment.Name, attachment.Type, attachment.Data) || int64(len(attachment.Data)) != attachment.Size {
+		if !validAttachmentUpload(attachment.Name, attachment.Type, attachment.Data) || int64(len(attachment.Data)) != attachment.Size ||
+			attachment.Inline && (!strings.HasPrefix(strings.ToLower(attachment.Type), "image/") || !validContentID(attachment.ContentID)) {
 			return errInvalid
 		}
 		total += attachment.Size
@@ -386,7 +386,12 @@ func writeAttachmentPart(writer *multipart.Writer, attachment outgoingAttachment
 	}
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Type", mime.FormatMediaType(mediaType, parameters))
-	header.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachment.Name}))
+	disposition := "attachment"
+	if attachment.Inline {
+		disposition = "inline"
+		header.Set("Content-ID", "<"+attachment.ContentID+">")
+	}
+	header.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": attachment.Name}))
 	header.Set("Content-Transfer-Encoding", "base64")
 	part, err := writer.CreatePart(header)
 	if err != nil {
@@ -404,6 +409,92 @@ func writeAttachmentPart(writer *multipart.Writer, attachment outgoingAttachment
 			return fmt.Errorf("encode outgoing attachment: %w", err)
 		}
 		attachment.Data = attachment.Data[chunkSize:]
+	}
+	return nil
+}
+
+func splitOutgoingAttachments(attachments []outgoingAttachment) ([]outgoingAttachment, []outgoingAttachment) {
+	inline := make([]outgoingAttachment, 0, len(attachments))
+	regular := make([]outgoingAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment.Inline {
+			inline = append(inline, attachment)
+		} else {
+			regular = append(regular, attachment)
+		}
+	}
+	return inline, regular
+}
+
+func validContentID(value string) bool {
+	if value == "" || len(value) > 998 {
+		return false
+	}
+	for _, character := range value {
+		if character <= 32 || character >= 127 || strings.ContainsRune(`<>"'\\`, character) {
+			return false
+		}
+	}
+	return true
+}
+
+func restoreInlineImageSources(source string, attachments []outgoingAttachment) string {
+	for _, attachment := range attachments {
+		attribute := `data-kern-content-id="` + attachment.ContentID + `"`
+		source = strings.ReplaceAll(source, attribute, `src="cid:`+attachment.ContentID+`" `+attribute)
+	}
+	return source
+}
+
+func writeRelatedPart(writer *multipart.Writer, job outboxJob, attachments []outgoingAttachment) error {
+	boundary := "kern-related-" + strings.ReplaceAll(job.ID, "-", "")
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Type", `multipart/related; boundary="`+boundary+`"`)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return fmt.Errorf("create outgoing related content: %w", err)
+	}
+	related := multipart.NewWriter(part)
+	if err := related.SetBoundary(boundary); err != nil {
+		return fmt.Errorf("set outgoing related boundary: %w", err)
+	}
+	if err := writeMessageBody(related, job); err != nil {
+		return err
+	}
+	for _, attachment := range attachments {
+		if err := writeAttachmentPart(related, attachment); err != nil {
+			return err
+		}
+	}
+	if err := related.Close(); err != nil {
+		return fmt.Errorf("finish outgoing related content: %w", err)
+	}
+	return nil
+}
+
+func writeMessageBody(writer *multipart.Writer, job outboxJob) error {
+	if job.HTML == "" {
+		return writeMIMEPart(writer, `text/plain; charset="UTF-8"`, job.Body)
+	}
+	boundary := "kern-alternative-" + strings.ReplaceAll(job.ID, "-", "")
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return fmt.Errorf("create outgoing alternative: %w", err)
+	}
+	alternative := multipart.NewWriter(part)
+	if err := alternative.SetBoundary(boundary); err != nil {
+		return fmt.Errorf("set outgoing alternative boundary: %w", err)
+	}
+	if err := writeMIMEPart(alternative, `text/plain; charset="UTF-8"`, job.Body); err != nil {
+		return err
+	}
+	if err := writeMIMEPart(alternative, `text/html; charset="UTF-8"`, job.HTML); err != nil {
+		return err
+	}
+	if err := alternative.Close(); err != nil {
+		return fmt.Errorf("finish outgoing alternative: %w", err)
 	}
 	return nil
 }

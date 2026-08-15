@@ -254,7 +254,12 @@ func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []
 		case tag == "img" && (name == "width" || name == "height") && safeDimension(value):
 			writeHTMLAttribute(output, name, value)
 		case tag == "img" && name == "src" && strings.HasPrefix(strings.ToLower(value), "cid:"):
-			writeHTMLAttribute(output, "data-kern-content-id", strings.TrimPrefix(value, "cid:"))
+			contentID := strings.TrimSpace(value[4:])
+			if safeContentID(contentID) {
+				writeHTMLAttribute(output, "data-kern-content-id", contentID)
+			}
+		case tag == "img" && name == "data-kern-content-id" && safeContentID(value):
+			writeHTMLAttribute(output, "data-kern-content-id", value)
 		case tag == "img" && name == "src" && safeRemoteImage(value):
 			writeHTMLAttribute(output, "data-kern-remote-src", value)
 		}
@@ -288,6 +293,18 @@ func safeRemoteImage(value string) bool {
 func safeDimension(value string) bool {
 	number, err := strconv.Atoi(value)
 	return err == nil && number > 0 && number <= 4096
+}
+
+func safeContentID(value string) bool {
+	if value == "" || len(value) > 998 {
+		return false
+	}
+	for _, character := range value {
+		if character <= 32 || character == 127 || strings.ContainsRune(`<>"'\\`, character) {
+			return false
+		}
+	}
+	return true
 }
 
 func htmlText(source string) string {

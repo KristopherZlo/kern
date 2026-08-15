@@ -100,7 +100,7 @@ func TestProviderActionsDownloadTemporaryOutgoingAttachment(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{}
 	actions := NewProviderActions(fixture.store.pool, provider)
-	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft attachment"))
+	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft attachment"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,5 +118,21 @@ func TestProviderActionsDownloadTemporaryOutgoingAttachment(t *testing.T) {
 	download, err := actions.GetAttachment(t.Context(), fixture.userID, queued.Message.Attachments[0].ID)
 	if err != nil || download.Name != "draft.txt" || string(download.Data) != "draft attachment" || len(provider.attachmentCall) != 0 {
 		t.Fatalf("download is %#v, provider call is %#v, error is %v", download, provider.attachmentCall, err)
+	}
+}
+
+func TestProviderActionsPreviewInlineUpload(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	actions := NewProviderActions(fixture.store.pool, &recordingProvider{})
+	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "diagram.png", "image/png", []byte("image"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download, err := actions.GetAttachment(t.Context(), fixture.userID, upload.ID)
+	if err != nil || !download.Inline || download.Name != "diagram.png" || string(download.Data) != "image" {
+		t.Fatalf("download is %#v, error is %v", download, err)
+	}
+	if _, err := actions.GetAttachment(t.Context(), developmentUserID, upload.ID); err != errNotFound {
+		t.Fatalf("cross-user error is %v", err)
 	}
 }

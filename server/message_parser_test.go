@@ -57,3 +57,17 @@ func TestParseProviderMessagePrefersPlainText(t *testing.T) {
 		t.Fatalf("text is %q, error is %v", parsed.Text, err)
 	}
 }
+
+func TestSanitizeEmailHTMLKeepsSafeContentID(t *testing.T) {
+	fromSource := sanitizeEmailHTML(`<p>Diagram</p><img src="cid:diagram@example.com" alt="Diagram">`)
+	if !strings.Contains(fromSource, `data-kern-content-id="diagram@example.com"`) || strings.Contains(fromSource, `src="cid:`) {
+		t.Fatalf("sanitized source is %q", fromSource)
+	}
+	if sanitizedAgain := sanitizeEmailHTML(fromSource); sanitizedAgain != fromSource {
+		t.Fatalf("second sanitization changed %q to %q", fromSource, sanitizedAgain)
+	}
+	unsafe := sanitizeEmailHTML(`<img data-kern-content-id="bad value"><img data-kern-content-id="bad&quot;value">`)
+	if strings.Contains(unsafe, "data-kern-content-id") {
+		t.Fatalf("unsafe content identifier remains in %q", unsafe)
+	}
+}
