@@ -1970,6 +1970,64 @@ input[aria-invalid='true'] {
   box-shadow: 0 7px 18px rgb(31 36 32 / 17%);
 }
 
+.original-dialog {
+  display: grid;
+  width: min(820px, 100%);
+  max-height: min(720px, calc(100vh - 40px));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  border: 1px solid #bfc3bc;
+  border-radius: 10px;
+  background: #fffefa;
+  box-shadow: 0 7px 18px rgb(31 36 32 / 17%);
+}
+
+.original-dialog > header,
+.original-dialog > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+}
+
+.original-dialog > header {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+}
+
+.original-dialog > footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  background: #fbfaf7;
+}
+
+.original-dialog h2,
+.original-dialog p {
+  margin: 0;
+}
+
+.original-dialog h2 {
+  font-size: 17px;
+}
+
+.original-dialog header p {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.original-dialog pre {
+  margin: 0;
+  overflow: auto;
+  padding: 16px 18px;
+  font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #2f332f;
+  background: #f6f5f1;
+}
+
 .account-dialog > header,
 .account-dialog > footer {
   display: flex;
@@ -3230,6 +3288,10 @@ input[aria-invalid='true'] {
   .account-dialog {
     max-height: calc(100vh - 20px);
     overflow-y: auto;
+  }
+
+  .original-dialog {
+    max-height: calc(100vh - 20px);
   }
 
   .account-item {

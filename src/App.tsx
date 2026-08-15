@@ -645,6 +645,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [mobilePane, setMobilePane] = useState<'list' | 'conversation'>('list')
   const [metadataId, setMetadataId] = useState<string | null>(null)
+  const [originalMessage, setOriginalMessage] = useState<{ id: string; source: string } | null>(null)
+  const [originalLoadingId, setOriginalLoadingId] = useState<string | null>(null)
   const [statusMenuId, setStatusMenuId] = useState<string | null>(null)
   const [showCopies, setShowCopies] = useState(false)
   const [composerCc, setComposerCc] = useState('')
@@ -1382,6 +1384,19 @@ export default function App() {
     runServerMutation(() => mailApi.setReadState(messageId, readState))
   }
 
+  const showOriginalMessage = async (messageId: string) => {
+    setOriginalLoadingId(messageId)
+    try {
+      const result = await mailApi.loadOriginal(messageId)
+      setOriginalMessage({ id: messageId, source: result.source })
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setOriginalLoadingId(null)
+    }
+  }
+
   const closeSendReview = () => {
     if (sendSubmitting) return
     if (sendReview?.source === 'new-mail') setNewMailOpen(true)
@@ -1675,11 +1690,14 @@ export default function App() {
                         {Boolean(message.cc?.length) && <div><span>Cc</span><strong>{message.cc?.join(', ')}</strong></div>}
                         {Boolean(message.bcc?.length) && <div><span>Bcc</span><strong>{message.bcc?.join(', ')}</strong></div>}
                         <div><span>Subject</span><strong>{message.topic}</strong></div>
-                        <div><span>Account</span><strong>{account.name} · Gmail API</strong></div>
+                        <div><span>Date</span><strong>{message.date} at {message.time}</strong></div>
+                        {message.providerId && <div><span>Message-ID</span><strong>{message.providerId}</strong></div>}
+                        <div><span>Account</span><strong>{account.name} · {account.provider === 'google' ? 'Gmail API' : account.provider}</strong></div>
                         <div className="message-actions">
                           <button type="button" onClick={() => startReply(message, 'reply')}><Reply size={15} /> Reply</button>
                           <button type="button" onClick={() => startReply(message, 'reply-all')}><ReplyAll size={15} /> Reply all</button>
                           <button type="button" onClick={() => forwardMessage(message)}><Forward size={15} /> Forward</button>
+                          {message.providerId && <button type="button" disabled={originalLoadingId === message.id} onClick={() => void showOriginalMessage(message.id)}><FileText size={15} /> {originalLoadingId === message.id ? 'Loading…' : 'Show original'}</button>}
                         </div>
                       </div>
                     )}
@@ -1785,6 +1803,19 @@ export default function App() {
           </div>
         </form>
       </section>
+
+      {originalMessage && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="original-dialog" role="dialog" aria-modal="true" aria-labelledby="original-dialog-title">
+            <header>
+              <div><h2 id="original-dialog-title">Original message</h2><p>Raw email source from the provider.</p></div>
+              <IconButton label="Close original message" onClick={() => setOriginalMessage(null)}><X size={19} /></IconButton>
+            </header>
+            <pre>{originalMessage.source}</pre>
+            <footer><button className="secondary-button" type="button" onClick={() => setOriginalMessage(null)}>Close</button></footer>
+          </section>
+        </div>
+      )}
 
       {accountSettingsOpen && (
         <div className="modal-backdrop" role="presentation">

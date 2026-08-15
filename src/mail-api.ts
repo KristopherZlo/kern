@@ -222,6 +222,10 @@ export const mailApi = {
     return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
   },
 
+  loadOriginal(id: string) {
+    return request<{ source: string }>(`/api/v1/messages/${encodeURIComponent(id)}/original`)
+  },
+
   saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string; html?: string; attachmentIds?: string[] }) {
     return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
   },
