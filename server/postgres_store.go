@@ -555,6 +555,16 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		threadID, replyToID, recipientJSON, outgoing.Subject, outgoing.Body, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
 	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO drafts (
+		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, subject, text_body, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
+		mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id,
+		recipient_addresses = EXCLUDED.recipient_addresses, subject = EXCLUDED.subject,
+		text_body = EXCLUDED.text_body, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
+		conversationID, threadID, addresses, outgoing.Subject, outgoing.Body, now); err != nil {
+		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
+	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
 		primary_mail_account_id = $5 WHERE user_id = $1 AND id::text = $2`, userID, conversationID, outgoing.Body, now, outgoing.AccountID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("update outgoing conversation: %w", err)
@@ -565,7 +575,7 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	message := Message{ID: messageID, ThreadID: threadID, Sender: "you", Author: "You", Address: accountAddress,
 		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), Delivery: "waiting"}
 	s.publish(userID, Event{Type: "outbox.created", ID: messageID})
-	return OutgoingResult{ConversationID: conversationID, OutboxID: outboxID, SendAt: sendAt, Message: message}, nil
+	return OutgoingResult{ConversationID: conversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
 }
 
 func (s *PostgresStore) CancelOutgoing(ctx context.Context, userID, outboxID string) error {

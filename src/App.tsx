@@ -109,6 +109,8 @@ type SendReview = {
 
 type PendingSend = SendReview & {
   deadline: number
+  outboxId?: string
+  removeConversationOnUndo: boolean
   previousPreview: string
   previousTime: string
 }
@@ -381,6 +383,8 @@ export default function App() {
   const [sendReview, setSendReview] = useState<SendReview | null>(null)
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
   const [pendingSeconds, setPendingSeconds] = useState(0)
+  const [sendSubmitting, setSendSubmitting] = useState(false)
+  const [sendCanceling, setSendCanceling] = useState(false)
   const [newMailOpen, setNewMailOpen] = useState(false)
   const [newMail, setNewMail] = useState<NewMailDraft>(emptyNewMail)
   const [recipientMenuOpen, setRecipientMenuOpen] = useState(false)
@@ -710,42 +714,119 @@ export default function App() {
     setSendReview({ source: 'composer', conversationId: activeConversation.id, accountId: composerAccount, message: newMessage, draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic })
   }
 
-  const confirmSend = () => {
-    if (!sendReview) return
-    const source = conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate
+  const confirmSend = async () => {
+    if (!sendReview || sendSubmitting) return
+    const review = sendReview
+    const source = conversations.find(conversation => conversation.id === review.conversationId) ?? review.conversationTemplate
     if (!source) return
-    setConversations(items => items.some(item => item.id === sendReview.conversationId)
-      ? items.map(item => item.id === sendReview.conversationId
-        ? { ...item, messages: [...item.messages, sendReview.message], preview: sendReview.draft.trim(), time: 'Now', draft: undefined }
-        : item)
-      : [{ ...source, messages: [sendReview.message], preview: sendReview.draft.trim(), time: 'Now', draft: undefined }, ...items])
-    setPendingSend({ ...sendReview, deadline: Date.now() + 10_000, previousPreview: source.preview, previousTime: source.time })
-    setPendingSeconds(10)
-    setActiveTopic(sendReview.message.topic)
-    setActiveId(sendReview.conversationId)
-    setMobilePane('conversation')
-    setComposerText('')
-    setNewSubject('')
-    setNewTopic(false)
-    setComposerDetailsOpen(false)
-    setFormattingOpen(false)
-    setNewMail(emptyNewMail)
-    setSendReview(null)
+    const replyTarget = source.messages.filter(message => message.topic === review.message.topic).at(-1)
+    const recipients = review.recipients ?? [{ name: source.name, address: source.address }]
+    const requestStartedAt = Date.now()
+    setSendSubmitting(true)
+    try {
+      const result = mailboxQuery.isSuccess
+        ? await mailApi.createOutgoing({
+            conversationId: review.conversationTemplate ? undefined : review.conversationId,
+            threadId: review.wasNewTopic ? undefined : replyTarget?.threadId,
+            replyToMessageId: review.wasNewTopic ? undefined : replyTarget?.providerId ?? replyTarget?.id,
+            accountId: review.accountId,
+            recipients,
+            subject: review.message.topic,
+            body: review.draft,
+          })
+        : {
+            conversationId: review.conversationId,
+            outboxId: undefined,
+            queuedAt: new Date(requestStartedAt).toISOString(),
+            sendAt: new Date(requestStartedAt + 10_000).toISOString(),
+            message: undefined,
+          }
+      const queuedMessage = result.message ? mapApiMessage(result.message) : review.message
+      const targetID = result.conversationId
+      const previousConversation = conversations.find(conversation => conversation.id === targetID) ?? source
+      setConversations(items => {
+        const addMessage = (conversation: Conversation) => ({
+          ...conversation,
+          id: targetID,
+          messages: conversation.messages.some(message => message.id === queuedMessage.id)
+            ? conversation.messages
+            : [...conversation.messages.filter(message => message.id !== review.message.id), queuedMessage],
+          preview: review.draft.trim(),
+          time: 'Now',
+          draft: undefined,
+        })
+        if (targetID !== review.conversationId && items.some(item => item.id === targetID)) {
+          return items.filter(item => item.id !== review.conversationId).map(item => item.id === targetID ? addMessage(item) : item)
+        }
+        if (items.some(item => item.id === review.conversationId)) {
+          return items.map(item => item.id === review.conversationId ? addMessage(item) : item)
+        }
+        return [addMessage(source), ...items]
+      })
+      const serverWindow = Date.parse(result.sendAt) - Date.parse(result.queuedAt)
+      const deadline = requestStartedAt + (Number.isFinite(serverWindow) ? Math.min(10_000, Math.max(0, serverWindow)) : 0)
+      setPendingSend({
+        ...review,
+        conversationId: targetID,
+        message: queuedMessage,
+        outboxId: result.outboxId,
+        removeConversationOnUndo: Boolean(review.conversationTemplate) && !conversations.some(conversation => conversation.id === targetID),
+        deadline,
+        previousPreview: previousConversation.preview,
+        previousTime: previousConversation.time,
+      })
+      setPendingSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))
+      setActiveTopic(queuedMessage.topic)
+      setActiveId(targetID)
+      setMobilePane('conversation')
+      setComposerText('')
+      setNewSubject('')
+      setNewTopic(false)
+      setComposerDetailsOpen(false)
+      setFormattingOpen(false)
+      setNewMail(emptyNewMail)
+      setSendReview(null)
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setSendSubmitting(false)
+    }
   }
 
-  const undoSend = () => {
-    if (!pendingSend) return
-    setConversations(items => items.map(item => item.id === pendingSend.conversationId
-      ? { ...item, messages: item.messages.filter(message => message.id !== pendingSend.message.id), preview: pendingSend.previousPreview, time: pendingSend.previousTime, draft: pendingSend.draft }
-      : item))
-    if (activeId === pendingSend.conversationId) {
-      setComposerText(pendingSend.draft)
-      setNewTopic(pendingSend.wasNewTopic)
-      setNewSubject(pendingSend.subjectDraft)
-      setActiveTopic(pendingSend.previousTopic)
-      setComposerDetailsOpen(pendingSend.wasNewTopic)
+  const undoSend = async () => {
+    if (!pendingSend || sendCanceling) return
+    const queued = pendingSend
+    setSendCanceling(true)
+    try {
+      if (queued.outboxId) await mailApi.cancelOutgoing(queued.outboxId)
+      setConversations(items => queued.removeConversationOnUndo
+        ? items.filter(item => item.id !== queued.conversationId)
+        : items.map(item => item.id === queued.conversationId
+          ? { ...item, messages: item.messages.filter(message => message.id !== queued.message.id), preview: queued.previousPreview, time: queued.previousTime, draft: queued.draft }
+          : item))
+      if (queued.source === 'new-mail') {
+        setNewMail({ recipients: queued.recipients ?? [], recipientQuery: '', subject: queued.subjectDraft, body: queued.draft, account: queued.accountId })
+        setNewMailOpen(true)
+        setMobilePane('list')
+      } else if (activeId === queued.conversationId) {
+        setComposerText(queued.draft)
+        setNewTopic(queued.wasNewTopic)
+        setNewSubject(queued.subjectDraft)
+        setActiveTopic(queued.previousTopic)
+        setComposerDetailsOpen(queued.wasNewTopic)
+      }
+      setPendingSend(null)
+      setSyncError(null)
+      if (mailboxQuery.isSuccess) void mailboxQuery.refetch()
+    } catch (error) {
+      setPendingSend(null)
+      setSyncError(apiErrorMessage(error))
+      void mailboxQuery.refetch()
+      void conversationQuery.refetch()
+    } finally {
+      setSendCanceling(false)
     }
-    setPendingSend(null)
   }
 
   useEffect(() => {
@@ -753,58 +834,21 @@ export default function App() {
       setPendingSeconds(0)
       return
     }
-    let completed = false
     const tick = () => {
       const seconds = Math.max(0, Math.ceil((pendingSend.deadline - Date.now()) / 1000))
       setPendingSeconds(seconds)
-      if (seconds === 0 && !completed) {
-        completed = true
-        setPendingSend(null)
-        if (!mailboxQuery.isSuccess) {
-          setConversations(items => items.map(item => item.id === pendingSend.conversationId
-            ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'sent' } : message) }
-            : item))
-          return
-        }
-        const source = conversations.find(conversation => conversation.id === pendingSend.conversationId) ?? pendingSend.conversationTemplate
-        const replyTarget = source?.messages.filter(message => message.id !== pendingSend.message.id && message.topic === pendingSend.message.topic).at(-1)
-        const recipients = pendingSend.recipients ?? (source ? [{ name: source.name, address: source.address }] : [])
-        void mailApi.createOutgoing({
-          conversationId: pendingSend.conversationTemplate ? undefined : pendingSend.conversationId,
-          threadId: replyTarget?.threadId,
-          replyToMessageId: replyTarget?.providerId ?? replyTarget?.id,
-          accountId: pendingSend.accountId,
-          recipients,
-          subject: pendingSend.message.topic,
-          body: pendingSend.draft,
-        }).then(result => {
-          setConversations(items => {
-            if (result.conversationId !== pendingSend.conversationId && items.some(item => item.id === result.conversationId)) {
-              return items.filter(item => item.id !== pendingSend.conversationId)
-            }
-            return items.map(item => item.id === pendingSend.conversationId
-              ? {
-                  ...item,
-                  id: result.conversationId,
-                  messages: item.messages.map(message => message.id === pendingSend.message.id ? mapApiMessage(result.message) : message),
-                }
-              : item)
-          })
-          setActiveId(result.conversationId)
-          setSyncError(null)
-          void mailboxQuery.refetch()
-        }).catch(error => {
-          setConversations(items => items.map(item => item.id === pendingSend.conversationId
-            ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'failed' } : message) }
-            : item))
-          setSyncError(apiErrorMessage(error))
-        })
+      if (seconds !== 0) return
+      setPendingSend(null)
+      if (!pendingSend.outboxId) {
+        setConversations(items => items.map(item => item.id === pendingSend.conversationId
+          ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'sent' } : message) }
+          : item))
       }
     }
     tick()
     const timer = window.setInterval(tick, 250)
     return () => window.clearInterval(timer)
-  }, [pendingSend, mailboxQuery.isSuccess])
+  }, [pendingSend])
 
   const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) => {
     setConversations(items => items.map(item => item.id === conversationId
@@ -815,6 +859,7 @@ export default function App() {
   }
 
   const closeSendReview = () => {
+    if (sendSubmitting) return
     if (sendReview?.source === 'new-mail') setNewMailOpen(true)
     setSendReview(null)
   }
@@ -1248,7 +1293,7 @@ export default function App() {
             </div>
             <footer>
               <span><RotateCcw size={15} /> You can undo for 10 seconds after sending.</span>
-              <div><button className="secondary-button" type="button" onClick={closeSendReview}>Continue editing</button><button className="confirm-send" type="button" onClick={confirmSend}><Send size={16} /> Send email</button></div>
+              <div><button className="secondary-button" type="button" onClick={closeSendReview} disabled={sendSubmitting}>Continue editing</button><button className="confirm-send" type="button" onClick={() => void confirmSend()} disabled={sendSubmitting}><Send size={16} /> {sendSubmitting ? 'Queueing…' : 'Send email'}</button></div>
             </footer>
           </section>
         </div>
@@ -1258,7 +1303,7 @@ export default function App() {
         <div className="undo-send" role="status">
           <span className="undo-icon"><Clock3 size={18} /></span>
           <span><strong>Sending to {pendingConversation.name} in {pendingSeconds}s</strong><small>{pendingSend.message.topic}</small></span>
-          <button type="button" onClick={undoSend}><RotateCcw size={16} /> Undo</button>
+          <button type="button" onClick={() => void undoSend()} disabled={sendCanceling}><RotateCcw size={16} /> {sendCanceling ? 'Canceling…' : 'Undo'}</button>
         </div>
       )}
 

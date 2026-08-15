@@ -372,9 +372,11 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 			s.conversations[i].Messages = append(s.conversations[i].Messages, message)
 			s.conversations[i].Preview = outgoing.Body
 			s.conversations[i].Updated = message.SentAt
+			s.drafts[outgoing.ConversationID] = Draft{ConversationID: outgoing.ConversationID, AccountID: outgoing.AccountID,
+				Recipients: append([]Recipient(nil), outgoing.Recipients...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
 			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
-			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, SendAt: sendAt, Message: message}, nil
+			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
 		}
 		return OutgoingResult{}, errNotFound
 	}
@@ -388,9 +390,11 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		Preview: outgoing.Body, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
 	}
 	s.conversations = append(s.conversations, conversation)
+	s.drafts[conversation.ID] = Draft{ConversationID: conversation.ID, AccountID: outgoing.AccountID,
+		Recipients: append([]Recipient(nil), outgoing.Recipients...), Subject: outgoing.Subject, Body: outgoing.Body, UpdatedAt: now}
 	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
-	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, SendAt: sendAt, Message: message}, nil
+	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
 }
 
 func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string) error {
@@ -413,13 +417,19 @@ func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string)
 				messages = append(messages, message)
 			}
 		}
-		if len(messages) == 0 {
+		if _, hasDraft := s.drafts[queued.ConversationID]; len(messages) == 0 && !hasDraft {
 			s.conversations = append(s.conversations[:conversationIndex], s.conversations[conversationIndex+1:]...)
 		} else {
-			last := messages[len(messages)-1]
 			s.conversations[conversationIndex].Messages = messages
-			s.conversations[conversationIndex].Preview = strings.Join(last.Body, " ")
-			s.conversations[conversationIndex].Updated = last.SentAt
+			if len(messages) == 0 {
+				draft := s.drafts[queued.ConversationID]
+				s.conversations[conversationIndex].Preview = ""
+				s.conversations[conversationIndex].Updated = draft.UpdatedAt
+			} else {
+				last := messages[len(messages)-1]
+				s.conversations[conversationIndex].Preview = strings.Join(last.Body, " ")
+				s.conversations[conversationIndex].Updated = last.SentAt
+			}
 		}
 		break
 	}

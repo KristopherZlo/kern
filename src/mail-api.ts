@@ -71,6 +71,14 @@ export type OutgoingInput = {
   body: string
 }
 
+export type OutgoingResult = {
+  conversationId: string
+  outboxId: string
+  queuedAt: string
+  sendAt: string
+  message: ApiMessage
+}
+
 type Envelope<T> = { data: T }
 type ErrorEnvelope = { error?: { message?: string } }
 
@@ -128,6 +136,7 @@ async function request<T>(path: string, init?: RequestInit, canCreateDevelopment
       return request<T>(path, init, false)
     }
     if (response.status === 401 && import.meta.env.DEV) developmentSession = null
+    if (response.status === 204) return undefined as T
     const payload = await response.json().catch(() => null) as Envelope<T> | ErrorEnvelope | null
     if (!response.ok) {
       const message = payload && 'error' in payload ? payload.error?.message : undefined
@@ -192,7 +201,11 @@ export const mailApi = {
   },
 
   createOutgoing(outgoing: OutgoingInput) {
-    return request<{ conversationId: string; message: ApiMessage }>('/api/v1/outbox', jsonRequest('POST', outgoing))
+    return request<OutgoingResult>('/api/v1/outbox', jsonRequest('POST', outgoing))
+  },
+
+  cancelOutgoing(outboxId: string) {
+    return request<void>(`/api/v1/outbox/${encodeURIComponent(outboxId)}`, { method: 'DELETE' })
   },
 
   subscribe(onChange: () => void) {

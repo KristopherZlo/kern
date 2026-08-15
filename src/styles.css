@@ -2413,6 +2413,11 @@ select:focus-visible {
   background: #3a463f;
 }
 
+.undo-send button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .sidebar-scrim {
   display: none;
 }

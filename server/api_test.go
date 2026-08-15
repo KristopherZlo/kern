@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 )
 
 func newTestAPI(t *testing.T) (http.Handler, *SessionManager, SessionCredentials) {
@@ -200,7 +199,7 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ConversationID == "" || result.OutboxID == "" || !result.SendAt.After(time.Now()) {
+	if result.ConversationID == "" || result.OutboxID == "" || result.SendAt.Sub(result.QueuedAt) != outboxUndoWindow {
 		t.Fatalf("outbox result is %#v", result)
 	}
 	if result.Message.Delivery != "waiting" {
@@ -209,8 +208,9 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	if err := store.CancelOutgoing(context.Background(), developmentUserID, result.OutboxID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Conversation(context.Background(), developmentUserID, result.ConversationID); !errors.Is(err, errNotFound) {
-		t.Fatalf("canceled conversation error is %v", err)
+	conversation, err := store.Conversation(context.Background(), developmentUserID, result.ConversationID)
+	if err != nil || len(conversation.Messages) != 0 || conversation.Draft != "The report is ready." {
+		t.Fatalf("canceled conversation is %#v, error is %v", conversation, err)
 	}
 }
 

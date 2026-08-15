@@ -150,7 +150,7 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || reply.Message.Delivery != "waiting" || reply.Message.ThreadID != fixture.threadID {
 		t.Fatalf("reply is %#v, error is %v", reply, err)
 	}
-	if reply.OutboxID == "" || !reply.SendAt.After(time.Now()) {
+	if reply.OutboxID == "" || reply.SendAt.Sub(reply.QueuedAt) != outboxUndoWindow {
 		t.Fatalf("reply queue data is %#v", reply)
 	}
 	if err := fixture.store.CancelOutgoing(ctx, fixture.userID, reply.OutboxID); err != nil {
@@ -176,6 +176,14 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	})
 	if err != nil || group.ConversationID == "" || group.Message.Delivery != "waiting" {
 		t.Fatalf("group message is %#v, error is %v", group, err)
+	}
+	var groupDraftCount int
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM drafts WHERE user_id = $1 AND conversation_id = $2
+		AND text_body = 'Group body'`, fixture.userID, group.ConversationID).Scan(&groupDraftCount); err != nil {
+		t.Fatal(err)
+	}
+	if groupDraftCount != 1 {
+		t.Fatalf("group draft count is %d", groupDraftCount)
 	}
 	var participantCount int
 	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM conversation_participants WHERE conversation_id = $1`, group.ConversationID).Scan(&participantCount); err != nil {
