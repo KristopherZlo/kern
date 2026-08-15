@@ -1,5 +1,5 @@
-const CACHE = 'kern-shell-v2'
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg']
+const CACHE = 'kern-shell-v3'
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png']
 const RUNTIME_LIMIT = 32
 
 self.addEventListener('install', event => {
