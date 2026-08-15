@@ -244,6 +244,12 @@ func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []
 		name := strings.ToLower(attribute.Key)
 		value := strings.TrimSpace(attribute.Val)
 		switch {
+		case name == "class":
+			if section := emailSection(value); section != "" {
+				writeHTMLAttribute(output, "data-kern-section", section)
+			}
+		case name == "data-kern-section" && (value == "quoted" || value == "signature"):
+			writeHTMLAttribute(output, "data-kern-section", value)
 		case tag == "a" && name == "href" && safeLink(value):
 			writeHTMLAttribute(output, "href", value)
 			writeHTMLAttribute(output, "rel", "noopener noreferrer")
@@ -264,6 +270,18 @@ func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []
 			writeHTMLAttribute(output, "data-kern-remote-src", value)
 		}
 	}
+}
+
+func emailSection(className string) string {
+	for _, class := range strings.Fields(strings.ToLower(className)) {
+		switch class {
+		case "gmail_quote", "gmail_extra", "yahoo_quoted", "moz-cite-prefix":
+			return "quoted"
+		case "gmail_signature", "moz-signature":
+			return "signature"
+		}
+	}
+	return ""
 }
 
 func writeHTMLAttribute(output *strings.Builder, name, value string) {

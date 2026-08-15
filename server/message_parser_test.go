@@ -71,3 +71,15 @@ func TestSanitizeEmailHTMLKeepsSafeContentID(t *testing.T) {
 		t.Fatalf("unsafe content identifier remains in %q", unsafe)
 	}
 }
+
+func TestSanitizeEmailHTMLMarksQuotedTextAndSignatures(t *testing.T) {
+	source := `<p>New text</p><div class="gmail_signature">Regards</div><div class="gmail_quote">Old text</div>`
+	sanitized := sanitizeEmailHTML(source)
+	if !strings.Contains(sanitized, `data-kern-section="signature"`) ||
+		!strings.Contains(sanitized, `data-kern-section="quoted"`) || strings.Contains(sanitized, `class=`) {
+		t.Fatalf("email sections are not marked safely: %q", sanitized)
+	}
+	if sanitizedAgain := sanitizeEmailHTML(sanitized); sanitizedAgain != sanitized {
+		t.Fatalf("second sanitization changed %q to %q", sanitized, sanitizedAgain)
+	}
+}
