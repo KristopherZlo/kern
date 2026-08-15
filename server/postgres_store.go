@@ -214,8 +214,19 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 				WHERE ut.conversation_id = c.id AND um.sender_kind = 'them' AND um.read_state <> 'read' AND um.deleted_at IS NULL
 			))
 			OR ($2 NOT IN ('', 'all', 'everything', 'archive', 'spam', 'unread') AND NOT c.archived AND NOT c.spam AND EXISTS (
-				SELECT 1 FROM folder_conversations fc JOIN folders f ON f.id = fc.folder_id
-				WHERE fc.conversation_id = c.id AND fc.assignment = 'include' AND COALESCE(f.slug, f.id::text) = $2
+				SELECT 1 FROM folders f WHERE f.user_id = $1 AND COALESCE(f.slug, f.id::text) = $2 AND (
+					EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+						AND fc.conversation_id = c.id AND fc.assignment = 'include' AND fc.source = 'manual')
+					OR (NOT EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+						AND fc.conversation_id = c.id AND fc.assignment = 'exclude' AND fc.source = 'manual')
+						AND (EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+							AND fc.conversation_id = c.id AND fc.assignment = 'include' AND fc.source = 'automatic')
+							OR (EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND NOT r.exclude
+								AND folder_rule_matches(c.id, r.field, r.value))
+								AND NOT EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND r.exclude
+									AND folder_rule_matches(c.id, r.field, r.value))))
+					)
+				)
 			))
 		)
 		AND ($4 = '' OR lower(c.display_name || ' ' || c.display_address || ' ' || c.preview) LIKE '%' || lower($4) || '%'

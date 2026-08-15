@@ -48,7 +48,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { ApiConversation, ApiMessage, MailApiError, mailApi } from './mail-api'
+import { ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
 
 type AccountId = string
 type FolderId = string
@@ -128,6 +128,7 @@ type NewMailDraft = {
 
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
+type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; letter: string; color: string }
 
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', subject: '', body: '', account: 'gmail' }
@@ -158,6 +159,19 @@ const folderIconOptions: { id: FolderIconId; label: string; icon: typeof Inbox }
 ]
 
 const folderIconMap = Object.fromEntries(folderIconOptions.map(item => [item.id, item.icon])) as Record<FolderIconId, typeof Inbox>
+
+const folderRuleOptions = [
+  { field: 'account', label: 'Account is', placeholder: 'Account address' },
+  { field: 'sender', label: 'Sender is', placeholder: 'name@example.com' },
+  { field: 'sender_domain', label: 'Sender domain', placeholder: 'example.com' },
+  { field: 'recipient', label: 'Recipient is', placeholder: 'name@example.com' },
+  { field: 'unread', label: 'Unread is', placeholder: 'true or false' },
+  { field: 'important', label: 'Important is', placeholder: 'true or false' },
+  { field: 'starred', label: 'Starred is', placeholder: 'true or false' },
+  { field: 'has_attachment', label: 'Has attachment', placeholder: 'true or false' },
+  { field: 'provider_label', label: 'Provider label', placeholder: 'Label name' },
+  { field: 'message_category', label: 'Message category', placeholder: 'promotions' },
+] as const
 
 const seedConversations: Conversation[] = [
   {
@@ -346,7 +360,6 @@ const unreadCount = (conversation: Conversation) => conversation.messages.length
   : conversation.unreadTotal ?? 0
 
 export default function App() {
-  const mailboxQuery = useQuery({ queryKey: ['mailbox'], queryFn: mailApi.loadMailbox, retry: false, refetchOnWindowFocus: false })
   const [accounts, setAccounts] = useState(seedAccounts)
   const [conversations, setConversations] = useState(seedConversations)
   const [activeFolder, setActiveFolder] = useState<FolderId>('all')
@@ -379,8 +392,14 @@ export default function App() {
   const [formattingOpen, setFormattingOpen] = useState(false)
   const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
   const [newFolderOpen, setNewFolderOpen] = useState(false)
-  const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean }>({ name: '', iconId: 'folder', addCurrent: true })
+  const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
   const [syncError, setSyncError] = useState<string | null>(null)
+  const mailboxQuery = useQuery({
+    queryKey: ['mailbox', activeFolder, accountFilter],
+    queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
   const conversationQuery = useQuery({
     queryKey: ['conversation', activeId],
     queryFn: () => mailApi.loadConversation(activeId),
@@ -469,9 +488,10 @@ export default function App() {
       ? new Set(searchResultsQuery.data.map(conversation => conversation.id))
       : null
     return conversations
-      .filter(conversation => accountFilter === 'all' || conversation.account === accountFilter)
-      .filter(conversation => activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam)
+      .filter(conversation => mailboxQuery.isSuccess || accountFilter === 'all' || conversation.account === accountFilter)
+      .filter(conversation => mailboxQuery.isSuccess || (activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam))
       .filter(conversation => {
+        if (mailboxQuery.isSuccess) return true
         if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
         if (activeFolder === 'unread') return unreadCount(conversation) > 0
         return conversation.folders.includes(activeFolder)
@@ -485,7 +505,7 @@ export default function App() {
           - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
         return score(b) - score(a)
       })
-  }, [accountFilter, activeFolder, conversations, debouncedSearch, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
+  }, [accountFilter, activeFolder, conversations, debouncedSearch, mailboxQuery.isSuccess, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
 
   const visibleMessages = activeTopic === 'all'
     ? activeConversation.messages
@@ -601,7 +621,7 @@ export default function App() {
   const removeRecipient = (address: string) => setNewMail(draft => ({ ...draft, recipients: draft.recipients.filter(recipient => recipient.address !== address) }))
 
   const openNewFolder = () => {
-    setFolderDraft({ name: '', iconId: 'folder', addCurrent: true })
+    setFolderDraft({ name: '', iconId: 'folder', addCurrent: Boolean(activeConversation.id), rules: [] })
     setNewFolderOpen(true)
   }
 
@@ -611,7 +631,9 @@ export default function App() {
     let id = `custom-${Date.now()}` as FolderId
     if (mailboxQuery.isSuccess) {
       try {
-        const folder = await mailApi.createFolder(folderDraft.name.trim(), folderDraft.iconId)
+        const folder = await mailApi.createFolder(folderDraft.name.trim(), folderDraft.iconId, folderDraft.rules
+          .filter(rule => rule.value.trim())
+          .map(({ field, value, exclude }) => ({ field, value: value.trim(), exclude })))
         id = folder.id
       } catch (error) {
         setSyncError(apiErrorMessage(error))
@@ -619,7 +641,7 @@ export default function App() {
       }
     }
     setCustomFolders(items => items.some(item => item.id === id) ? items : [...items, { id, label: folderDraft.name.trim(), iconId: folderDraft.iconId }])
-    if (folderDraft.addCurrent) {
+    if (folderDraft.addCurrent && activeConversation.id) {
       const folderIds = Array.from(new Set([...activeConversation.folders, id]))
       setConversations(items => items.map(item => item.id === activeConversation.id ? { ...item, folders: folderIds } : item))
       if (mailboxQuery.isSuccess) {
@@ -1122,7 +1144,25 @@ export default function App() {
                 return <button key={option.id} className={folderDraft.iconId === option.id ? 'selected' : ''} type="button" title={option.label} aria-label={option.label} onClick={() => setFolderDraft(draft => ({ ...draft, iconId: option.id }))}><Icon size={19} /></button>
               })}
             </fieldset>
-            <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>
+            <section className="folder-rules" aria-label="Folder rules">
+              <header><span>Rules <small>optional</small></span><button type="button" onClick={() => setFolderDraft(draft => ({ ...draft, rules: [...draft.rules, { id: `${Date.now()}-${draft.rules.length}`, field: 'sender_domain', value: '', exclude: false }] }))}><Plus size={14} /> Add rule</button></header>
+              {folderDraft.rules.map(rule => {
+                const option = folderRuleOptions.find(item => item.field === rule.field) ?? folderRuleOptions[0]
+                return (
+                  <div className="folder-rule-row" key={rule.id}>
+                    <select aria-label="Rule field" value={rule.field} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, field: event.target.value } : item) }))}>
+                      {folderRuleOptions.map(item => <option value={item.field} key={item.field}>{item.label}</option>)}
+                    </select>
+                    <input aria-label="Rule value" value={rule.value} placeholder={option.placeholder} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))} />
+                    <select aria-label="Rule result" value={rule.exclude ? 'exclude' : 'include'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, exclude: event.target.value === 'exclude' } : item) }))}>
+                      <option value="include">Include</option><option value="exclude">Exclude</option>
+                    </select>
+                    <button className="folder-rule-remove" type="button" aria-label="Remove rule" onClick={() => setFolderDraft(draft => ({ ...draft, rules: draft.rules.filter(item => item.id !== rule.id) }))}><X size={15} /></button>
+                  </div>
+                )
+              })}
+            </section>
+            {activeConversation.id && <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>}
             <footer><button className="secondary-button" type="button" onClick={() => setNewFolderOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraft.name.trim()}><FolderPlus size={16} /> Create folder</button></footer>
           </form>
         </div>

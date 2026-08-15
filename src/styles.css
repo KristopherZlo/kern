@@ -1689,7 +1689,7 @@ select:focus-visible {
 }
 
 .new-folder-dialog {
-  width: min(420px, 100%);
+  width: min(620px, 100%);
   border: 1px solid #bfc3bc;
   border-radius: 10px;
   background: #fffefa;
@@ -1796,6 +1796,81 @@ select:focus-visible {
 
 .folder-current input {
   accent-color: var(--green);
+}
+
+.folder-rules {
+  display: grid;
+  gap: 7px;
+  margin: 0 18px 14px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.folder-rules > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.folder-rules > header > span {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.folder-rules > header small {
+  font-weight: 450;
+}
+
+.folder-rules > header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 0;
+  font-size: 11px;
+  color: var(--green);
+  background: transparent;
+  cursor: pointer;
+}
+
+.folder-rule-row {
+  display: grid;
+  grid-template-columns: 145px minmax(120px, 1fr) 86px 30px;
+  gap: 6px;
+}
+
+.folder-rule-row select,
+.folder-rule-row input {
+  min-width: 0;
+  height: 33px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  outline: 0;
+  font-size: 11px;
+  background: #fff;
+}
+
+.folder-rule-row select:focus,
+.folder-rule-row input:focus {
+  border-color: #a65c43;
+}
+
+.folder-rule-remove {
+  display: grid;
+  width: 30px;
+  height: 33px;
+  padding: 0;
+  border: 0;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.folder-rule-remove:hover {
+  color: var(--danger);
 }
 
 .new-folder-dialog > footer {
@@ -2633,6 +2708,20 @@ select:focus-visible {
   .new-mail-dialog {
     max-height: calc(100vh - 20px);
     overflow-y: auto;
+  }
+
+  .new-folder-dialog {
+    max-height: calc(100vh - 20px);
+    overflow-y: auto;
+  }
+
+  .folder-rule-row {
+    grid-template-columns: minmax(110px, 1fr) 86px 30px;
+  }
+
+  .folder-rule-row input {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
 
   .new-mail-fields {

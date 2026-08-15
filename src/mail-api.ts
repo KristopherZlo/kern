@@ -54,7 +54,10 @@ export type ApiFolder = {
   icon: string
   order: number
   system: boolean
+  rules?: ApiFolderRule[]
 }
+
+export type ApiFolderRule = { field: string; value: string; exclude?: boolean }
 
 export type RecipientInput = { name?: string; address: string }
 
@@ -151,17 +154,17 @@ const jsonRequest = (method: string, body: unknown): RequestInit => ({
 })
 
 export const mailApi = {
-  async loadMailbox() {
+  async loadMailbox(folder = 'all', account = 'all') {
     const [accounts, folders, conversations] = await Promise.all([
       request<ApiAccount[]>('/api/v1/accounts'),
       request<ApiFolder[]>('/api/v1/folders'),
-      request<ApiConversation[]>('/api/v1/conversations?folder=everything'),
+      request<ApiConversation[]>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}`),
     ])
     return { accounts, folders, conversations }
   },
 
-  createFolder(name: string, icon: string) {
-    return request<ApiFolder>('/api/v1/folders', jsonRequest('POST', { name, icon, rules: [] }))
+  createFolder(name: string, icon: string, rules: ApiFolderRule[] = []) {
+    return request<ApiFolder>('/api/v1/folders', jsonRequest('POST', { name, icon, rules }))
   },
 
   startGoogleAccount() {

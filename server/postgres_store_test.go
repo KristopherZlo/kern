@@ -109,11 +109,29 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ruleMatches, err := fixture.store.Conversations(ctx, fixture.userID, custom.ID, "all", "")
+	if err != nil || len(ruleMatches) != 1 || ruleMatches[0].ID != fixture.conversationID {
+		t.Fatalf("folder rule matches are %#v, error is %v", ruleMatches, err)
+	}
+	excluded, err := fixture.store.CreateFolder(ctx, fixture.userID, "Excluded", "folder", []FolderRule{
+		{Field: "sender_domain", Value: "example.com"}, {Field: "sender", Value: "alex@example.com", Exclude: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludedMatches, err := fixture.store.Conversations(ctx, fixture.userID, excluded.ID, "all", "")
+	if err != nil || len(excludedMatches) != 0 {
+		t.Fatalf("excluded folder matches are %#v, error is %v", excludedMatches, err)
+	}
 	pinned := true
-	folderIDs := []string{"people", custom.ID}
+	folderIDs := []string{"people", custom.ID, excluded.ID}
 	updated, err := fixture.store.PatchConversation(ctx, fixture.userID, fixture.conversationID, ConversationPatch{Pinned: &pinned, FolderIDs: &folderIDs})
 	if err != nil || !updated.Pinned || !contains(updated.Folders, custom.ID) {
 		t.Fatalf("updated conversation is %#v, error is %v", updated, err)
+	}
+	manualMatches, err := fixture.store.Conversations(ctx, fixture.userID, excluded.ID, "all", "")
+	if err != nil || len(manualMatches) != 1 {
+		t.Fatalf("manual folder matches are %#v, error is %v", manualMatches, err)
 	}
 	message, err := fixture.store.SetReadState(ctx, fixture.userID, fixture.firstMessageID, "read")
 	if err != nil || message.ReadState != "read" {
