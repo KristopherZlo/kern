@@ -1,5 +1,3 @@
-BEGIN;
-
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE users (
@@ -180,5 +178,3 @@ CREATE TABLE provider_sync_states (
     last_error_code text,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
-
-COMMIT;
