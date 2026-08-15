@@ -1,0 +1,59 @@
+package main
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseProviderMessageSanitizesHTML(t *testing.T) {
+	htmlBody := `<style>body{display:none}</style><p onclick="steal()">Hello <strong>world</strong>.</p>` +
+		`<script>steal()</script><img src="https://tracker.invalid/pixel" onerror="steal()">` +
+		`<a href="javascript:steal()">bad</a><a href="https://example.com">safe</a>`
+	message := ProviderMessage{
+		ID: "message-1", ThreadID: "thread-1", InternalDate: "1700000000000", LabelIDs: []string{"INBOX", "UNREAD"},
+		Payload: ProviderPart{MimeType: "multipart/alternative", Headers: []ProviderHeader{
+			{Name: "From", Value: `=?UTF-8?Q?Alex_Example?= <alex@example.com>`},
+			{Name: "To", Value: `owner@example.com, Other <other@example.com>`},
+			{Name: "Subject", Value: `=?UTF-8?Q?Project_update?=`},
+			{Name: "Date", Value: "Tue, 14 Nov 2023 22:13:20 +0000"},
+			{Name: "Message-ID", Value: "<message-1@example.com>"},
+			{Name: "List-Unsubscribe", Value: "<https://example.com/unsubscribe>"},
+		}, Parts: []ProviderPart{
+			{MimeType: "text/html", Body: ProviderPartBody{Data: base64.RawURLEncoding.EncodeToString([]byte(htmlBody)), Size: int64(len(htmlBody))}},
+			{MimeType: "application/pdf", Filename: "report.pdf", Body: ProviderPartBody{AttachmentID: "attachment-1", Size: 125}},
+		}},
+	}
+	parsed, err := ParseProviderMessage(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.SenderName != "Alex Example" || parsed.SenderAddress != "alex@example.com" || parsed.Subject != "Project update" {
+		t.Fatalf("headers were parsed as %#v", parsed)
+	}
+	if parsed.SentAt.UTC() != time.Unix(1700000000, 0).UTC() || !parsed.Automated || len(parsed.Attachments) != 1 {
+		t.Fatalf("message metadata is %#v", parsed)
+	}
+	for _, unsafe := range []string{"<script", "<style", "onclick", "onerror", "javascript:", ` src="https://`} {
+		if strings.Contains(strings.ToLower(parsed.HTML), unsafe) {
+			t.Fatalf("sanitized HTML contains %q: %s", unsafe, parsed.HTML)
+		}
+	}
+	if !strings.Contains(parsed.HTML, `data-kern-remote-src="https://tracker.invalid/pixel"`) ||
+		!strings.Contains(parsed.HTML, `href="https://example.com"`) || parsed.Text != "Hello world.\nbadsafe" {
+		t.Fatalf("sanitized content is HTML %q and text %q", parsed.HTML, parsed.Text)
+	}
+}
+
+func TestParseProviderMessagePrefersPlainText(t *testing.T) {
+	plain := "Plain message\r\nSecond line"
+	message := ProviderMessage{ID: "m", ThreadID: "t", InternalDate: "1700000000000", Payload: ProviderPart{
+		Headers: []ProviderHeader{{Name: "From", Value: "alex@example.com"}, {Name: "Subject", Value: "Test"}},
+		Parts:   []ProviderPart{{MimeType: "text/plain", Body: ProviderPartBody{Data: base64.URLEncoding.EncodeToString([]byte(plain)), Size: int64(len(plain))}}},
+	}}
+	parsed, err := ParseProviderMessage(message)
+	if err != nil || parsed.Text != "Plain message\nSecond line" {
+		t.Fatalf("text is %q, error is %v", parsed.Text, err)
+	}
+}

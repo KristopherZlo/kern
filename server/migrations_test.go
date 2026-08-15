@@ -15,7 +15,7 @@ func TestEmbeddedMigrationsAreOrderedAndTransactionSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"001_initial.sql", "002_runtime_store.sql", "003_allow_local_threads.sql", "004_session_csrf.sql", "005_google_oauth.sql"}
+	want := []string{"001_initial.sql", "002_runtime_store.sql", "003_allow_local_threads.sql", "004_session_csrf.sql", "005_google_oauth.sql", "006_sync_fields.sql"}
 	if len(files) != len(want) {
 		t.Fatalf("migration files are %#v", files)
 	}
