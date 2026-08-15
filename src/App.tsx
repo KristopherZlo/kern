@@ -1964,6 +1964,18 @@ export default function App() {
     offline: 'Connect to change this setting',
   }
 
+  if (mailboxQuery.isPending) {
+    return (
+      <main className="sign-in-view">
+        <section className="sign-in-panel" aria-live="polite">
+          <span className="brand-mark">K</span>
+          <strong>Loading mail…</strong>
+          <p>Kern is restoring your conversations.</p>
+        </section>
+      </main>
+    )
+  }
+
   if (mailboxQuery.error instanceof MailApiError && mailboxQuery.error.status === 401) {
     return (
       <main className="sign-in-view">
