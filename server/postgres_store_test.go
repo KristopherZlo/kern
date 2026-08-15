@@ -102,6 +102,14 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || len(summaries) != 1 || summaries[0].Messages != nil || summaries[0].Unread != 2 {
 		t.Fatalf("summaries are %#v, error is %v", summaries, err)
 	}
+	if _, err := fixture.store.pool.Exec(ctx, `INSERT INTO attachments (message_id, provider_attachment_id, file_name, content_type, byte_size)
+		VALUES ($1, 'provider-attachment-search', 'quarterly-report.pdf', 'application/pdf', 1024)`, fixture.firstMessageID); err != nil {
+		t.Fatal(err)
+	}
+	attachmentMatches, err := fixture.store.Conversations(ctx, fixture.userID, "everything", "all", "quarterly-report")
+	if err != nil || len(attachmentMatches) != 1 || attachmentMatches[0].ID != fixture.conversationID || attachmentMatches[0].Messages != nil {
+		t.Fatalf("attachment search results are %#v, error is %v", attachmentMatches, err)
+	}
 	detail, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
 	if err != nil || len(detail.Messages) != 2 || detail.Messages[0].ProviderThreadID != "provider-thread-1" {
 		t.Fatalf("conversation is %#v, error is %v", detail, err)

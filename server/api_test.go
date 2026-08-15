@@ -153,6 +153,18 @@ func TestConversationSearchUsesMessageText(t *testing.T) {
 	}
 }
 
+func TestConversationSearchUsesAttachmentName(t *testing.T) {
+	store := NewMemoryStore()
+	store.conversations[0].Messages[0].Attachments = []Attachment{{ID: "attachment-1", Name: "course-schedule.pdf"}}
+	conversations := testConversations(t, store, "everything", "all", "schedule.pdf")
+	if len(conversations) != 1 || conversations[0].ID != "antti" {
+		t.Fatalf("search result is %#v", conversations)
+	}
+	if conversations[0].Messages != nil {
+		t.Fatal("search result contains message bodies")
+	}
+}
+
 func TestConversationCanUseCustomFolder(t *testing.T) {
 	store := NewMemoryStore()
 	folder, err := store.CreateFolder(context.Background(), developmentUserID, "Projects", "folder", nil)

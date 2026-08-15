@@ -348,6 +348,11 @@ func conversationMatches(conversation Conversation, query string) bool {
 		if strings.Contains(strings.ToLower(message.Topic+" "+strings.Join(message.Body, " ")), query) {
 			return true
 		}
+		for _, attachment := range message.Attachments {
+			if strings.Contains(strings.ToLower(attachment.Name), query) {
+				return true
+			}
+		}
 	}
 	return false
 }

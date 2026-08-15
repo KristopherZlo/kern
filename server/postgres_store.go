@@ -357,7 +357,9 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 		)
 		AND ($4 = '' OR lower(c.display_name || ' ' || c.display_address || ' ' || c.preview) LIKE '%' || lower($4) || '%'
 			OR EXISTS (SELECT 1 FROM messages sm JOIN threads st ON st.id = sm.thread_id
-				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND sm.search_document @@ plainto_tsquery('simple', $4)))
+				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND sm.search_document @@ plainto_tsquery('simple', $4))
+			OR EXISTS (SELECT 1 FROM attachments sa JOIN messages sm ON sm.id = sa.message_id JOIN threads st ON st.id = sm.thread_id
+				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND lower(sa.file_name) LIKE '%' || lower($4) || '%'))
 		ORDER BY EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
 			WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END) DESC,
 			c.updated_at DESC`, userID, folderID, accountID, query)
