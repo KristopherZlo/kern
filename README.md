@@ -4,13 +4,13 @@ Kern is an email client that groups email by person and topic.
 
 The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and an outbox contract.
 
-Google OAuth and Gmail synchronization are not connected yet. The development API uses memory and resets its data when it stops. The PostgreSQL schema is available in `server/migrations`.
+Google OAuth and Gmail synchronization are not connected yet. The API uses PostgreSQL when `DATABASE_URL` is set. Without this variable, the development API uses memory and resets its data when it stops.
 
 ## Requirements
 
 - Node.js 20 or later.
 - Go 1.26 or later.
-- Docker, if you want to inspect the PostgreSQL schema.
+- Docker, if you want persistent local data.
 
 ## Run the application
 
@@ -46,7 +46,13 @@ Then start the database:
 docker compose up -d postgres
 ```
 
-The current Go server does not read PostgreSQL yet. This command creates the first schema for inspection and the next persistence slice.
+Set the database URL before you start the API:
+
+```text
+DATABASE_URL=postgres://kern:<strong-local-password>@127.0.0.1:5432/kern?sslmode=disable
+```
+
+The API applies pending migrations during startup. It creates the development user and the system folders when they do not exist.
 
 ## Check the code
 
@@ -63,3 +69,5 @@ cd server
 go test ./...
 go vet ./...
 ```
+
+Set `KERN_TEST_DATABASE_URL` to include PostgreSQL integration tests. Tests create an isolated user and remove this user after the test.

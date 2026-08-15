@@ -1,0 +1,624 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type PostgresStore struct {
+	pool        *pgxpool.Pool
+	mu          sync.RWMutex
+	subscribers map[chan Event]string
+}
+
+func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
+	return &PostgresStore{pool: pool, subscribers: make(map[chan Event]string)}
+}
+
+func (s *PostgresStore) EnsureUser(ctx context.Context, userID, email string) error {
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start user setup: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	if _, err := transaction.Exec(ctx, `INSERT INTO users (id, email) VALUES ($1, $2)
+		ON CONFLICT (id) DO NOTHING`, userID, email); err != nil {
+		return fmt.Errorf("create user: %w", err)
+	}
+	defaults := []Folder{
+		{ID: "all", Name: "All mail", Icon: "inbox", Order: 0, System: true},
+		{ID: "unread", Name: "Unread", Icon: "mail", Order: 1, System: true},
+		{ID: "important", Name: "Important", Icon: "star", Order: 2, System: true},
+		{ID: "people", Name: "People", Icon: "person", Order: 3, System: true},
+		{ID: "work", Name: "Work", Icon: "briefcase", Order: 4, System: true},
+		{ID: "school", Name: "School", Icon: "school", Order: 5, System: true},
+		{ID: "services", Name: "Services", Icon: "service", Order: 6, System: true},
+		{ID: "newsletters", Name: "Newsletters", Icon: "newsletter", Order: 7, System: true},
+		{ID: "receipts", Name: "Receipts", Icon: "receipt", Order: 8, System: true},
+		{ID: "archive", Name: "Archive", Icon: "archive", Order: 9, System: true},
+		{ID: "spam", Name: "Spam", Icon: "shield", Order: 10, System: true},
+	}
+	for _, folder := range defaults {
+		if _, err := transaction.Exec(ctx, `INSERT INTO folders (user_id, name, icon, position, is_system, slug)
+			VALUES ($1, $2, $3, $4, true, $5)
+			ON CONFLICT (user_id, name) DO UPDATE SET slug = EXCLUDED.slug, is_system = true`,
+			userID, folder.Name, folder.Icon, folder.Order, folder.ID); err != nil {
+			return fmt.Errorf("create system folder %s: %w", folder.ID, err)
+		}
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit user setup: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, is_default_sender
+		FROM mail_accounts WHERE user_id = $1 ORDER BY is_default_sender DESC, created_at`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list accounts: %w", err)
+	}
+	defer rows.Close()
+	accounts := make([]Account, 0)
+	for rows.Next() {
+		var account Account
+		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender); err != nil {
+			return nil, fmt.Errorf("scan account: %w", err)
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts, rows.Err()
+}
+
+func (s *PostgresStore) Folders(ctx context.Context, userID string) ([]Folder, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id::text, COALESCE(slug, id::text), name, icon, position, is_system
+		FROM folders WHERE user_id = $1 ORDER BY position`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list folders: %w", err)
+	}
+	defer rows.Close()
+	folders := make([]Folder, 0)
+	indexes := make(map[string]int)
+	for rows.Next() {
+		var databaseID string
+		var folder Folder
+		if err := rows.Scan(&databaseID, &folder.ID, &folder.Name, &folder.Icon, &folder.Order, &folder.System); err != nil {
+			return nil, fmt.Errorf("scan folder: %w", err)
+		}
+		indexes[databaseID] = len(folders)
+		folders = append(folders, folder)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list folders: %w", err)
+	}
+	ruleRows, err := s.pool.Query(ctx, `SELECT r.folder_id::text, r.field, r.value, r.exclude
+		FROM folder_rules r JOIN folders f ON f.id = r.folder_id WHERE f.user_id = $1 ORDER BY r.id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list folder rules: %w", err)
+	}
+	defer ruleRows.Close()
+	for ruleRows.Next() {
+		var folderID string
+		var rule FolderRule
+		if err := ruleRows.Scan(&folderID, &rule.Field, &rule.Value, &rule.Exclude); err != nil {
+			return nil, fmt.Errorf("scan folder rule: %w", err)
+		}
+		if index, ok := indexes[folderID]; ok {
+			folders[index].Rules = append(folders[index].Rules, rule)
+		}
+	}
+	return folders, ruleRows.Err()
+}
+
+func (s *PostgresStore) CreateFolder(ctx context.Context, userID, name, icon string, rules []FolderRule) (Folder, error) {
+	name = strings.TrimSpace(name)
+	icon = strings.TrimSpace(icon)
+	if name == "" || len(name) > 60 || icon == "" {
+		return Folder{}, errInvalid
+	}
+	for _, rule := range rules {
+		if !validFolderRule(rule) {
+			return Folder{}, errInvalid
+		}
+	}
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Folder{}, fmt.Errorf("start folder creation: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var duplicate bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM folders WHERE user_id = $1 AND lower(name) = lower($2)
+	)`, userID, name).Scan(&duplicate); err != nil {
+		return Folder{}, fmt.Errorf("check folder name: %w", err)
+	}
+	if duplicate {
+		return Folder{}, fmt.Errorf("%w: folder name already exists", errInvalid)
+	}
+	var folder Folder
+	if err := transaction.QueryRow(ctx, `INSERT INTO folders (user_id, name, icon, position)
+		VALUES ($1, $2, $3, (SELECT COALESCE(max(position), -1) + 1 FROM folders WHERE user_id = $1))
+		RETURNING id::text, name, icon, position, is_system`, userID, name, icon).
+		Scan(&folder.ID, &folder.Name, &folder.Icon, &folder.Order, &folder.System); err != nil {
+		var postgresError *pgconn.PgError
+		if errors.As(err, &postgresError) && postgresError.Code == "23505" {
+			return Folder{}, fmt.Errorf("%w: folder already exists", errInvalid)
+		}
+		return Folder{}, fmt.Errorf("create folder: %w", err)
+	}
+	for _, rule := range rules {
+		if _, err := transaction.Exec(ctx, `INSERT INTO folder_rules (folder_id, field, value, exclude)
+			VALUES ($1, $2, $3, $4)`, folder.ID, rule.Field, strings.TrimSpace(rule.Value), rule.Exclude); err != nil {
+			return Folder{}, fmt.Errorf("create folder rule: %w", err)
+		}
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return Folder{}, fmt.Errorf("commit folder creation: %w", err)
+	}
+	folder.Rules = append([]FolderRule(nil), rules...)
+	s.publish(userID, Event{Type: "folder.created", ID: folder.ID})
+	return folder, nil
+}
+
+const conversationColumns = `c.id::text, c.display_name, c.display_address, c.initials, c.color, c.preview,
+	c.updated_at, c.pinned, c.muted, c.archived, c.spam, COALESCE(c.primary_mail_account_id::text, ''),
+	COALESCE((SELECT d.text_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
+	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folder_conversations fc
+		JOIN folders f ON f.id = fc.folder_id WHERE fc.conversation_id = c.id AND fc.assignment = 'include' ORDER BY f.position),
+	(SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+		WHERE t.conversation_id = c.id AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL)`
+
+func scanConversation(row pgx.Row) (Conversation, error) {
+	var conversation Conversation
+	if err := row.Scan(
+		&conversation.ID, &conversation.Name, &conversation.Address, &conversation.Initials, &conversation.Color,
+		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
+		&conversation.Spam, &conversation.Account, &conversation.Draft, &conversation.Folders, &conversation.Unread,
+	); err != nil {
+		return Conversation{}, err
+	}
+	return conversation, nil
+}
+
+func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, accountID, query string) ([]Conversation, error) {
+	folderID = strings.TrimSpace(folderID)
+	accountID = strings.TrimSpace(accountID)
+	query = strings.TrimSpace(query)
+	rows, err := s.pool.Query(ctx, `SELECT `+conversationColumns+`
+		FROM conversations c
+		WHERE c.user_id = $1
+		AND ($3 = '' OR $3 = 'all' OR c.primary_mail_account_id::text = $3)
+		AND (
+			$2 = 'everything'
+			OR ($2 IN ('', 'all') AND NOT c.archived AND NOT c.spam)
+			OR ($2 = 'archive' AND c.archived AND NOT c.spam)
+			OR ($2 = 'spam' AND c.spam)
+			OR ($2 = 'unread' AND NOT c.archived AND NOT c.spam AND EXISTS (
+				SELECT 1 FROM messages um JOIN threads ut ON ut.id = um.thread_id
+				WHERE ut.conversation_id = c.id AND um.sender_kind = 'them' AND um.read_state <> 'read' AND um.deleted_at IS NULL
+			))
+			OR ($2 NOT IN ('', 'all', 'everything', 'archive', 'spam', 'unread') AND NOT c.archived AND NOT c.spam AND EXISTS (
+				SELECT 1 FROM folder_conversations fc JOIN folders f ON f.id = fc.folder_id
+				WHERE fc.conversation_id = c.id AND fc.assignment = 'include' AND COALESCE(f.slug, f.id::text) = $2
+			))
+		)
+		AND ($4 = '' OR lower(c.display_name || ' ' || c.display_address || ' ' || c.preview) LIKE '%' || lower($4) || '%'
+			OR EXISTS (SELECT 1 FROM messages sm JOIN threads st ON st.id = sm.thread_id
+				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND sm.search_document @@ plainto_tsquery('simple', $4)))
+		ORDER BY c.pinned DESC, c.updated_at DESC`, userID, folderID, accountID, query)
+	if err != nil {
+		return nil, fmt.Errorf("list conversations: %w", err)
+	}
+	defer rows.Close()
+	conversations := make([]Conversation, 0)
+	for rows.Next() {
+		conversation, err := scanConversation(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan conversation: %w", err)
+		}
+		conversations = append(conversations, conversation)
+	}
+	return conversations, rows.Err()
+}
+
+func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Conversation, error) {
+	conversation, err := scanConversation(s.pool.QueryRow(ctx, `SELECT `+conversationColumns+`
+		FROM conversations c WHERE c.user_id = $1 AND c.id::text = $2`, userID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Conversation{}, errNotFound
+	}
+	if err != nil {
+		return Conversation{}, fmt.Errorf("get conversation: %w", err)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
+		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.subject, m.sent_at, m.text_body, m.read_state,
+		COALESCE(m.delivery_state, '')
+		FROM messages m JOIN threads t ON t.id = m.thread_id
+		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL ORDER BY m.sent_at, m.id`, conversation.ID)
+	if err != nil {
+		return Conversation{}, fmt.Errorf("list messages: %w", err)
+	}
+	defer rows.Close()
+	messageIndexes := make(map[string]int)
+	for rows.Next() {
+		var message Message
+		var body string
+		if err := rows.Scan(&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
+			&message.Author, &message.Address, &message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery); err != nil {
+			return Conversation{}, fmt.Errorf("scan message: %w", err)
+		}
+		message.Body = strings.Split(body, "\n")
+		if message.Sender == "you" {
+			message.ReadState = ""
+		}
+		messageIndexes[message.ID] = len(conversation.Messages)
+		conversation.Messages = append(conversation.Messages, message)
+	}
+	if err := rows.Err(); err != nil {
+		return Conversation{}, fmt.Errorf("list messages: %w", err)
+	}
+	attachmentRows, err := s.pool.Query(ctx, `SELECT a.message_id::text, a.id::text, a.file_name, a.byte_size, a.content_type
+		FROM attachments a JOIN messages m ON m.id = a.message_id JOIN threads t ON t.id = m.thread_id
+		WHERE t.conversation_id = $1 ORDER BY a.id`, conversation.ID)
+	if err != nil {
+		return Conversation{}, fmt.Errorf("list attachments: %w", err)
+	}
+	defer attachmentRows.Close()
+	for attachmentRows.Next() {
+		var messageID string
+		var attachment Attachment
+		if err := attachmentRows.Scan(&messageID, &attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type); err != nil {
+			return Conversation{}, fmt.Errorf("scan attachment: %w", err)
+		}
+		if index, ok := messageIndexes[messageID]; ok {
+			conversation.Messages[index].Attachments = append(conversation.Messages[index].Attachments, attachment)
+		}
+	}
+	if err := attachmentRows.Err(); err != nil {
+		return Conversation{}, fmt.Errorf("list attachments: %w", err)
+	}
+	return conversation, nil
+}
+
+func (s *PostgresStore) PatchConversation(ctx context.Context, userID, id string, patch ConversationPatch) (Conversation, error) {
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Conversation{}, fmt.Errorf("start conversation update: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var exists bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM conversations WHERE user_id = $1 AND id::text = $2
+	)`, userID, id).Scan(&exists); err != nil {
+		return Conversation{}, fmt.Errorf("check conversation: %w", err)
+	}
+	if !exists {
+		return Conversation{}, errNotFound
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE conversations SET
+		pinned = CASE WHEN $3 THEN $4 ELSE pinned END,
+		muted = CASE WHEN $5 THEN $6 ELSE muted END,
+		archived = CASE WHEN $7 THEN $8 ELSE archived END,
+		spam = CASE WHEN $9 THEN $10 ELSE spam END,
+		updated_at = updated_at
+		WHERE user_id = $1 AND id::text = $2`,
+		userID, id, patch.Pinned != nil, boolValue(patch.Pinned), patch.Muted != nil, boolValue(patch.Muted),
+		patch.Archived != nil, boolValue(patch.Archived), patch.Spam != nil, boolValue(patch.Spam)); err != nil {
+		return Conversation{}, fmt.Errorf("update conversation: %w", err)
+	}
+	if patch.Spam != nil && *patch.Spam {
+		if _, err := transaction.Exec(ctx, `UPDATE conversations SET archived = false WHERE user_id = $1 AND id::text = $2`, userID, id); err != nil {
+			return Conversation{}, fmt.Errorf("remove conversation from archive: %w", err)
+		}
+	}
+	if patch.FolderIDs != nil {
+		folderDatabaseIDs, err := resolveFolderIDs(ctx, transaction, userID, *patch.FolderIDs)
+		if err != nil {
+			return Conversation{}, err
+		}
+		if _, err := transaction.Exec(ctx, `DELETE FROM folder_conversations WHERE conversation_id = $1`, id); err != nil {
+			return Conversation{}, fmt.Errorf("clear conversation folders: %w", err)
+		}
+		for _, folderDatabaseID := range folderDatabaseIDs {
+			if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment)
+				VALUES ($1, $2, 'include')`, folderDatabaseID, id); err != nil {
+				return Conversation{}, fmt.Errorf("assign conversation folder: %w", err)
+			}
+		}
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return Conversation{}, fmt.Errorf("commit conversation update: %w", err)
+	}
+	conversation, err := s.Conversation(ctx, userID, id)
+	if err != nil {
+		return Conversation{}, err
+	}
+	s.publish(userID, Event{Type: "conversation.updated", ID: id})
+	return conversation, nil
+}
+
+func resolveFolderIDs(ctx context.Context, transaction pgx.Tx, userID string, folderIDs []string) ([]string, error) {
+	result := make([]string, 0, len(folderIDs))
+	seen := make(map[string]bool, len(folderIDs))
+	for _, folderID := range folderIDs {
+		if seen[folderID] || folderID == "" || folderID == "all" || folderID == "unread" || folderID == "archive" || folderID == "spam" {
+			return nil, errInvalid
+		}
+		seen[folderID] = true
+		var databaseID string
+		if err := transaction.QueryRow(ctx, `SELECT id::text FROM folders
+			WHERE user_id = $1 AND COALESCE(slug, id::text) = $2`, userID, folderID).Scan(&databaseID); errors.Is(err, pgx.ErrNoRows) {
+			return nil, errInvalid
+		} else if err != nil {
+			return nil, fmt.Errorf("check conversation folder: %w", err)
+		}
+		result = append(result, databaseID)
+	}
+	return result, nil
+}
+
+func boolValue(value *bool) bool {
+	return value != nil && *value
+}
+
+func (s *PostgresStore) SetReadState(ctx context.Context, userID, messageID, state string) (Message, error) {
+	if state != "unread" && state != "read" && state != "keep" {
+		return Message{}, errInvalid
+	}
+	command, err := s.pool.Exec(ctx, `UPDATE messages m SET read_state = $3
+		FROM threads t, conversations c
+		WHERE m.thread_id = t.id AND t.conversation_id = c.id AND c.user_id = $1
+		AND m.id::text = $2 AND m.sender_kind = 'them'`, userID, messageID, state)
+	if err != nil {
+		return Message{}, fmt.Errorf("update read state: %w", err)
+	}
+	if command.RowsAffected() == 0 {
+		return Message{}, errNotFound
+	}
+	message, err := s.message(ctx, userID, messageID)
+	if err != nil {
+		return Message{}, err
+	}
+	s.publish(userID, Event{Type: "message.read_state_changed", ID: messageID})
+	return message, nil
+}
+
+func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (Message, error) {
+	var message Message
+	var body string
+	err := s.pool.QueryRow(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
+		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.subject, m.sent_at, m.text_body,
+		m.read_state, COALESCE(m.delivery_state, '')
+		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
+		WHERE c.user_id = $1 AND m.id::text = $2`, userID, messageID).Scan(
+		&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
+		&message.Author, &message.Address, &message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, errNotFound
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("get message: %w", err)
+	}
+	message.Body = strings.Split(body, "\n")
+	if message.Sender == "you" {
+		message.ReadState = ""
+	}
+	return message, nil
+}
+
+func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID string, draft Draft) (Draft, error) {
+	draft.Subject = strings.TrimSpace(draft.Subject)
+	draft.Body = strings.TrimSpace(draft.Body)
+	if conversationID == "" || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validRecipients(draft.Recipients) {
+		return Draft{}, errInvalid
+	}
+	addresses := make([]string, 0, len(draft.Recipients))
+	for _, recipient := range draft.Recipients {
+		addresses = append(addresses, strings.ToLower(strings.TrimSpace(recipient.Address)))
+	}
+	var savedAt time.Time
+	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, subject, text_body)
+		SELECT $1, a.id, c.id, $4, $5, $6 FROM mail_accounts a, conversations c
+		WHERE a.user_id = $1 AND a.id::text = $2 AND c.user_id = $1 AND c.id::text = $3
+		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
+			mail_account_id = EXCLUDED.mail_account_id, recipient_addresses = EXCLUDED.recipient_addresses,
+			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, updated_at = now()
+		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, draft.Subject, draft.Body).Scan(&savedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Draft{}, errInvalid
+	}
+	if err != nil {
+		return Draft{}, fmt.Errorf("save draft: %w", err)
+	}
+	draft.ConversationID = conversationID
+	draft.UpdatedAt = savedAt
+	s.publish(userID, Event{Type: "draft.updated", ID: conversationID})
+	return draft, nil
+}
+
+func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
+	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
+	outgoing.Body = strings.TrimSpace(outgoing.Body)
+	if outgoing.Subject == "" || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
+		return OutgoingResult{}, errInvalid
+	}
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return OutgoingResult{}, fmt.Errorf("start outgoing message: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var accountAddress string
+	if err := transaction.QueryRow(ctx, `SELECT address FROM mail_accounts WHERE user_id = $1 AND id::text = $2`, userID, outgoing.AccountID).Scan(&accountAddress); errors.Is(err, pgx.ErrNoRows) {
+		return OutgoingResult{}, errInvalid
+	} else if err != nil {
+		return OutgoingResult{}, fmt.Errorf("get sending account: %w", err)
+	}
+	conversationID := outgoing.ConversationID
+	if conversationID == "" {
+		conversationID, err = createRecipientConversation(ctx, transaction, userID, outgoing.AccountID, outgoing.Recipients)
+		if err != nil {
+			return OutgoingResult{}, err
+		}
+	} else {
+		var exists bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM conversations WHERE user_id = $1 AND id::text = $2
+		)`, userID, conversationID).Scan(&exists); err != nil {
+			return OutgoingResult{}, fmt.Errorf("check outgoing conversation: %w", err)
+		}
+		if !exists {
+			return OutgoingResult{}, errNotFound
+		}
+	}
+	threadID := outgoing.ThreadID
+	if threadID != "" {
+		var exists bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM threads WHERE id::text = $1 AND conversation_id::text = $2
+		)`, threadID, conversationID).Scan(&exists); err != nil {
+			return OutgoingResult{}, fmt.Errorf("check outgoing thread: %w", err)
+		}
+		if !exists {
+			return OutgoingResult{}, errInvalid
+		}
+	} else if err := transaction.QueryRow(ctx, `INSERT INTO threads (conversation_id, mail_account_id, subject, normalized_subject)
+		VALUES ($1, $2, $3, lower($3)) RETURNING id::text`, conversationID, outgoing.AccountID, outgoing.Subject).Scan(&threadID); err != nil {
+		return OutgoingResult{}, fmt.Errorf("create outgoing thread: %w", err)
+	}
+	var replyToID *string
+	if outgoing.ReplyToID != "" {
+		var resolved string
+		err := transaction.QueryRow(ctx, `SELECT m.id::text FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id::text = $1 AND (m.id::text = $2 OR m.provider_message_id = $2) LIMIT 1`,
+			conversationID, outgoing.ReplyToID).Scan(&resolved)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return OutgoingResult{}, fmt.Errorf("resolve reply message: %w", err)
+		}
+		if err == nil {
+			replyToID = &resolved
+		}
+	}
+	addresses := make([]string, 0, len(outgoing.Recipients))
+	for _, recipient := range outgoing.Recipients {
+		addresses = append(addresses, strings.ToLower(strings.TrimSpace(recipient.Address)))
+	}
+	now := time.Now().UTC()
+	var messageID string
+	if err := transaction.QueryRow(ctx, `INSERT INTO messages (
+		thread_id, mail_account_id, sender_address, recipient_addresses, subject, text_body, sent_at, received_at,
+		read_state, delivery_state, sender_kind, author_name
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'read', 'waiting', 'you', 'You') RETURNING id::text`,
+		threadID, outgoing.AccountID, accountAddress, addresses, outgoing.Subject, outgoing.Body, now).Scan(&messageID); err != nil {
+		return OutgoingResult{}, fmt.Errorf("create outgoing message: %w", err)
+	}
+	recipientJSON, err := json.Marshal(outgoing.Recipients)
+	if err != nil {
+		return OutgoingResult{}, fmt.Errorf("encode outgoing recipients: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO outbox (
+		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients,
+		subject, text_body, send_at, idempotency_key
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, userID, outgoing.AccountID, conversationID,
+		threadID, replyToID, recipientJSON, outgoing.Subject, outgoing.Body, now, newID("outbox")); err != nil {
+		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
+		primary_mail_account_id = $5 WHERE user_id = $1 AND id::text = $2`, userID, conversationID, outgoing.Body, now, outgoing.AccountID); err != nil {
+		return OutgoingResult{}, fmt.Errorf("update outgoing conversation: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM drafts WHERE user_id = $1 AND conversation_id::text = $2`, userID, conversationID); err != nil {
+		return OutgoingResult{}, fmt.Errorf("clear sent draft: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return OutgoingResult{}, fmt.Errorf("commit outgoing message: %w", err)
+	}
+	message := Message{ID: messageID, ThreadID: threadID, Sender: "you", Author: "You", Address: accountAddress,
+		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), Delivery: "waiting"}
+	s.publish(userID, Event{Type: "outbox.created", ID: messageID})
+	return OutgoingResult{ConversationID: conversationID, Message: message}, nil
+}
+
+func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID, accountID string, recipients []Recipient) (string, error) {
+	names := make([]string, 0, len(recipients))
+	addresses := make([]string, 0, len(recipients))
+	for _, recipient := range recipients {
+		address := strings.ToLower(strings.TrimSpace(recipient.Address))
+		name := strings.TrimSpace(recipient.Name)
+		if name == "" {
+			name = address
+		}
+		names = append(names, name)
+		addresses = append(addresses, address)
+	}
+	displayName := strings.Join(names, ", ")
+	kind := "person"
+	if len(recipients) > 1 {
+		kind = "group"
+	}
+	var conversationID string
+	if err := transaction.QueryRow(ctx, `INSERT INTO conversations (
+		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color
+	) VALUES ($1, $2, $3, $4, $5, $6, '#5f6f78') RETURNING id::text`,
+		userID, kind, displayName, accountID, strings.Join(addresses, ", "), initials(displayName)).Scan(&conversationID); err != nil {
+		return "", fmt.Errorf("create recipient conversation: %w", err)
+	}
+	for index, recipient := range recipients {
+		var contactID string
+		if err := transaction.QueryRow(ctx, `INSERT INTO contacts (user_id, display_name) VALUES ($1, $2) RETURNING id::text`,
+			userID, names[index]).Scan(&contactID); err != nil {
+			return "", fmt.Errorf("create recipient contact: %w", err)
+		}
+		var identityID string
+		if err := transaction.QueryRow(ctx, `INSERT INTO contact_identities (contact_id, address)
+			VALUES ($1, $2) RETURNING id::text`, contactID, strings.ToLower(strings.TrimSpace(recipient.Address))).Scan(&identityID); err != nil {
+			return "", fmt.Errorf("create recipient identity: %w", err)
+		}
+		if _, err := transaction.Exec(ctx, `INSERT INTO conversation_participants (conversation_id, contact_identity_id)
+			VALUES ($1, $2)`, conversationID, identityID); err != nil {
+			return "", fmt.Errorf("add conversation participant: %w", err)
+		}
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment)
+		SELECT id, $2, 'include' FROM folders WHERE user_id = $1 AND slug = 'people'
+		ON CONFLICT (folder_id, conversation_id) DO UPDATE SET assignment = 'include'`, userID, conversationID); err != nil {
+		return "", fmt.Errorf("add recipient conversation to people: %w", err)
+	}
+	return conversationID, nil
+}
+
+func (s *PostgresStore) Subscribe(userID string) (<-chan Event, func()) {
+	channel := make(chan Event, 16)
+	s.mu.Lock()
+	s.subscribers[channel] = userID
+	s.mu.Unlock()
+	return channel, func() {
+		s.mu.Lock()
+		delete(s.subscribers, channel)
+		close(channel)
+		s.mu.Unlock()
+	}
+}
+
+func (s *PostgresStore) publish(userID string, event Event) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for channel, subscriberUserID := range s.subscribers {
+		if subscriberUserID != userID {
+			continue
+		}
+		select {
+		case channel <- event:
+		default:
+		}
+	}
+}

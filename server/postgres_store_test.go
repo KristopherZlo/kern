@@ -1,0 +1,148 @@
+package main
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type postgresFixture struct {
+	store          *PostgresStore
+	userID         string
+	accountID      string
+	conversationID string
+	threadID       string
+	firstMessageID string
+}
+
+func newPostgresFixture(t *testing.T) postgresFixture {
+	t.Helper()
+	databaseURL := os.Getenv("KERN_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("KERN_TEST_DATABASE_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := RunMigrations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	fixture := postgresFixture{store: NewPostgresStore(pool)}
+	if err := pool.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&fixture.userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.store.EnsureUser(ctx, fixture.userID, fixture.userID+"@test.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_, _ = pool.Exec(cleanupContext, "DELETE FROM users WHERE id = $1", fixture.userID)
+	})
+	if err := pool.QueryRow(ctx, `INSERT INTO mail_accounts (
+		user_id, provider, address, display_name, is_default_sender
+	) VALUES ($1, 'google', 'owner@example.com', 'Personal', true) RETURNING id::text`, fixture.userID).Scan(&fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO conversations (
+		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color, preview
+	) VALUES ($1, 'person', 'Alex Example', $2, 'alex@example.com', 'AE', '#5f6f78', 'Second body') RETURNING id::text`,
+		fixture.userID, fixture.accountID).Scan(&fixture.conversationID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO threads (
+		conversation_id, mail_account_id, provider_thread_id, subject, normalized_subject
+	) VALUES ($1, $2, 'provider-thread-1', 'Project status', 'project status') RETURNING id::text`,
+		fixture.conversationID, fixture.accountID).Scan(&fixture.threadID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO messages (
+		thread_id, mail_account_id, provider_message_id, sender_address, recipient_addresses, subject, text_body,
+		sent_at, received_at, sender_kind, author_name
+	) VALUES ($1, $2, 'provider-message-1', 'alex@example.com', ARRAY['owner@example.com'], 'Project status',
+		'First body', now() - interval '1 hour', now() - interval '1 hour', 'them', 'Alex Example') RETURNING id::text`,
+		fixture.threadID, fixture.accountID).Scan(&fixture.firstMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO messages (
+		thread_id, mail_account_id, provider_message_id, sender_address, recipient_addresses, subject, text_body,
+		sent_at, received_at, sender_kind, author_name, read_state
+	) VALUES ($1, $2, 'provider-message-2', 'alex@example.com', ARRAY['owner@example.com'], 'Project status',
+		'Second body with search phrase', now(), now(), 'them', 'Alex Example', 'keep')`, fixture.threadID, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment)
+		SELECT id, $2, 'include' FROM folders WHERE user_id = $1 AND slug = 'people'`, fixture.userID, fixture.conversationID); err != nil {
+		t.Fatal(err)
+	}
+	return fixture
+}
+
+func TestPostgresStoreMailFlow(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := context.Background()
+	accounts, err := fixture.store.Accounts(ctx, fixture.userID)
+	if err != nil || len(accounts) != 1 || accounts[0].ID != fixture.accountID {
+		t.Fatalf("accounts are %#v, error is %v", accounts, err)
+	}
+	folders, err := fixture.store.Folders(ctx, fixture.userID)
+	if err != nil || len(folders) != 11 {
+		t.Fatalf("got %d system folders, error is %v", len(folders), err)
+	}
+	summaries, err := fixture.store.Conversations(ctx, fixture.userID, "everything", "all", "search phrase")
+	if err != nil || len(summaries) != 1 || summaries[0].Messages != nil || summaries[0].Unread != 2 {
+		t.Fatalf("summaries are %#v, error is %v", summaries, err)
+	}
+	detail, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
+	if err != nil || len(detail.Messages) != 2 || detail.Messages[0].ProviderThreadID != "provider-thread-1" {
+		t.Fatalf("conversation is %#v, error is %v", detail, err)
+	}
+	custom, err := fixture.store.CreateFolder(ctx, fixture.userID, "Projects", "folder", []FolderRule{{Field: "sender_domain", Value: "example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := true
+	folderIDs := []string{"people", custom.ID}
+	updated, err := fixture.store.PatchConversation(ctx, fixture.userID, fixture.conversationID, ConversationPatch{Pinned: &pinned, FolderIDs: &folderIDs})
+	if err != nil || !updated.Pinned || !contains(updated.Folders, custom.ID) {
+		t.Fatalf("updated conversation is %#v, error is %v", updated, err)
+	}
+	message, err := fixture.store.SetReadState(ctx, fixture.userID, fixture.firstMessageID, "read")
+	if err != nil || message.ReadState != "read" {
+		t.Fatalf("message is %#v, error is %v", message, err)
+	}
+	draft, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Draft body",
+	})
+	if err != nil || draft.ConversationID != fixture.conversationID {
+		t.Fatalf("draft is %#v, error is %v", draft, err)
+	}
+	reply, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, ReplyToID: "provider-message-1",
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Reply body",
+	})
+	if err != nil || reply.Message.Delivery != "waiting" || reply.Message.ThreadID != fixture.threadID {
+		t.Fatalf("reply is %#v, error is %v", reply, err)
+	}
+	group, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}, {Name: "Lee", Address: "lee@example.com"}},
+		Subject: "New project", Body: "Group body",
+	})
+	if err != nil || group.ConversationID == "" || group.Message.Delivery != "waiting" {
+		t.Fatalf("group message is %#v, error is %v", group, err)
+	}
+	var participantCount int
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM conversation_participants WHERE conversation_id = $1`, group.ConversationID).Scan(&participantCount); err != nil {
+		t.Fatal(err)
+	}
+	if participantCount != 2 {
+		t.Fatalf("group has %d participants", participantCount)
+	}
+}
