@@ -83,6 +83,17 @@ func TestConversationListContainsSummaries(t *testing.T) {
 	}
 }
 
+func TestConversationSearchUsesMessageText(t *testing.T) {
+	store := NewMemoryStore()
+	conversations := store.Conversations("everything", "all", "we have received")
+	if len(conversations) != 1 || conversations[0].ID != "kela" {
+		t.Fatalf("search result is %#v", conversations)
+	}
+	if conversations[0].Messages != nil {
+		t.Fatal("search result contains message bodies")
+	}
+}
+
 func TestConversationCanUseCustomFolder(t *testing.T) {
 	store := NewMemoryStore()
 	folder, err := store.CreateFolder("Projects", "folder", nil)

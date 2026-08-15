@@ -350,6 +350,7 @@ export default function App() {
   const [activeId, setActiveId] = useState('antti')
   const [activeTopic, setActiveTopic] = useState('TCP/IP Course')
   const [searchQuery, setSearchQuery] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [composerText, setComposerText] = useState('')
   const [composerAccount, setComposerAccount] = useState<AccountId>('school')
   const [newTopic, setNewTopic] = useState(false)
@@ -383,6 +384,18 @@ export default function App() {
     retry: false,
     refetchOnWindowFocus: false,
   })
+  const searchResultsQuery = useQuery({
+    queryKey: ['conversation-search', debouncedSearch],
+    queryFn: () => mailApi.searchConversations(debouncedSearch),
+    enabled: mailboxQuery.isSuccess && Boolean(debouncedSearch),
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [searchQuery])
 
   useEffect(() => {
     if (!mailboxQuery.data) return
@@ -442,6 +455,9 @@ export default function App() {
 
   const filteredConversations = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase()
+    const serverMatches = normalizedQuery && debouncedSearch.toLowerCase() === normalizedQuery && searchResultsQuery.isSuccess
+      ? new Set(searchResultsQuery.data.map(conversation => conversation.id))
+      : null
     return conversations
       .filter(conversation => accountFilter === 'all' || conversation.account === accountFilter)
       .filter(conversation => activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam)
@@ -450,7 +466,8 @@ export default function App() {
         if (activeFolder === 'unread') return unreadCount(conversation) > 0
         return conversation.folders.includes(activeFolder)
       })
-      .filter(conversation => !normalizedQuery || [conversation.name, conversation.address, conversation.preview, ...conversation.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(normalizedQuery))
+      .filter(conversation => !normalizedQuery || serverMatches?.has(conversation.id)
+        || (!serverMatches && [conversation.name, conversation.address, conversation.preview, ...conversation.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(normalizedQuery)))
       .sort((a, b) => {
         const score = (conversation: Conversation) => Number(Boolean(conversation.pinned)) * 100
           + Number(conversation.folders.includes('important')) * 20
@@ -458,7 +475,7 @@ export default function App() {
           - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
         return score(b) - score(a)
       })
-  }, [accountFilter, activeFolder, conversations, searchQuery])
+  }, [accountFilter, activeFolder, conversations, debouncedSearch, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
 
   const visibleMessages = activeTopic === 'all'
     ? activeConversation.messages

@@ -135,6 +135,10 @@ export const mailApi = {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`)
   },
 
+  searchConversations(query: string) {
+    return request<ApiConversation[]>(`/api/v1/conversations?folder=everything&q=${encodeURIComponent(query)}`)
+  },
+
   setReadState(id: string, state: 'unread' | 'read' | 'keep') {
     return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
   },
