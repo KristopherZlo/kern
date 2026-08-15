@@ -1,0 +1,13 @@
+.git
+.github
+.tools
+dist
+node_modules
+server/server.exe
+.env
+.env.*
+*.env
+*.env.*
+*.md
+*.log
+coverage
