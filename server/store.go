@@ -31,6 +31,7 @@ const (
 type Store interface {
 	Accounts(context.Context, string) ([]Account, error)
 	SetDefaultAccount(context.Context, string, string) (Account, error)
+	SetAccountSignature(context.Context, string, string, string, string) (Account, error)
 	DeleteAccount(context.Context, string, string) error
 	Folders(context.Context, string) ([]Folder, error)
 	CreateFolder(context.Context, string, string, string, []FolderRule) (Folder, error)
@@ -183,6 +184,25 @@ func (s *MemoryStore) SetDefaultAccount(_ context.Context, userID, accountID str
 	}
 	s.publishLocked(userID, Event{Type: "account.updated", ID: accountID})
 	return s.accounts[index], nil
+}
+
+func (s *MemoryStore) SetAccountSignature(_ context.Context, userID, accountID, signature, signatureHTML string) (Account, error) {
+	signature, signatureHTML, err := normalizeAccountSignature(signature, signatureHTML)
+	if err != nil {
+		return Account{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.accounts {
+		if s.accounts[index].ID != accountID {
+			continue
+		}
+		s.accounts[index].Signature = signature
+		s.accounts[index].SignatureHTML = signatureHTML
+		s.publishLocked(userID, Event{Type: "account.updated", ID: accountID})
+		return s.accounts[index], nil
+	}
+	return Account{}, errNotFound
 }
 
 func (s *MemoryStore) DeleteAccount(_ context.Context, userID, accountID string) error {
@@ -460,26 +480,27 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
 	outgoing.HTML = sanitizeEmailHTML(outgoing.HTML)
-	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
+	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
+	}
+	account, ok := s.account(outgoing.AccountID)
+	if !ok {
+		return OutgoingResult{}, errInvalid
+	}
+	draftBody, draftHTML := outgoing.Body, outgoing.HTML
+	if err := appendAccountSignature(&outgoing, account.Signature, account.SignatureHTML); err != nil {
+		return OutgoingResult{}, err
 	}
 	attachments, err := s.attachmentMetadata(userID, outgoing.AttachmentIDs)
 	if err != nil {
 		return OutgoingResult{}, err
-	}
-	accountAddress := ""
-	for _, account := range s.accounts {
-		if account.ID == outgoing.AccountID {
-			accountAddress = account.Address
-			break
-		}
 	}
 	now := time.Now().UTC()
 	sendAt := now.Add(outboxUndoWindow)
 	outboxID := newID("outbox")
 	message := Message{
 		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",
-		Address: accountAddress, Recipients: recipientAddresses(outgoing.Recipients),
+		Address: account.Address, Recipients: recipientAddresses(outgoing.Recipients),
 		CC: recipientAddresses(outgoing.CC), BCC: recipientAddresses(outgoing.BCC), Topic: outgoing.Subject, SentAt: now,
 		Body: []string{outgoing.Body}, HTML: outgoing.HTML, Attachments: attachments, Delivery: "waiting",
 	}
@@ -494,11 +515,11 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 				continue
 			}
 			s.conversations[i].Messages = append(s.conversations[i].Messages, message)
-			s.conversations[i].Preview = outgoing.Body
+			s.conversations[i].Preview = draftBody
 			s.conversations[i].Updated = message.SentAt
 			s.drafts[outgoing.ConversationID] = Draft{ConversationID: outgoing.ConversationID, AccountID: outgoing.AccountID,
 				Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
-				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML,
+				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: draftBody, HTML: draftHTML,
 				AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
 			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
@@ -513,12 +534,12 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	}
 	conversation := Conversation{
 		ID: newID("conversation"), Name: name, Address: first.Address, Initials: initials(name), Color: "#5f6f78",
-		Preview: outgoing.Body, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
+		Preview: draftBody, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
 	}
 	s.conversations = append(s.conversations, conversation)
 	s.drafts[conversation.ID] = Draft{ConversationID: conversation.ID, AccountID: outgoing.AccountID,
 		Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
-		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML,
+		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: draftBody, HTML: draftHTML,
 		AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
 	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
@@ -567,14 +588,19 @@ func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string)
 }
 
 func (s *MemoryStore) hasAccount(id string) bool {
+	_, ok := s.account(id)
+	return ok
+}
+
+func (s *MemoryStore) account(id string) (Account, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, account := range s.accounts {
 		if account.ID == id {
-			return true
+			return account, true
 		}
 	}
-	return false
+	return Account{}, false
 }
 
 func validRecipients(recipients []Recipient) bool {

@@ -194,6 +194,9 @@ func TestLiveEventsStayInsideOneUser(t *testing.T) {
 
 func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	store := NewMemoryStore()
+	if _, err := store.SetAccountSignature(context.Background(), developmentUserID, "gmail", "Emma\nKern", `<strong>Emma</strong><script>bad()</script>`); err != nil {
+		t.Fatal(err)
+	}
 	result, err := store.CreateOutgoing(context.Background(), developmentUserID, OutgoingMessage{
 		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
 		HTML:       `<p>The report is <strong>ready</strong>.<script>alert(1)</script></p>`,
@@ -210,6 +213,10 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	}
 	if !strings.Contains(result.Message.HTML, "<strong>ready</strong>") || strings.Contains(result.Message.HTML, "script") {
 		t.Fatalf("sanitized outgoing HTML is %q", result.Message.HTML)
+	}
+	if !strings.Contains(strings.Join(result.Message.Body, "\n"), "-- \nEmma\nKern") ||
+		!strings.Contains(result.Message.HTML, `data-kern-section="signature"`) || !strings.Contains(result.Message.HTML, "<strong>Emma</strong>") {
+		t.Fatalf("outgoing signature is text %#v and HTML %q", result.Message.Body, result.Message.HTML)
 	}
 	if err := store.CancelOutgoing(context.Background(), developmentUserID, result.OutboxID); err != nil {
 		t.Fatal(err)
@@ -318,6 +325,19 @@ func TestAccountLifecycleEndpoints(t *testing.T) {
 	accounts, err := store.Accounts(t.Context(), developmentUserID)
 	if err != nil || !accounts[1].DefaultSender || accounts[0].DefaultSender {
 		t.Fatalf("accounts are %#v, error is %v", accounts, err)
+	}
+
+	signature := httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/school", bytes.NewBufferString(
+		`{"signature":"Emma Laine","signatureHtml":"<strong>Emma Laine</strong><script>bad()</script>"}`))
+	authenticateTestRequest(signature, credentials, true)
+	signatureResponse := httptest.NewRecorder()
+	server.ServeHTTP(signatureResponse, signature)
+	var signatureBody struct {
+		Data Account `json:"data"`
+	}
+	if err := json.Unmarshal(signatureResponse.Body.Bytes(), &signatureBody); signatureResponse.Code != http.StatusOK || err != nil ||
+		strings.Contains(signatureBody.Data.SignatureHTML, "script") || signatureBody.Data.SignatureHTML != "<strong>Emma Laine</strong>" {
+		t.Fatalf("signature status is %d: %s", signatureResponse.Code, signatureResponse.Body.String())
 	}
 
 	syncRequest := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/school/sync", nil)

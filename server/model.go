@@ -8,6 +8,8 @@ type Account struct {
 	Address       string     `json:"address"`
 	Provider      string     `json:"provider"`
 	DefaultSender bool       `json:"defaultSender"`
+	Signature     string     `json:"signature,omitempty"`
+	SignatureHTML string     `json:"signatureHtml,omitempty"`
 	LastSyncAt    *time.Time `json:"lastSyncAt,omitempty"`
 	SyncError     string     `json:"syncError,omitempty"`
 }

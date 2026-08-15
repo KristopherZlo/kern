@@ -250,17 +250,37 @@ func (api *API) accounts(writer http.ResponseWriter, request *http.Request) {
 
 func (api *API) patchAccount(writer http.ResponseWriter, request *http.Request) {
 	var input struct {
-		DefaultSender *bool `json:"defaultSender"`
+		DefaultSender *bool   `json:"defaultSender"`
+		Signature     *string `json:"signature"`
+		SignatureHTML *string `json:"signatureHtml"`
 	}
 	if err := decodeJSON(writer, request, &input); err != nil {
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if input.DefaultSender == nil || !*input.DefaultSender {
-		writeError(writer, http.StatusBadRequest, "invalid_request", "Set defaultSender to true.")
+	if input.DefaultSender == nil && input.Signature == nil && input.SignatureHTML == nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Set an account property.")
 		return
 	}
-	account, err := api.store.SetDefaultAccount(request.Context(), requestSession(request).UserID, request.PathValue("id"))
+	var account Account
+	var err error
+	if input.DefaultSender != nil {
+		if !*input.DefaultSender {
+			writeError(writer, http.StatusBadRequest, "invalid_request", "Set defaultSender to true.")
+			return
+		}
+		account, err = api.store.SetDefaultAccount(request.Context(), requestSession(request).UserID, request.PathValue("id"))
+	}
+	if err == nil && (input.Signature != nil || input.SignatureHTML != nil) {
+		signature, signatureHTML := "", ""
+		if input.Signature != nil {
+			signature = *input.Signature
+		}
+		if input.SignatureHTML != nil {
+			signatureHTML = *input.SignatureHTML
+		}
+		account, err = api.store.SetAccountSignature(request.Context(), requestSession(request).UserID, request.PathValue("id"), signature, signatureHTML)
+	}
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return

@@ -68,7 +68,7 @@ func ensurePostgresUser(ctx context.Context, pool *pgxpool.Pool, userID, email s
 
 func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account, error) {
 	rows, err := s.pool.Query(ctx, `SELECT a.id::text, COALESCE(NULLIF(a.display_name, ''), a.address), a.address, a.provider,
-		a.is_default_sender, s.last_success_at, COALESCE(s.last_error_code, '')
+		a.is_default_sender, a.signature_text, a.signature_html, s.last_success_at, COALESCE(s.last_error_code, '')
 		FROM mail_accounts a LEFT JOIN provider_sync_states s ON s.mail_account_id = a.id
 		WHERE a.user_id = $1 ORDER BY a.is_default_sender DESC, a.created_at`, userID)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account,
 	accounts := make([]Account, 0)
 	for rows.Next() {
 		var account Account
-		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender,
+		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender, &account.Signature, &account.SignatureHTML,
 			&account.LastSyncAt, &account.SyncError); err != nil {
 			return nil, fmt.Errorf("scan account: %w", err)
 		}
@@ -99,8 +99,8 @@ func (s *PostgresStore) SetDefaultAccount(ctx context.Context, userID, accountID
 	}
 	err = transaction.QueryRow(ctx, `UPDATE mail_accounts SET is_default_sender = true
 		WHERE user_id = $1 AND id::text = $2
-		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider`, userID, accountID).Scan(
-		&account.ID, &account.Name, &account.Address, &account.Provider)
+		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, signature_text, signature_html`, userID, accountID).Scan(
+		&account.ID, &account.Name, &account.Address, &account.Provider, &account.Signature, &account.SignatureHTML)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Account{}, errNotFound
 	}
@@ -111,6 +111,27 @@ func (s *PostgresStore) SetDefaultAccount(ctx context.Context, userID, accountID
 		return Account{}, fmt.Errorf("commit default account update: %w", err)
 	}
 	account.DefaultSender = true
+	s.publish(userID, Event{Type: "account.updated", ID: accountID})
+	return account, nil
+}
+
+func (s *PostgresStore) SetAccountSignature(ctx context.Context, userID, accountID, signature, signatureHTML string) (Account, error) {
+	signature, signatureHTML, err := normalizeAccountSignature(signature, signatureHTML)
+	if err != nil {
+		return Account{}, err
+	}
+	var account Account
+	err = s.pool.QueryRow(ctx, `UPDATE mail_accounts SET signature_text = $3, signature_html = $4
+		WHERE user_id = $1 AND id::text = $2
+		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, is_default_sender,
+			signature_text, signature_html`, userID, accountID, signature, signatureHTML).Scan(
+		&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender, &account.Signature, &account.SignatureHTML)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Account{}, errNotFound
+	}
+	if err != nil {
+		return Account{}, fmt.Errorf("update account signature: %w", err)
+	}
 	s.publish(userID, Event{Type: "account.updated", ID: accountID})
 	return account, nil
 }
@@ -679,6 +700,7 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
 	outgoing.HTML = sanitizeEmailHTML(outgoing.HTML)
+	draftBody, draftHTML := outgoing.Body, outgoing.HTML
 	if outgoing.AttachmentIDs == nil {
 		outgoing.AttachmentIDs = make([]string, 0)
 	}
@@ -698,11 +720,15 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		WHERE user_id = $1 AND id = ANY($2)`, userID, outgoing.AttachmentIDs); err != nil {
 		return OutgoingResult{}, fmt.Errorf("retain outgoing attachments: %w", err)
 	}
-	var accountAddress string
-	if err := transaction.QueryRow(ctx, `SELECT address FROM mail_accounts WHERE user_id = $1 AND id::text = $2`, userID, outgoing.AccountID).Scan(&accountAddress); errors.Is(err, pgx.ErrNoRows) {
+	var accountAddress, signature, signatureHTML string
+	if err := transaction.QueryRow(ctx, `SELECT address, signature_text, signature_html FROM mail_accounts
+		WHERE user_id = $1 AND id::text = $2`, userID, outgoing.AccountID).Scan(&accountAddress, &signature, &signatureHTML); errors.Is(err, pgx.ErrNoRows) {
 		return OutgoingResult{}, errInvalid
 	} else if err != nil {
 		return OutgoingResult{}, fmt.Errorf("get sending account: %w", err)
+	}
+	if err := appendAccountSignature(&outgoing, signature, signatureHTML); err != nil {
+		return OutgoingResult{}, err
 	}
 	conversationID := outgoing.ConversationID
 	if conversationID == "" {
@@ -810,12 +836,12 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
 		text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
 		attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
-		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, outgoing.HTML,
+		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, draftBody, draftHTML,
 		outgoing.AttachmentIDs, now); err != nil {
 		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
-		primary_mail_account_id = $5 WHERE user_id = $1 AND id::text = $2`, userID, conversationID, outgoing.Body, now, outgoing.AccountID); err != nil {
+		primary_mail_account_id = $5 WHERE user_id = $1 AND id::text = $2`, userID, conversationID, draftBody, now, outgoing.AccountID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("update outgoing conversation: %w", err)
 	}
 	if err := transaction.Commit(ctx); err != nil {

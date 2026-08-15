@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,11 +163,16 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || draftedConversation.DraftHTML != "<p>Draft <strong>body</strong></p>" {
 		t.Fatalf("drafted conversation is %#v, error is %v", draftedConversation, err)
 	}
+	account, err := fixture.store.SetAccountSignature(ctx, fixture.userID, fixture.accountID, "Emma Laine", `<strong>Emma Laine</strong><script>bad()</script>`)
+	if err != nil || account.Signature != "Emma Laine" || strings.Contains(account.SignatureHTML, "script") {
+		t.Fatalf("signed account is %#v, error is %v", account, err)
+	}
 	reply, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, ReplyToID: "provider-message-1",
 		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Reply body",
 	})
-	if err != nil || reply.Message.Delivery != "waiting" || reply.Message.ThreadID != fixture.threadID {
+	if err != nil || reply.Message.Delivery != "waiting" || reply.Message.ThreadID != fixture.threadID ||
+		!strings.Contains(strings.Join(reply.Message.Body, "\n"), "-- \nEmma Laine") {
 		t.Fatalf("reply is %#v, error is %v", reply, err)
 	}
 	if reply.OutboxID == "" || reply.SendAt.Sub(reply.QueuedAt) != outboxUndoWindow {
@@ -188,6 +194,11 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	}
 	if canceledMessageCount != 0 {
 		t.Fatalf("canceled message count is %d", canceledMessageCount)
+	}
+	var canceledDraft string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT text_body FROM drafts WHERE user_id = $1 AND conversation_id = $2`,
+		fixture.userID, fixture.conversationID).Scan(&canceledDraft); err != nil || canceledDraft != "Reply body" {
+		t.Fatalf("canceled draft is %q, error is %v", canceledDraft, err)
 	}
 	group, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}},
@@ -218,7 +229,8 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	loadedGroup, err := fixture.store.Conversation(ctx, fixture.userID, group.ConversationID)
 	if err != nil || len(loadedGroup.Messages) != 1 || len(loadedGroup.Messages[0].Recipients) != 1 ||
 		len(loadedGroup.Messages[0].CC) != 1 || len(loadedGroup.Messages[0].BCC) != 1 ||
-		loadedGroup.Messages[0].HTML != "<p>Group <strong>body</strong></p>" {
+		!strings.Contains(loadedGroup.Messages[0].HTML, `<div data-kern-section="signature">`) ||
+		loadedGroup.Draft != "Group body" || loadedGroup.DraftHTML != "<p>Group <strong>body</strong></p>" {
 		t.Fatalf("loaded group is %#v, error is %v", loadedGroup, err)
 	}
 	sessionManager := NewPostgresSessionManager(fixture.store.pool)

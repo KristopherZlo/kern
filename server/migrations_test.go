@@ -15,7 +15,7 @@ func TestEmbeddedMigrationsAreOrderedAndTransactionSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"001_initial.sql", "002_runtime_store.sql", "003_allow_local_threads.sql", "004_session_csrf.sql", "005_google_oauth.sql", "006_sync_fields.sql", "007_sync_classification.sql", "008_folder_rule_matching.sql", "009_outbox_delivery.sql", "010_close_legacy_outbox.sql", "011_outbox_copies.sql", "012_rich_outgoing.sql", "013_attachment_uploads.sql", "014_inline_attachment_uploads.sql", "015_default_sender_invariant.sql"}
+	want := []string{"001_initial.sql", "002_runtime_store.sql", "003_allow_local_threads.sql", "004_session_csrf.sql", "005_google_oauth.sql", "006_sync_fields.sql", "007_sync_classification.sql", "008_folder_rule_matching.sql", "009_outbox_delivery.sql", "010_close_legacy_outbox.sql", "011_outbox_copies.sql", "012_rich_outgoing.sql", "013_attachment_uploads.sql", "014_inline_attachment_uploads.sql", "015_default_sender_invariant.sql", "016_account_signatures.sql"}
 	if len(files) != len(want) {
 		t.Fatalf("migration files are %#v", files)
 	}
