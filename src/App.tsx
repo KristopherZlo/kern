@@ -576,6 +576,7 @@ export default function App() {
   const composerFileInput = useRef<HTMLInputElement>(null)
   const newMailFileInput = useRef<HTMLInputElement>(null)
   const activeIdRef = useRef(activeId)
+  const draftSaveChain = useRef(Promise.resolve())
   const mailboxQuery = useQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
@@ -858,23 +859,31 @@ export default function App() {
   const removeComposerAttachment = (id: string | undefined) => {
     const attachments = composerAttachments.filter(attachment => attachment.id !== id)
     setComposerAttachments(attachments)
-    updateConversation(activeConversation.id, { draftAttachments: attachments })
   }
 
   useEffect(() => {
     if (!mailboxQuery.isSuccess || (!composerText.trim() && composerAttachments.length === 0 && !activeConversation.draft && storedAttachmentKey === '') || composerDraftRecipients.length === 0 || composerEnvelopeError) return
     const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
+    const conversationId = activeConversation.id
+    const attachments = composerAttachments
     const timer = window.setTimeout(() => {
-      void mailApi.saveDraft(activeConversation.id, {
-        accountId: composerAccount,
-        recipients: composerDraftRecipients,
-        cc: composerCC,
-        bcc: composerBCC,
-        subject,
-        body: composerText,
-        html: composerHTML,
-        attachmentIds: composerAttachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
-      }).catch(error => setSyncError(apiErrorMessage(error)))
+      draftSaveChain.current = draftSaveChain.current.then(async () => {
+        try {
+          await mailApi.saveDraft(conversationId, {
+            accountId: composerAccount,
+            recipients: composerDraftRecipients,
+            cc: composerCC,
+            bcc: composerBCC,
+            subject,
+            body: composerText,
+            html: composerHTML,
+            attachmentIds: attachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
+          })
+          updateConversation(conversationId, { draftAttachments: attachments })
+        } catch (error) {
+          setSyncError(apiErrorMessage(error))
+        }
+      })
     }, 700)
     return () => window.clearTimeout(timer)
   }, [activeConversation.draft, activeConversation.id, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topics])
