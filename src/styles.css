@@ -926,6 +926,11 @@ select:focus-visible {
   background: #fffcf5;
 }
 
+.message-block.failed {
+  border-color: #c88d7d;
+  background: #fff8f5;
+}
+
 .message-meta {
   display: grid;
   grid-template-columns: 31px minmax(0, 1fr) auto;
@@ -2174,6 +2179,48 @@ select:focus-visible {
   color: #f8f8f5;
   background: #27302b;
   box-shadow: 0 4px 8px rgb(22 27 24 / 18%);
+}
+
+.service-error {
+  position: fixed;
+  z-index: 65;
+  right: 22px;
+  bottom: 22px;
+  display: flex;
+  width: min(390px, calc(100vw - 32px));
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px 9px 13px;
+  border: 1px solid #845344;
+  border-radius: 8px;
+  color: #fff;
+  background: #683e32;
+  box-shadow: 0 2px 8px rgb(34 24 20 / 18%);
+}
+
+.service-error span {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.service-error button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.service-error button:hover {
+  background: rgb(255 255 255 / 10%);
 }
 
 .undo-icon {

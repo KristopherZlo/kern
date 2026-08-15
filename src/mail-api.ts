@@ -1,0 +1,151 @@
+export type ApiAccount = {
+  id: string
+  name: string
+  address: string
+  provider: string
+  defaultSender: boolean
+}
+
+export type ApiAttachment = {
+  id: string
+  name: string
+  size: number
+  type: string
+}
+
+export type ApiMessage = {
+  id: string
+  providerId?: string
+  providerThreadId?: string
+  threadId: string
+  sender: 'them' | 'you'
+  author: string
+  address: string
+  topic: string
+  sentAt: string
+  body: string[]
+  attachments?: ApiAttachment[]
+  readState?: 'unread' | 'read' | 'keep'
+  delivery?: 'waiting' | 'sent' | 'failed'
+}
+
+export type ApiConversation = {
+  id: string
+  name: string
+  address: string
+  initials: string
+  color: string
+  preview: string
+  updatedAt: string
+  pinned?: boolean
+  muted?: boolean
+  draft?: string
+  accountId: string
+  folderIds: string[]
+  archived?: boolean
+  spam?: boolean
+  messages: ApiMessage[]
+}
+
+export type ApiFolder = {
+  id: string
+  name: string
+  icon: string
+  order: number
+  system: boolean
+}
+
+export type RecipientInput = { name?: string; address: string }
+
+export type OutgoingInput = {
+  conversationId?: string
+  threadId?: string
+  replyToMessageId?: string
+  accountId: string
+  recipients: RecipientInput[]
+  subject: string
+  body: string
+}
+
+type Envelope<T> = { data: T }
+type ErrorEnvelope = { error?: { message?: string } }
+
+export class MailApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = 'MailApiError'
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 8_000)
+  try {
+    const response = await fetch(path, {
+      ...init,
+      credentials: 'include',
+      headers: { Accept: 'application/json', ...init?.headers },
+      signal: controller.signal,
+    })
+    const payload = await response.json().catch(() => null) as Envelope<T> | ErrorEnvelope | null
+    if (!response.ok) {
+      const message = payload && 'error' in payload ? payload.error?.message : undefined
+      throw new MailApiError(message ?? 'The mail service did not accept the request.', response.status)
+    }
+    if (!payload || !('data' in payload)) {
+      throw new MailApiError('The mail service returned an invalid response.', response.status)
+    }
+    return payload.data
+  } catch (error) {
+    if (error instanceof MailApiError) throw error
+    throw new MailApiError(error instanceof DOMException && error.name === 'AbortError'
+      ? 'The mail service did not respond in time.'
+      : 'The mail service is unavailable.', 0)
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
+const jsonRequest = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+export const mailApi = {
+  async loadMailbox() {
+    const [accounts, folders, conversations] = await Promise.all([
+      request<ApiAccount[]>('/api/v1/accounts'),
+      request<ApiFolder[]>('/api/v1/folders'),
+      request<ApiConversation[]>('/api/v1/conversations?folder=everything'),
+    ])
+    return { accounts, folders, conversations }
+  },
+
+  createFolder(name: string, icon: string) {
+    return request<ApiFolder>('/api/v1/folders', jsonRequest('POST', { name, icon, rules: [] }))
+  },
+
+  patchConversation(id: string, patch: { pinned?: boolean; muted?: boolean; archived?: boolean; spam?: boolean; folderIds?: string[] }) {
+    return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
+  },
+
+  setReadState(id: string, state: 'unread' | 'read' | 'keep') {
+    return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
+  },
+
+  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; subject: string; body: string }) {
+    return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
+  },
+
+  createOutgoing(outgoing: OutgoingInput) {
+    return request<{ conversationId: string; message: ApiMessage }>('/api/v1/outbox', jsonRequest('POST', outgoing))
+  },
+
+  subscribe(onChange: () => void) {
+    if (typeof EventSource === 'undefined') return () => undefined
+    const source = new EventSource('/api/v1/events', { withCredentials: true })
+    source.addEventListener('change', onChange)
+    return () => source.close()
+  },
+}

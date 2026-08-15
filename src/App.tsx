@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
   ArchiveRestore,
@@ -47,9 +48,10 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
+import { ApiConversation, ApiMessage, MailApiError, mailApi } from './mail-api'
 
-type AccountId = 'gmail' | 'school'
-type FolderId = 'all' | 'unread' | 'important' | 'people' | 'work' | 'school' | 'services' | 'newsletters' | 'receipts' | 'archive' | 'spam' | `custom-${string}`
+type AccountId = string
+type FolderId = string
 
 type Attachment = {
   name: string
@@ -59,6 +61,8 @@ type Attachment = {
 
 type MailMessage = {
   id: string
+  providerId?: string
+  threadId?: string
   sender: 'them' | 'you'
   author: string
   address: string
@@ -68,7 +72,7 @@ type MailMessage = {
   body: string[]
   attachments?: Attachment[]
   readState?: 'unread' | 'read' | 'keep'
-  delivery?: 'waiting' | 'sent'
+  delivery?: 'waiting' | 'sent' | 'failed'
 }
 
 type Conversation = {
@@ -92,6 +96,7 @@ type Conversation = {
 type SendReview = {
   source: 'composer' | 'new-mail'
   conversationId: string
+  accountId: AccountId
   conversationTemplate?: Conversation
   message: MailMessage
   draft: string
@@ -122,10 +127,11 @@ type NewMailDraft = {
 
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
+type MailAccount = { id: AccountId; name: string; address: string; letter: string; color: string }
 
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', subject: '', body: '', account: 'gmail' }
 
-const accounts = [
+const seedAccounts: MailAccount[] = [
   { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', letter: 'G', color: '#a74e35' },
   { id: 'school' as const, name: 'VAMK School', address: 'e2200123@edu.vamk.fi', letter: 'V', color: '#417164' },
 ]
@@ -260,9 +266,80 @@ function ResizableTextarea({ value, onChange, placeholder, label, initialHeight,
   </div>
 }
 
+const accountColors = ['#a74e35', '#417164', '#6d5f4d', '#6e5968']
+
+const mapAccount = (account: { id: string; name: string; address: string }, index: number): MailAccount => ({
+  id: account.id,
+  name: account.name,
+  address: account.address,
+  letter: account.name.trim().charAt(0).toUpperCase() || '@',
+  color: accountColors[index % accountColors.length],
+})
+
+const formatBytes = (bytes: number) => {
+  if (bytes < 1_000) return `${bytes} B`
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`
+  return `${(bytes / 1_000_000).toFixed(1)} MB`
+}
+
+const formatMessageMoment = (value: string) => {
+  const date = new Date(value)
+  const today = new Date()
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+  return {
+    date: sameDay ? 'Today' : new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' }).format(date),
+    time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date),
+  }
+}
+
+const mapApiMessage = (message: ApiMessage): MailMessage => {
+  const moment = formatMessageMoment(message.sentAt)
+  return {
+    id: message.id,
+    providerId: message.providerId,
+    threadId: message.threadId,
+    sender: message.sender,
+    author: message.author,
+    address: message.address,
+    topic: message.topic,
+    date: moment.date,
+    time: moment.time,
+    body: message.body,
+    attachments: message.attachments?.map(attachment => ({
+      name: attachment.name,
+      size: formatBytes(attachment.size),
+      type: attachment.type.includes('image') ? 'image' : attachment.type.includes('pdf') ? 'pdf' : 'document',
+    })),
+    readState: message.readState,
+    delivery: message.delivery,
+  }
+}
+
+const mapApiConversation = (conversation: ApiConversation): Conversation => ({
+  id: conversation.id,
+  name: conversation.name,
+  address: conversation.address,
+  initials: conversation.initials,
+  color: conversation.color,
+  preview: conversation.preview,
+  time: formatMessageMoment(conversation.updatedAt).time,
+  pinned: conversation.pinned,
+  muted: conversation.muted,
+  draft: conversation.draft,
+  account: conversation.accountId,
+  folders: conversation.folderIds,
+  archived: conversation.archived,
+  spam: conversation.spam,
+  messages: conversation.messages.map(mapApiMessage),
+})
+
+const apiErrorMessage = (error: unknown) => error instanceof MailApiError ? error.message : 'The mail service request failed.'
+
 const unreadCount = (conversation: Conversation) => conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
 
 export default function App() {
+  const mailboxQuery = useQuery({ queryKey: ['mailbox'], queryFn: mailApi.loadMailbox, retry: false, refetchOnWindowFocus: false })
+  const [accounts, setAccounts] = useState(seedAccounts)
   const [conversations, setConversations] = useState(seedConversations)
   const [activeFolder, setActiveFolder] = useState<FolderId>('all')
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
@@ -270,6 +347,7 @@ export default function App() {
   const [activeTopic, setActiveTopic] = useState('TCP/IP Course')
   const [searchQuery, setSearchQuery] = useState('')
   const [composerText, setComposerText] = useState('')
+  const [composerAccount, setComposerAccount] = useState<AccountId>('school')
   const [newTopic, setNewTopic] = useState(false)
   const [newSubject, setNewSubject] = useState('')
   const [filesOpen, setFilesOpen] = useState(false)
@@ -293,6 +371,33 @@ export default function App() {
   const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean }>({ name: '', iconId: 'folder', addCurrent: true })
+  const [syncError, setSyncError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!mailboxQuery.data) return
+    if (mailboxQuery.data.accounts.length > 0) setAccounts(mailboxQuery.data.accounts.map(mapAccount))
+    const nextConversations = mailboxQuery.data.conversations.map(mapApiConversation)
+    if (nextConversations.length > 0) {
+      const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
+      setConversations(nextConversations)
+      setActiveId(selected.id)
+      setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.account)
+      setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
+        ? topic
+        : selected.messages.at(-1)?.topic ?? 'all')
+    }
+    setCustomFolders(mailboxQuery.data.folders.filter(folder => !folder.system).map(folder => ({
+      id: folder.id,
+      label: folder.name,
+      iconId: Object.prototype.hasOwnProperty.call(folderIconMap, folder.icon) ? folder.icon as FolderIconId : 'folder',
+    })))
+    setSyncError(null)
+  }, [mailboxQuery.data])
+
+  useEffect(() => {
+    if (!mailboxQuery.isSuccess) return
+    return mailApi.subscribe(() => { void mailboxQuery.refetch() })
+  }, [mailboxQuery.isSuccess])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0]
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
@@ -338,6 +443,7 @@ export default function App() {
     setActiveId(id)
     setActiveTopic(conversation.messages.at(-1)?.topic ?? 'all')
     setComposerText(conversation.draft ?? '')
+    setComposerAccount(conversation.account)
     setNewTopic(false)
     setFilesOpen(false)
     setComposerDetailsOpen(false)
@@ -347,8 +453,26 @@ export default function App() {
     setMobilePane('conversation')
   }
 
+  const runServerMutation = (operation: () => Promise<unknown>) => {
+    if (!mailboxQuery.isSuccess) return
+    void operation()
+      .then(() => setSyncError(null))
+      .catch(error => {
+        setSyncError(apiErrorMessage(error))
+        void mailboxQuery.refetch()
+      })
+  }
+
   const updateConversation = (id: string, change: Partial<Conversation>) => {
     setConversations(items => items.map(item => item.id === id ? { ...item, ...change } : item))
+    const patch = {
+      ...(change.pinned !== undefined ? { pinned: change.pinned } : {}),
+      ...(change.muted !== undefined ? { muted: change.muted } : {}),
+      ...(change.archived !== undefined ? { archived: change.archived } : {}),
+      ...(change.spam !== undefined ? { spam: change.spam } : {}),
+      ...(change.folders !== undefined ? { folderIds: change.folders } : {}),
+    }
+    if (Object.keys(patch).length > 0) runServerMutation(() => mailApi.patchConversation(id, patch))
   }
 
   const chooseFolder = (folder: FolderId) => {
@@ -371,8 +495,22 @@ export default function App() {
     updateConversation(activeConversation.id, { draft: value.trim() || undefined })
   }
 
+  useEffect(() => {
+    if (!mailboxQuery.isSuccess || !composerText.trim()) return
+    const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
+    const timer = window.setTimeout(() => {
+      void mailApi.saveDraft(activeConversation.id, {
+        accountId: composerAccount,
+        recipients: [{ name: activeConversation.name, address: activeConversation.address }],
+        subject,
+        body: composerText,
+      }).catch(error => setSyncError(apiErrorMessage(error)))
+    }, 700)
+    return () => window.clearTimeout(timer)
+  }, [activeConversation.address, activeConversation.id, activeConversation.name, activeTopic, composerAccount, composerText, mailboxQuery.isSuccess, newSubject, newTopic, topics])
+
   const openNewMail = () => {
-    setNewMail(emptyNewMail)
+    setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })
     setRecipientMenuOpen(false)
     setNewMailOpen(true)
   }
@@ -411,17 +549,35 @@ export default function App() {
     setNewFolderOpen(true)
   }
 
-  const createFolder = (event: FormEvent) => {
+  const createFolder = async (event: FormEvent) => {
     event.preventDefault()
     if (!folderDraft.name.trim()) return
-    const id = `custom-${Date.now()}` as FolderId
-    setCustomFolders(items => [...items, { id, label: folderDraft.name.trim(), iconId: folderDraft.iconId }])
+    let id = `custom-${Date.now()}` as FolderId
+    if (mailboxQuery.isSuccess) {
+      try {
+        const folder = await mailApi.createFolder(folderDraft.name.trim(), folderDraft.iconId)
+        id = folder.id
+      } catch (error) {
+        setSyncError(apiErrorMessage(error))
+        return
+      }
+    }
+    setCustomFolders(items => items.some(item => item.id === id) ? items : [...items, { id, label: folderDraft.name.trim(), iconId: folderDraft.iconId }])
     if (folderDraft.addCurrent) {
-      setConversations(items => items.map(item => item.id === activeConversation.id ? { ...item, folders: [...item.folders, id] } : item))
+      const folderIds = Array.from(new Set([...activeConversation.folders, id]))
+      setConversations(items => items.map(item => item.id === activeConversation.id ? { ...item, folders: folderIds } : item))
+      if (mailboxQuery.isSuccess) {
+        try {
+          await mailApi.patchConversation(activeConversation.id, { folderIds })
+        } catch (error) {
+          setSyncError(apiErrorMessage(error))
+        }
+      }
     }
     setActiveFolder(id)
     setMobilePane('list')
     setNewFolderOpen(false)
+    if (mailboxQuery.isSuccess) void mailboxQuery.refetch()
   }
 
   const requestNewMail = (event: FormEvent) => {
@@ -454,7 +610,7 @@ export default function App() {
       body: newMail.body.trim().split('\n').filter(Boolean),
       delivery: 'waiting',
     }
-    setSendReview({ source: 'new-mail', conversationId, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients })
+    setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients })
     setNewMailOpen(false)
   }
 
@@ -466,14 +622,14 @@ export default function App() {
       id: `local-${Date.now()}`,
       sender: 'you',
       author: 'You',
-      address: accounts.find(account => account.id === activeConversation.account)?.address ?? '',
+      address: accounts.find(account => account.id === composerAccount)?.address ?? '',
       topic,
       date: 'Today',
       time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
       body: composerText.trim().split('\n').filter(Boolean),
       delivery: 'waiting',
     }
-    setSendReview({ source: 'composer', conversationId: activeConversation.id, message: newMessage, draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic })
+    setSendReview({ source: 'composer', conversationId: activeConversation.id, accountId: composerAccount, message: newMessage, draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic })
   }
 
   const confirmSend = () => {
@@ -519,26 +675,65 @@ export default function App() {
       setPendingSeconds(0)
       return
     }
+    let completed = false
     const tick = () => {
       const seconds = Math.max(0, Math.ceil((pendingSend.deadline - Date.now()) / 1000))
       setPendingSeconds(seconds)
-      if (seconds === 0) {
-        setConversations(items => items.map(item => item.id === pendingSend.conversationId
-          ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'sent' } : message) }
-          : item))
+      if (seconds === 0 && !completed) {
+        completed = true
         setPendingSend(null)
+        if (!mailboxQuery.isSuccess) {
+          setConversations(items => items.map(item => item.id === pendingSend.conversationId
+            ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'sent' } : message) }
+            : item))
+          return
+        }
+        const source = conversations.find(conversation => conversation.id === pendingSend.conversationId) ?? pendingSend.conversationTemplate
+        const replyTarget = source?.messages.filter(message => message.id !== pendingSend.message.id && message.topic === pendingSend.message.topic).at(-1)
+        const recipients = pendingSend.recipients ?? (source ? [{ name: source.name, address: source.address }] : [])
+        void mailApi.createOutgoing({
+          conversationId: pendingSend.conversationTemplate ? undefined : pendingSend.conversationId,
+          threadId: replyTarget?.threadId,
+          replyToMessageId: replyTarget?.providerId ?? replyTarget?.id,
+          accountId: pendingSend.accountId,
+          recipients,
+          subject: pendingSend.message.topic,
+          body: pendingSend.draft,
+        }).then(result => {
+          setConversations(items => {
+            if (result.conversationId !== pendingSend.conversationId && items.some(item => item.id === result.conversationId)) {
+              return items.filter(item => item.id !== pendingSend.conversationId)
+            }
+            return items.map(item => item.id === pendingSend.conversationId
+              ? {
+                  ...item,
+                  id: result.conversationId,
+                  messages: item.messages.map(message => message.id === pendingSend.message.id ? mapApiMessage(result.message) : message),
+                }
+              : item)
+          })
+          setActiveId(result.conversationId)
+          setSyncError(null)
+          void mailboxQuery.refetch()
+        }).catch(error => {
+          setConversations(items => items.map(item => item.id === pendingSend.conversationId
+            ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'failed' } : message) }
+            : item))
+          setSyncError(apiErrorMessage(error))
+        })
       }
     }
     tick()
     const timer = window.setInterval(tick, 250)
     return () => window.clearInterval(timer)
-  }, [pendingSend])
+  }, [pendingSend, mailboxQuery.isSuccess])
 
   const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) => {
     setConversations(items => items.map(item => item.id === conversationId
       ? { ...item, messages: item.messages.map(message => message.id === messageId ? { ...message, readState } : message) }
       : item))
     setStatusMenuId(null)
+    runServerMutation(() => mailApi.setReadState(messageId, readState))
   }
 
   const closeSendReview = () => {
@@ -547,7 +742,8 @@ export default function App() {
   }
 
   const toggleSpam = (conversationId: string) => {
-    setConversations(items => items.map(item => item.id === conversationId ? { ...item, spam: !item.spam } : item))
+    const conversation = conversations.find(item => item.id === conversationId)
+    if (conversation) updateConversation(conversationId, { spam: !conversation.spam })
   }
 
   const markVisibleRead = () => {
@@ -555,9 +751,11 @@ export default function App() {
     setConversations(items => items.map(item => item.id === activeConversation.id
       ? { ...item, messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }
       : item))
+    if (mailboxQuery.isSuccess) runServerMutation(() => Promise.all(Array.from(visibleIds, id => mailApi.setReadState(id, 'read'))))
   }
 
-  const account = accounts.find(item => item.id === activeConversation.account)!
+  const account = accounts.find(item => item.id === activeConversation.account) ?? accounts[0]
+  const sendingAccount = accounts.find(item => item.id === composerAccount) ?? account
   const activeFolderName = activeFolder === 'archive' ? 'Archive' : activeFolder === 'spam' ? 'Spam' : allFolderItems.find(item => item.id === activeFolder)?.label ?? 'All mail'
   const visibleUnreadCount = visibleMessages.filter(message => message.sender === 'them' && message.readState !== 'read').length
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
@@ -575,8 +773,8 @@ export default function App() {
         </div>
 
         <label className="account-switcher">
-          <span className="account-stack"><i className="account-dot gmail">G</i><i className="account-dot school">V</i></span>
-          <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? '2 accounts connected' : accounts.find(item => item.id === accountFilter)?.address}</small></span>
+          <span className="account-stack">{accounts.slice(0, 2).map(item => <i className="account-dot" style={{ backgroundColor: item.color }} key={item.id}>{item.letter}</i>)}</span>
+          <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? `${accounts.length} accounts connected` : accounts.find(item => item.id === accountFilter)?.address}</small></span>
           <ChevronDown size={16} />
           <select value={accountFilter} onChange={event => setAccountFilter(event.target.value as 'all' | AccountId)} aria-label="Account">
             <option value="all">All accounts</option>
@@ -617,7 +815,7 @@ export default function App() {
         <header className="list-header">
           <div className="list-title-row">
             <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
-            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length} conversations</span></div>
+            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length} conversations{mailboxQuery.isError ? ' · Local demo data' : ''}</span></div>
           </div>
           <label className="search-field">
             <Search size={17} />
@@ -653,7 +851,7 @@ export default function App() {
                     {unread > 0 && <b>{unread}</b>}
                   </span>
                 </div>
-                {accountFilter === 'all' && <span className={`account-label ${conversation.account}`}>{conversation.account === 'gmail' ? 'Personal' : 'School'}</span>}
+                {accountFilter === 'all' && <span className="account-label">{accounts.find(item => item.id === conversation.account)?.name ?? conversation.account}</span>}
               </div>
               <div className={`row-actions${rowMenuId === conversation.id ? ' open' : ''}`} onClick={event => event.stopPropagation()}>
                 <IconButton label="Conversation actions" active={rowMenuId === conversation.id} onClick={() => setRowMenuId(rowMenuId === conversation.id ? null : conversation.id)}><Ellipsis size={17} /></IconButton>
@@ -705,10 +903,10 @@ export default function App() {
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
-                  <article className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}`}>
+                  <article className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
                     <div className="message-meta">
                       <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
-                      <div><strong>{message.author}</strong><span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting to send' : ''}</span></div>
+                      <div><strong>{message.author}</strong><span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : ''}</span></div>
                       <div className="message-inline-actions">
                         {message.sender === 'them' && (
                           <button className={`read-status ${message.readState ?? 'read'}`} type="button" onClick={() => setStatusMenuId(statusMenuId === message.id ? null : message.id)}>
@@ -811,8 +1009,8 @@ export default function App() {
             </div>
             <div className="send-controls">
               <label className="sending-account">
-                <i style={{ backgroundColor: account.color }}>{account.letter}</i><span>{account.name}</span><ChevronDown size={14} />
-                <select aria-label="Sending account" defaultValue={account.id}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
+                <i style={{ backgroundColor: sendingAccount.color }}>{sendingAccount.letter}</i><span>{sendingAccount.name}</span><ChevronDown size={14} />
+                <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
               <button className="send-button" type="submit" disabled={Boolean(pendingSend) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
             </div>
@@ -870,7 +1068,7 @@ export default function App() {
                       <button key={conversation.id} type="button" onMouseDown={event => event.preventDefault()} onClick={() => selectNewRecipient(conversation)}>
                         <Avatar conversation={conversation} size="small" />
                         <span><strong>{conversation.name}</strong><small>{conversation.address}</small></span>
-                        <span className={`account-label ${conversation.account}`}>{conversation.account === 'gmail' ? 'Personal' : 'School'}</span>
+                        <span className="account-label">{accounts.find(item => item.id === conversation.account)?.name ?? conversation.account}</span>
                       </button>
                     ))}
                     {recipientQueryIsValid
@@ -929,6 +1127,13 @@ export default function App() {
           <span className="undo-icon"><Clock3 size={18} /></span>
           <span><strong>Sending to {pendingConversation.name} in {pendingSeconds}s</strong><small>{pendingSend.message.topic}</small></span>
           <button type="button" onClick={undoSend}><RotateCcw size={16} /> Undo</button>
+        </div>
+      )}
+
+      {syncError && (
+        <div className="service-error" role="alert">
+          <span>{syncError}</span>
+          <button type="button" onClick={() => setSyncError(null)} aria-label="Dismiss error"><X size={15} /></button>
         </div>
       )}
     </main>
