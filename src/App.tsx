@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
@@ -74,6 +74,7 @@ type MailMessage = {
   date: string
   time: string
   body: string[]
+  html?: string
   attachments?: Attachment[]
   readState?: 'unread' | 'read' | 'keep'
   delivery?: 'waiting' | 'sent' | 'failed'
@@ -91,6 +92,7 @@ type Conversation = {
   pinned?: boolean
   muted?: boolean
   draft?: string
+  draftHTML?: string
   account: AccountId
   folders: FolderId[]
   archived?: boolean
@@ -136,6 +138,7 @@ type NewMailDraft = {
   bcc: string
   subject: string
   body: string
+  html: string
   account: AccountId
 }
 
@@ -144,7 +147,7 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; letter: string; color: string }
 
-const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', account: 'gmail' }
+const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail' }
 
 const seedAccounts: MailAccount[] = [
   { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', letter: 'G', color: '#a74e35' },
@@ -271,15 +274,62 @@ function IconButton({ label, children, onClick, active = false, className = '' }
   return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick}>{children}</button>
 }
 
-function ResizableTextarea({ value, onChange, placeholder, label, initialHeight, maxHeight }: {
-  value: string
-  onChange: React.ChangeEventHandler<HTMLTextAreaElement>
+const escapeEditorText = (value: string) => value
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('\n', '<br>')
+
+function RichTextEditor({ text, html, onChange, placeholder, label, initialHeight, maxHeight, toolbar, toolbarEnd }: {
+  text: string
+  html: string
+  onChange: (text: string, html: string) => void
   placeholder: string
   label: string
   initialHeight: number
   maxHeight: number
+  toolbar: boolean
+  toolbarEnd?: React.ReactNode
 }) {
   const [height, setHeight] = useState(initialHeight)
+  const editor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!editor.current) return
+    const nextHTML = html || escapeEditorText(text)
+    if (editor.current.innerHTML !== nextHTML) editor.current.innerHTML = nextHTML
+  }, [html, text])
+
+  const emitChange = () => {
+    if (!editor.current) return
+    const nextText = editor.current.innerText.replaceAll('\u00a0', ' ').replaceAll('\r', '')
+    onChange(nextText, nextText.trim() ? editor.current.innerHTML : '')
+  }
+
+  const format = (command: 'bold' | 'italic' | 'createLink') => {
+    if (!editor.current) return
+    const selection = window.getSelection()
+    const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
+    let value: string | undefined
+    if (command === 'createLink') {
+      const input = window.prompt('Enter a link address')?.trim()
+      if (!input) return
+      value = /^(https?:|mailto:)/i.test(input) ? input : `https://${input}`
+      try {
+        const protocol = new URL(value).protocol
+        if (protocol !== 'http:' && protocol !== 'https:' && protocol !== 'mailto:') return
+      } catch {
+        return
+      }
+    }
+    editor.current.focus()
+    if (range && editor.current.contains(range.commonAncestorContainer)) {
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    }
+    document.execCommand(command, false, value)
+    emitChange()
+  }
+
   const startResize = (event: React.PointerEvent<HTMLButtonElement>) => {
     event.preventDefault()
     const startY = event.clientY
@@ -292,9 +342,33 @@ function ResizableTextarea({ value, onChange, placeholder, label, initialHeight,
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', stop)
   }
-  return <div className="resizable-textarea" style={{ height }}>
-    <textarea value={value} onChange={onChange} placeholder={placeholder} aria-label={label} />
-    <button type="button" className="textarea-resize" aria-label="Resize message editor" title="Drag up to expand" onPointerDown={startResize} onDoubleClick={() => setHeight(initialHeight)}><GripHorizontal size={16} /></button>
+  return <div className="rich-editor">
+    {toolbar && <div className="rich-editor-toolbar" role="toolbar" aria-label="Text formatting">
+      <button type="button" aria-label="Bold" title="Bold" onMouseDown={event => { event.preventDefault(); format('bold') }}><Bold size={17} /></button>
+      <button type="button" aria-label="Italic" title="Italic" onMouseDown={event => { event.preventDefault(); format('italic') }}><Italic size={17} /></button>
+      <button type="button" aria-label="Add link" title="Add link" onMouseDown={event => { event.preventDefault(); format('createLink') }}><Link size={17} /></button>
+      <span />
+      {toolbarEnd}
+    </div>}
+    <div className="resizable-textarea" style={{ height }}>
+      <div
+        ref={editor}
+        className="rich-editor-input"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline="true"
+        aria-label={label}
+        data-placeholder={placeholder}
+        onInput={emitChange}
+        onPaste={event => {
+          event.preventDefault()
+          document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+          window.requestAnimationFrame(emitChange)
+        }}
+      />
+      <button type="button" className="textarea-resize" aria-label="Resize message editor" title="Drag up to expand" onPointerDown={startResize} onDoubleClick={() => setHeight(initialHeight)}><GripHorizontal size={16} /></button>
+    </div>
   </div>
 }
 
@@ -352,6 +426,13 @@ const hasDuplicateEnvelopeAddress = (...groups: MailRecipient[][]) => {
   return new Set(addresses).size !== addresses.length
 }
 
+const openRichLink = (event: React.MouseEvent<HTMLDivElement>) => {
+  const link = (event.target as HTMLElement).closest('a')
+  if (!link?.href) return
+  event.preventDefault()
+  window.open(link.href, '_blank', 'noopener,noreferrer')
+}
+
 const mapApiMessage = (message: ApiMessage): MailMessage => {
   const moment = formatMessageMoment(message.sentAt)
   return {
@@ -368,6 +449,7 @@ const mapApiMessage = (message: ApiMessage): MailMessage => {
     date: moment.date,
     time: moment.time,
     body: message.body,
+    html: message.html,
     attachments: message.attachments?.map(attachment => ({
       name: attachment.name,
       size: formatBytes(attachment.size),
@@ -390,6 +472,7 @@ const mapApiConversation = (conversation: ApiConversation): Conversation => ({
   pinned: conversation.pinned,
   muted: conversation.muted,
   draft: conversation.draft,
+  draftHTML: conversation.draftHtml,
   account: conversation.accountId,
   folders: conversation.folderIds,
   archived: conversation.archived,
@@ -413,6 +496,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [composerText, setComposerText] = useState('')
+  const [composerHTML, setComposerHTML] = useState('')
   const [composerAccount, setComposerAccount] = useState<AccountId>('school')
   const [newTopic, setNewTopic] = useState(false)
   const [newSubject, setNewSubject] = useState('')
@@ -484,6 +568,10 @@ export default function App() {
         const detail = current.find(conversation => conversation.id === summary.id)
         return detail ? { ...summary, messages: detail.messages } : summary
       }))
+      if (selected.id !== activeId) {
+        setComposerText(selected.draft ?? '')
+        setComposerHTML(selected.draftHTML ?? '')
+      }
       setActiveId(selected.id)
       setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.account)
       setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
@@ -596,6 +684,7 @@ export default function App() {
     setActiveId(id)
     setActiveTopic(conversation.messages.at(-1)?.topic ?? 'all')
     setComposerText(conversation.draft ?? '')
+    setComposerHTML(conversation.draftHTML ?? '')
     setComposerAccount(conversation.account)
     setNewTopic(false)
     setComposeMode('reply')
@@ -647,9 +736,10 @@ export default function App() {
     return conversation.folders.includes(folder) && unreadCount(conversation) > 0
   }).reduce((sum, conversation) => sum + unreadCount(conversation), 0)
 
-  const changeDraft = (value: string) => {
-    setComposerText(value)
-    updateConversation(activeConversation.id, { draft: value.trim() || undefined })
+  const changeDraft = (text: string, html: string) => {
+    setComposerText(text)
+    setComposerHTML(html)
+    updateConversation(activeConversation.id, { draft: text.trim() || undefined, draftHTML: html || undefined })
   }
 
   useEffect(() => {
@@ -663,10 +753,11 @@ export default function App() {
         bcc: composerBCC,
         subject,
         body: composerText,
+        html: composerHTML,
       }).catch(error => setSyncError(apiErrorMessage(error)))
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.id, activeTopic, composerAccount, composerBCCKey, composerCCKey, composerEnvelopeError, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, topics])
+  }, [activeConversation.id, activeTopic, composerAccount, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, topics])
 
   const openNewMail = () => {
     setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })
@@ -724,7 +815,8 @@ export default function App() {
       '',
       ...message.body,
     ].join('\n')
-    setNewMail({ ...emptyNewMail, subject, body, account: composerAccount })
+    const html = `<br><hr><p><strong>Forwarded message</strong><br>From: ${escapeEditorText(`${message.author} <${message.address}>`)}<br>Date: ${escapeEditorText(`${message.date} at ${message.time}`)}<br>Subject: ${escapeEditorText(message.topic)}</p>${message.html || escapeEditorText(message.body.join('\n'))}`
+    setNewMail({ ...emptyNewMail, subject, body, html, account: composerAccount })
     setNewMailCopiesOpen(false)
     setRecipientMenuOpen(false)
     setMetadataId(null)
@@ -797,6 +889,7 @@ export default function App() {
       date: 'Today',
       time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
       body: newMail.body.trim().split('\n').filter(Boolean),
+      html: newMail.html,
       delivery: 'waiting',
     }
     setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients, cc: newMailCC, bcc: newMailBCC })
@@ -817,6 +910,7 @@ export default function App() {
       date: 'Today',
       time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
       body: composerText.trim().split('\n').filter(Boolean),
+      html: composerHTML,
       delivery: 'waiting',
     }
     setSendReview({
@@ -849,6 +943,7 @@ export default function App() {
             bcc: review.bcc,
             subject: review.message.topic,
             body: review.draft,
+            html: review.message.html,
           })
         : {
             conversationId: review.conversationId,
@@ -896,6 +991,7 @@ export default function App() {
       setActiveId(targetID)
       setMobilePane('conversation')
       setComposerText('')
+      setComposerHTML('')
       setNewSubject('')
       setNewTopic(false)
       setComposeMode('reply')
@@ -930,13 +1026,14 @@ export default function App() {
           recipients: queued.recipients ?? [], recipientQuery: '',
           cc: queued.cc?.map(recipient => recipient.address).join(', ') ?? '',
           bcc: queued.bcc?.map(recipient => recipient.address).join(', ') ?? '',
-          subject: queued.subjectDraft, body: queued.draft, account: queued.accountId,
+          subject: queued.subjectDraft, body: queued.draft, html: queued.message.html ?? '', account: queued.accountId,
         })
         setNewMailCopiesOpen(Boolean(queued.cc?.length || queued.bcc?.length))
         setNewMailOpen(true)
         setMobilePane('list')
       } else if (activeId === queued.conversationId) {
         setComposerText(queued.draft)
+        setComposerHTML(queued.message.html ?? '')
         setNewTopic(queued.wasNewTopic)
         setComposeMode(queued.replyMode ?? 'reply')
         setNewSubject(queued.subjectDraft)
@@ -1215,7 +1312,9 @@ export default function App() {
                       </div>
                     )}
                     <div className="message-body">
-                      {message.body.map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}
+                      {message.html
+                        ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: message.html }} />
+                        : message.body.map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}
                       {message.attachments?.map(attachment => (
                         <button className="attachment-card" type="button" key={attachment.name}>
                           <span className="file-icon">{attachment.type === 'image' ? <ImageIcon size={20} /> : <FileText size={20} />}</span>
@@ -1307,14 +1406,7 @@ export default function App() {
               </label>
             </div>}
           </div>}
-          {formattingOpen && <div className="composer-formatbar">
-            <div>
-              <IconButton label="Bold"><Bold size={17} /></IconButton>
-              <IconButton label="Italic"><Italic size={17} /></IconButton>
-              <IconButton label="Add link"><Link size={17} /></IconButton>
-            </div>
-          </div>}
-          <ResizableTextarea value={composerText} onChange={event => changeDraft(event.target.value)} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} />
+          <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} toolbar={formattingOpen} />
           <div className="composer-toolbar">
             <div className="attachment-actions">
               <button type="button"><Paperclip size={17} /><span>Attach file</span></button>
@@ -1416,14 +1508,17 @@ export default function App() {
               </div>}
               <label className="new-subject-field"><span>Subject</span><input value={newMail.subject} onChange={event => setNewMail(draft => ({ ...draft, subject: event.target.value }))} placeholder="Email subject" /></label>
             </div>
-            <div className="new-mail-formatbar">
-              <IconButton label="Bold"><Bold size={17} /></IconButton>
-              <IconButton label="Italic"><Italic size={17} /></IconButton>
-              <IconButton label="Add link"><Link size={17} /></IconButton>
-              <span />
-              <button type="button"><Paperclip size={16} /> Attach file</button>
-            </div>
-            <ResizableTextarea value={newMail.body} onChange={event => setNewMail(draft => ({ ...draft, body: event.target.value }))} placeholder="Write your email…" label="Email message" initialHeight={210} maxHeight={360} />
+            <RichTextEditor
+              text={newMail.body}
+              html={newMail.html}
+              onChange={(body, html) => setNewMail(draft => ({ ...draft, body, html }))}
+              placeholder="Write your email…"
+              label="Email message"
+              initialHeight={210}
+              maxHeight={360}
+              toolbar
+              toolbarEnd={<button className="rich-attach" type="button"><Paperclip size={16} /> Attach file</button>}
+            />
             <footer>
               <label className="sending-account">
                 <i style={{ backgroundColor: accounts.find(item => item.id === newMail.account)?.color }}>{accounts.find(item => item.id === newMail.account)?.letter}</i>
@@ -1451,7 +1546,9 @@ export default function App() {
               <div><span>Subject</span><strong>{sendReview.message.topic}</strong></div>
             </div>
             <div className="review-message">
-              {sendReview.message.body.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+              {sendReview.message.html
+                ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: sendReview.message.html }} />
+                : sendReview.message.body.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
             </div>
             <footer>
               <span><RotateCcw size={15} /> You can undo for 10 seconds after sending.</span>

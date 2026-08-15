@@ -27,6 +27,7 @@ export type ApiMessage = {
   topic: string
   sentAt: string
   body: string[]
+  html?: string
   attachments?: ApiAttachment[]
   readState?: 'unread' | 'read' | 'keep'
   delivery?: 'waiting' | 'sent' | 'failed'
@@ -44,6 +45,7 @@ export type ApiConversation = {
   pinned?: boolean
   muted?: boolean
   draft?: string
+  draftHtml?: string
   accountId: string
   folderIds: string[]
   archived?: boolean
@@ -74,6 +76,7 @@ export type OutgoingInput = {
   bcc?: RecipientInput[]
   subject: string
   body: string
+  html?: string
 }
 
 export type OutgoingResult = {
@@ -201,7 +204,7 @@ export const mailApi = {
     return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
   },
 
-  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string }) {
+  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string; html?: string }) {
     return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
   },
 

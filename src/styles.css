@@ -1162,6 +1162,42 @@ select:focus-visible {
   margin-bottom: 0;
 }
 
+.message-html {
+  overflow-wrap: anywhere;
+  color: #36312d;
+}
+
+.message-html p,
+.message-html div,
+.message-html blockquote,
+.message-html pre,
+.message-html ul,
+.message-html ol {
+  margin: 0 0 9px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.message-html a {
+  color: var(--accent);
+}
+
+.message-html blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.message-html img,
+.message-html table {
+  max-width: 100%;
+}
+
+.message-html table {
+  display: block;
+  overflow-x: auto;
+}
+
 .attachment-card {
   display: grid;
   width: min(100%, 360px);
@@ -1515,23 +1551,6 @@ input[aria-invalid='true'] {
   border-color: #bd695f;
 }
 
-.composer-formatbar {
-  display: flex;
-  min-height: 37px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.composer-formatbar > div {
-  display: flex;
-  gap: 1px;
-}
-
-.composer-formatbar .icon-button {
-  width: 29px;
-  height: 29px;
-}
-
 .reply-mode {
   position: relative;
   display: flex;
@@ -1560,14 +1579,13 @@ input[aria-invalid='true'] {
   background: #f1efeb;
 }
 
-.composer textarea {
+.composer .rich-editor-input {
   display: block;
   width: 100%;
   height: 100%;
   min-height: 0;
   max-height: none;
   padding: 12px 36px 12px 13px;
-  resize: none;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   outline: 0;
@@ -1577,10 +1595,57 @@ input[aria-invalid='true'] {
   background: #fdfcfb;
 }
 
+.rich-editor-toolbar {
+  display: grid;
+  min-height: 38px;
+  grid-template-columns: 30px 30px 30px 1fr auto;
+  align-items: center;
+  gap: 1px;
+}
+
+.rich-editor-toolbar > button {
+  display: grid;
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.rich-editor-toolbar > button:hover {
+  color: var(--ink);
+  background: #f1efeb;
+}
+
+.rich-editor-toolbar > .rich-attach {
+  display: flex;
+  width: auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
 .resizable-textarea {
   position: relative;
   width: 100%;
   min-height: 64px;
+}
+
+.rich-editor-input {
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rich-editor-input:empty::before {
+  color: var(--faint);
+  content: attr(data-placeholder);
+  pointer-events: none;
 }
 
 .textarea-resize {
@@ -1606,7 +1671,7 @@ input[aria-invalid='true'] {
   background: #eeece7;
 }
 
-.composer textarea:focus {
+.composer .rich-editor-input:focus {
   border-color: #a65c43;
   box-shadow: 0 0 0 2px #f5e7df;
 }
@@ -2189,46 +2254,21 @@ input[aria-invalid='true'] {
   color: var(--green);
 }
 
-.new-mail-formatbar {
-  display: grid;
-  min-height: 42px;
-  grid-template-columns: 32px 32px 32px 1fr auto;
-  align-items: center;
-  gap: 1px;
-  padding: 4px 18px;
-}
-
-.new-mail-formatbar button:last-child {
-  display: flex;
-  height: 30px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 6px;
-  font-size: 10.5px;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-}
-
-.new-mail-formatbar button:last-child:hover {
-  color: var(--ink);
-  background: #f1efeb;
-}
-
-.new-mail-dialog > .resizable-textarea {
+.new-mail-dialog > .rich-editor {
   width: calc(100% - 38px);
   margin: 0 19px;
 }
 
-.new-mail-dialog .resizable-textarea textarea {
+.new-mail-dialog .rich-editor-toolbar {
+  min-height: 42px;
+}
+
+.new-mail-dialog .rich-editor-input {
   display: block;
   width: 100%;
   height: 100%;
   padding: 13px;
   padding-right: 36px;
-  resize: none;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   outline: 0;
@@ -2238,7 +2278,7 @@ input[aria-invalid='true'] {
   background: #fff;
 }
 
-.new-mail-dialog .resizable-textarea textarea:focus {
+.new-mail-dialog .rich-editor-input:focus {
   border-color: #a65c43;
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
@@ -2838,7 +2878,7 @@ input[aria-invalid='true'] {
     padding-left: 40px;
   }
 
-  .new-mail-dialog > .resizable-textarea {
+  .new-mail-dialog > .rich-editor {
     width: calc(100% - 26px);
     margin-right: 13px;
     margin-left: 13px;
