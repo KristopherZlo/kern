@@ -93,6 +93,9 @@ export type ApiMailbox = {
   offline?: boolean
 }
 
+export type ApiPushConfiguration = { enabled: boolean; publicKey?: string }
+export type ApiPushSubscription = { endpoint: string; keys: { p256dh: string; auth: string } }
+
 export type RecipientInput = { name?: string; address: string }
 
 export type DraftInput = {
@@ -246,6 +249,18 @@ export const mailApi = {
 
   setAccountSignature(id: string, signature: string) {
     return request<ApiAccount>(`/api/v1/accounts/${encodeURIComponent(id)}`, jsonRequest('PATCH', { signature, signatureHtml: '' }))
+  },
+
+  pushConfiguration() {
+    return request<ApiPushConfiguration>('/api/v1/settings/push')
+  },
+
+  savePushSubscription(subscription: ApiPushSubscription) {
+    return request<void>('/api/v1/settings/push-subscription', jsonRequest('PUT', subscription))
+  },
+
+  deletePushSubscription(endpoint: string) {
+    return request<void>('/api/v1/settings/push-subscription', jsonRequest('DELETE', { endpoint }))
   },
 
   syncAccount(id: string) {

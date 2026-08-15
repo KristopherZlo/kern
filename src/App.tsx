@@ -4,6 +4,7 @@ import {
   Archive,
   ArchiveRestore,
   AtSign,
+  Bell,
   BellOff,
   Bold,
   BriefcaseBusiness,
@@ -159,6 +160,7 @@ type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; letter: string; color: string }
+type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
 
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail', attachments: [] }
 
@@ -678,6 +680,24 @@ const mapApiConversation = (conversation: ApiConversation, folder: FolderId = 'a
 
 const apiErrorMessage = (error: unknown) => error instanceof MailApiError ? error.message : 'The mail service request failed.'
 
+const initialConversationID = () => {
+  const value = new URL(window.location.href).searchParams.get('conversation') ?? ''
+  return /^[a-z0-9-]{1,80}$/i.test(value) ? value : 'antti'
+}
+
+const decodeApplicationServerKey = (value: string) => {
+  const padding = '='.repeat((4 - value.length % 4) % 4)
+  const binary = window.atob((value + padding).replace(/-/g, '+').replace(/_/g, '/'))
+  return Uint8Array.from(binary, character => character.charCodeAt(0))
+}
+
+const subscriptionUsesKey = (subscription: PushSubscription, key: Uint8Array) => {
+  const current = subscription.options.applicationServerKey
+  if (!current) return false
+  const bytes = new Uint8Array(current)
+  return bytes.length === key.length && bytes.every((value, index) => value === key[index])
+}
+
 const unreadCount = (conversation: Conversation) => conversation.messages.length > 0
   ? conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
   : conversation.unreadTotal ?? 0
@@ -687,7 +707,7 @@ export default function App() {
   const [conversations, setConversations] = useState(seedConversations)
   const [activeFolder, setActiveFolder] = useState<FolderId>('all')
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
-  const [activeId, setActiveId] = useState('antti')
+  const [activeId, setActiveId] = useState(initialConversationID)
   const [activeTopic, setActiveTopic] = useState('TCP/IP Course')
   const [searchQuery, setSearchQuery] = useState('')
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false)
@@ -737,6 +757,8 @@ export default function App() {
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
   const [accountAction, setAccountAction] = useState<string | null>(null)
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
+  const [pushStatus, setPushStatus] = useState<PushStatus>('checking')
+  const [pushAction, setPushAction] = useState(false)
   const [signatureAccountId, setSignatureAccountId] = useState<AccountId | null>(null)
   const [signatureDraft, setSignatureDraft] = useState('')
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
@@ -765,6 +787,13 @@ export default function App() {
     queryKey: ['conversation-search', debouncedSearch],
     queryFn: () => mailApi.searchConversations(debouncedSearch),
     enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const pushConfigurationQuery = useQuery({
+    queryKey: ['push-configuration'],
+    queryFn: mailApi.pushConfiguration,
+    enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline,
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -866,6 +895,36 @@ export default function App() {
       })
       .catch(error => setSyncError(apiErrorMessage(error)))
   }, [mailboxQuery.data?.offline, mailboxQuery.isSuccess])
+
+  useEffect(() => {
+    if (mailboxQuery.data?.offline) {
+      setPushStatus('offline')
+      return
+    }
+    if (mailboxQuery.isError) {
+      setPushStatus('unavailable')
+      return
+    }
+    if (pushConfigurationQuery.isError || pushConfigurationQuery.data?.enabled === false) {
+      setPushStatus('unavailable')
+      return
+    }
+    if (!pushConfigurationQuery.data?.publicKey) return
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      setPushStatus('unsupported')
+      return
+    }
+    let active = true
+    const applicationServerKey = decodeApplicationServerKey(pushConfigurationQuery.data.publicKey)
+    void navigator.serviceWorker.ready
+      .then(registration => registration.pushManager.getSubscription())
+      .then(subscription => {
+        if (!active) return
+        setPushStatus(subscription && subscriptionUsesKey(subscription, applicationServerKey) ? 'enabled' : Notification.permission === 'denied' ? 'denied' : 'disabled')
+      })
+      .catch(() => { if (active) setPushStatus('unsupported') })
+    return () => { active = false }
+  }, [mailboxQuery.data?.offline, mailboxQuery.isError, pushConfigurationQuery.data, pushConfigurationQuery.isError])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
@@ -1606,6 +1665,60 @@ export default function App() {
     }
   }
 
+  const enablePushNotifications = async () => {
+    const publicKey = pushConfigurationQuery.data?.publicKey
+    if (!publicKey || !('serviceWorker' in navigator) || !('Notification' in window)) return
+    setPushAction(true)
+    setAccountNotice(null)
+    try {
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted') {
+        setPushStatus('denied')
+        setAccountNotice('Browser notification permission was not granted.')
+        return
+      }
+      const registration = await navigator.serviceWorker.ready
+      const applicationServerKey = decodeApplicationServerKey(publicKey)
+      let subscription = await registration.pushManager.getSubscription()
+      if (subscription && !subscriptionUsesKey(subscription, applicationServerKey)) {
+        await subscription.unsubscribe()
+        subscription = null
+      }
+      subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })
+      const serialized = subscription.toJSON()
+      if (!serialized.keys?.p256dh || !serialized.keys.auth) throw new Error('The browser returned an incomplete push subscription.')
+      await mailApi.savePushSubscription({ endpoint: subscription.endpoint, keys: { p256dh: serialized.keys.p256dh, auth: serialized.keys.auth } })
+      setPushStatus('enabled')
+      setAccountNotice('New mail notifications are enabled on this device.')
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(error instanceof MailApiError ? error.message : error instanceof Error ? error.message : 'Notifications could not be enabled.')
+    } finally {
+      setPushAction(false)
+    }
+  }
+
+  const disablePushNotifications = async () => {
+    if (!('serviceWorker' in navigator)) return
+    setPushAction(true)
+    setAccountNotice(null)
+    try {
+      const registration = await navigator.serviceWorker.ready
+      const subscription = await registration.pushManager.getSubscription()
+      if (subscription) {
+        await mailApi.deletePushSubscription(subscription.endpoint)
+        await subscription.unsubscribe()
+      }
+      setPushStatus('disabled')
+      setAccountNotice('New mail notifications are disabled on this device.')
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setPushAction(false)
+    }
+  }
+
   const disconnectAccount = async (account: MailAccount) => {
     if (!window.confirm(`Disconnect ${account.address}? Cached mail and drafts for this account will be removed from Kern.`)) return
     setAccountAction(`delete:${account.id}`)
@@ -1643,6 +1756,15 @@ export default function App() {
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
   const reviewAccount = sendReview ? accounts.find(account => account.id === sendReview.accountId) : undefined
   const pendingConversation = pendingSend ? conversations.find(conversation => conversation.id === pendingSend.conversationId) : null
+  const pushStatusText: Record<PushStatus, string> = {
+    checking: 'Checking this browser…',
+    enabled: 'Enabled on this device',
+    disabled: 'Off on this device',
+    denied: 'Blocked in browser settings',
+    unsupported: 'Not supported by this browser',
+    unavailable: 'Not configured on this server',
+    offline: 'Connect to change this setting',
+  }
 
   if (mailboxQuery.error instanceof MailApiError && mailboxQuery.error.status === 401) {
     return (
@@ -2026,6 +2148,15 @@ export default function App() {
                 </div>
               ))}
             </div>
+            <section className="notification-setting" aria-label="New mail notifications">
+              <span>{pushStatus === 'enabled' ? <Bell size={17} /> : <BellOff size={17} />}</span>
+              <div><strong>New mail notifications</strong><small>{pushStatusText[pushStatus]}</small></div>
+              {pushStatus === 'enabled'
+                ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void disablePushNotifications()}>{pushAction ? 'Saving…' : 'Turn off'}</button>
+                : pushStatus === 'disabled'
+                  ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void enablePushNotifications()}>{pushAction ? 'Enabling…' : 'Enable'}</button>
+                  : null}
+            </section>
             {accounts.length === 1 && <p className="account-guard"><Info size={15} /> Keep this account connected so that you can sign in again.</p>}
             {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
             <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button></footer>
