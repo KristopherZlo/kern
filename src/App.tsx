@@ -18,6 +18,7 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  Forward,
   GraduationCap,
   GripHorizontal,
   Image as ImageIcon,
@@ -66,6 +67,9 @@ type MailMessage = {
   sender: 'them' | 'you'
   author: string
   address: string
+  recipients?: string[]
+  cc?: string[]
+  bcc?: string[]
   topic: string
   date: string
   time: string
@@ -105,6 +109,11 @@ type SendReview = {
   subjectDraft: string
   previousTopic: string
   recipients?: MailRecipient[]
+  cc?: MailRecipient[]
+  bcc?: MailRecipient[]
+  threadId?: string
+  replyToMessageId?: string
+  replyMode?: 'reply' | 'reply-all'
 }
 
 type PendingSend = SendReview & {
@@ -123,6 +132,8 @@ type MailRecipient = {
 type NewMailDraft = {
   recipients: MailRecipient[]
   recipientQuery: string
+  cc: string
+  bcc: string
   subject: string
   body: string
   account: AccountId
@@ -133,7 +144,7 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; letter: string; color: string }
 
-const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', subject: '', body: '', account: 'gmail' }
+const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', account: 'gmail' }
 
 const seedAccounts: MailAccount[] = [
   { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', letter: 'G', color: '#a74e35' },
@@ -313,6 +324,34 @@ const formatMessageMoment = (value: string) => {
   }
 }
 
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+const splitAddresses = (value: string) => value
+  .split(/[,;\n]+/)
+  .map(address => address.trim().toLowerCase())
+  .filter(Boolean)
+
+const validAddressField = (value: string) => splitAddresses(value).every(address => emailPattern.test(address))
+
+const recipientName = (address: string, conversations: Conversation[]) => conversations
+  .find(conversation => conversation.address.toLowerCase() === address)?.name
+  ?? address.split('@')[0].split(/[._-]/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join(' ')
+
+const recipientsFromAddresses = (addresses: string[], conversations: Conversation[]) => addresses.map(address => ({
+  address,
+  name: recipientName(address, conversations),
+}))
+
+const uniqueExternalAddresses = (addresses: string[], accounts: MailAccount[]) => {
+  const own = new Set(accounts.map(account => account.address.toLowerCase()))
+  return Array.from(new Set(addresses.map(address => address.trim().toLowerCase()).filter(address => emailPattern.test(address) && !own.has(address))))
+}
+
+const hasDuplicateEnvelopeAddress = (...groups: MailRecipient[][]) => {
+  const addresses = groups.flat().map(recipient => recipient.address.trim().toLowerCase())
+  return new Set(addresses).size !== addresses.length
+}
+
 const mapApiMessage = (message: ApiMessage): MailMessage => {
   const moment = formatMessageMoment(message.sentAt)
   return {
@@ -322,6 +361,9 @@ const mapApiMessage = (message: ApiMessage): MailMessage => {
     sender: message.sender,
     author: message.author,
     address: message.address,
+    recipients: message.recipients,
+    cc: message.cc,
+    bcc: message.bcc,
     topic: message.topic,
     date: moment.date,
     time: moment.time,
@@ -380,6 +422,9 @@ export default function App() {
   const [metadataId, setMetadataId] = useState<string | null>(null)
   const [statusMenuId, setStatusMenuId] = useState<string | null>(null)
   const [showCopies, setShowCopies] = useState(false)
+  const [composerCc, setComposerCc] = useState('')
+  const [composerBcc, setComposerBcc] = useState('')
+  const [composeMode, setComposeMode] = useState<'reply' | 'reply-all'>('reply')
   const [sendReview, setSendReview] = useState<SendReview | null>(null)
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
   const [pendingSeconds, setPendingSeconds] = useState(0)
@@ -387,6 +432,7 @@ export default function App() {
   const [sendCanceling, setSendCanceling] = useState(false)
   const [newMailOpen, setNewMailOpen] = useState(false)
   const [newMail, setNewMail] = useState<NewMailDraft>(emptyNewMail)
+  const [newMailCopiesOpen, setNewMailCopiesOpen] = useState(false)
   const [recipientMenuOpen, setRecipientMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [showAllFolders, setShowAllFolders] = useState(false)
@@ -515,6 +561,33 @@ export default function App() {
     ? activeConversation.messages
     : activeConversation.messages.filter(message => message.topic === activeTopic)
 
+  const activeReplyTarget = visibleMessages.at(-1)
+  const conversationAddresses = uniqueExternalAddresses(splitAddresses(activeConversation.address), accounts)
+  const replyAddresses = uniqueExternalAddresses(activeReplyTarget?.sender === 'them'
+    ? [activeReplyTarget.address]
+    : activeReplyTarget?.recipients?.length ? activeReplyTarget.recipients : conversationAddresses, accounts)
+  const replyAllAddresses = uniqueExternalAddresses([
+    activeReplyTarget?.address ?? '',
+    ...(activeReplyTarget?.recipients ?? []),
+    ...(activeReplyTarget?.cc ?? []),
+    ...conversationAddresses,
+  ], accounts)
+  const composerRecipients = recipientsFromAddresses(composeMode === 'reply-all' ? replyAllAddresses : replyAddresses, conversations)
+  const composerDraftRecipients = newTopic ? recipientsFromAddresses(conversationAddresses, conversations) : composerRecipients
+  const composerCC = recipientsFromAddresses(splitAddresses(composerCc), conversations)
+  const composerBCC = recipientsFromAddresses(splitAddresses(composerBcc), conversations)
+  const composerRecipientKey = composerDraftRecipients.map(recipient => recipient.address).join(',')
+  const composerCCKey = composerCC.map(recipient => recipient.address).join(',')
+  const composerBCCKey = composerBCC.map(recipient => recipient.address).join(',')
+  const composerEnvelopeError = !validAddressField(composerCc) || !validAddressField(composerBcc)
+    ? 'Enter complete CC and BCC addresses.'
+    : hasDuplicateEnvelopeAddress(composerDraftRecipients, composerCC, composerBCC) ? 'Each recipient can occur only once.' : ''
+  const newMailCC = recipientsFromAddresses(splitAddresses(newMail.cc), conversations)
+  const newMailBCC = recipientsFromAddresses(splitAddresses(newMail.bcc), conversations)
+  const newMailEnvelopeError = !validAddressField(newMail.cc) || !validAddressField(newMail.bcc)
+    ? 'Enter complete CC and BCC addresses.'
+    : hasDuplicateEnvelopeAddress(newMail.recipients, newMailCC, newMailBCC) ? 'Each recipient can occur only once.' : ''
+
   const attachments = activeConversation.messages.flatMap(message => (message.attachments ?? []).map(attachment => ({ ...attachment, message })))
 
   const selectConversation = (id: string) => {
@@ -525,6 +598,10 @@ export default function App() {
     setComposerText(conversation.draft ?? '')
     setComposerAccount(conversation.account)
     setNewTopic(false)
+    setComposeMode('reply')
+    setComposerCc('')
+    setComposerBcc('')
+    setShowCopies(false)
     setFilesOpen(false)
     setComposerDetailsOpen(false)
     setFormattingOpen(false)
@@ -576,31 +653,34 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!mailboxQuery.isSuccess || !composerText.trim()) return
+    if (!mailboxQuery.isSuccess || !composerText.trim() || composerDraftRecipients.length === 0 || composerEnvelopeError) return
     const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
     const timer = window.setTimeout(() => {
       void mailApi.saveDraft(activeConversation.id, {
         accountId: composerAccount,
-        recipients: [{ name: activeConversation.name, address: activeConversation.address }],
+        recipients: composerDraftRecipients,
+        cc: composerCC,
+        bcc: composerBCC,
         subject,
         body: composerText,
       }).catch(error => setSyncError(apiErrorMessage(error)))
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.address, activeConversation.id, activeConversation.name, activeTopic, composerAccount, composerText, mailboxQuery.isSuccess, newSubject, newTopic, topics])
+  }, [activeConversation.id, activeTopic, composerAccount, composerBCCKey, composerCCKey, composerEnvelopeError, composerRecipientKey, composerText, mailboxQuery.isSuccess, newSubject, newTopic, topics])
 
   const openNewMail = () => {
     setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })
+    setNewMailCopiesOpen(false)
     setRecipientMenuOpen(false)
     setNewMailOpen(true)
   }
 
   const selectNewRecipient = (conversation: Conversation) => {
+    const selectedAddresses = splitAddresses(conversation.address).filter(address => emailPattern.test(address))
+    const selectedRecipients = selectedAddresses.map(address => ({ address, name: selectedAddresses.length === 1 ? conversation.name : recipientName(address, conversations) }))
     setNewMail(draft => ({
       ...draft,
-      recipients: draft.recipients.some(recipient => recipient.address.toLowerCase() === conversation.address.toLowerCase())
-        ? draft.recipients
-        : [...draft.recipients, { address: conversation.address, name: conversation.name }],
+      recipients: [...draft.recipients, ...selectedRecipients.filter(selected => !draft.recipients.some(recipient => recipient.address.toLowerCase() === selected.address))],
       recipientQuery: '',
       account: draft.recipients.length === 0 ? conversation.account : draft.account,
     }))
@@ -623,6 +703,33 @@ export default function App() {
   }
 
   const removeRecipient = (address: string) => setNewMail(draft => ({ ...draft, recipients: draft.recipients.filter(recipient => recipient.address !== address) }))
+
+  const startReply = (message: MailMessage, mode: 'reply' | 'reply-all') => {
+    setActiveTopic(message.topic)
+    setNewTopic(false)
+    setComposeMode(mode)
+    setComposerDetailsOpen(mode === 'reply-all')
+    setMetadataId(null)
+    window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus())
+  }
+
+  const forwardMessage = (message: MailMessage) => {
+    const subject = /^fwd:/i.test(message.topic) ? message.topic : `Fwd: ${message.topic}`
+    const body = [
+      '',
+      '---------- Forwarded message ----------',
+      `From: ${message.author} <${message.address}>`,
+      `Date: ${message.date} at ${message.time}`,
+      `Subject: ${message.topic}`,
+      '',
+      ...message.body,
+    ].join('\n')
+    setNewMail({ ...emptyNewMail, subject, body, account: composerAccount })
+    setNewMailCopiesOpen(false)
+    setRecipientMenuOpen(false)
+    setMetadataId(null)
+    setNewMailOpen(true)
+  }
 
   const openNewFolder = () => {
     setFolderDraft({ name: '', iconId: 'folder', addCurrent: Boolean(activeConversation.id), rules: [] })
@@ -664,7 +771,7 @@ export default function App() {
 
   const requestNewMail = (event: FormEvent) => {
     event.preventDefault()
-    if (newMail.recipients.length === 0 || !newMail.subject.trim() || !newMail.body.trim() || pendingSend) return
+    if (newMail.recipients.length === 0 || newMail.recipientQuery.trim() || newMailEnvelopeError || !newMail.subject.trim() || !newMail.body.trim() || pendingSend) return
     const address = newMail.recipients.map(recipient => recipient.address).join(', ')
     const existing = newMail.recipients.length === 1 ? conversations.find(conversation => conversation.address.toLowerCase() === address.toLowerCase()) : undefined
     const name = existing?.name ?? newMail.recipients.map(recipient => recipient.name).join(', ')
@@ -692,14 +799,15 @@ export default function App() {
       body: newMail.body.trim().split('\n').filter(Boolean),
       delivery: 'waiting',
     }
-    setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients })
+    setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients, cc: newMailCC, bcc: newMailBCC })
     setNewMailOpen(false)
   }
 
   const requestSend = (event: FormEvent) => {
     event.preventDefault()
-    if (pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || !composerText.trim() || (newTopic && !newSubject.trim())) return
-    const topic = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? 'No subject' : activeTopic
+    const recipients = newTopic ? recipientsFromAddresses(conversationAddresses, conversations) : composerRecipients
+    if (pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || recipients.length === 0 || composerEnvelopeError || !composerText.trim() || (newTopic && !newSubject.trim())) return
+    const topic = newTopic ? newSubject.trim() : activeTopic === 'all' ? activeReplyTarget?.topic ?? topics.at(-1) ?? 'No subject' : activeTopic
     const newMessage: MailMessage = {
       id: `local-${Date.now()}`,
       sender: 'you',
@@ -711,7 +819,14 @@ export default function App() {
       body: composerText.trim().split('\n').filter(Boolean),
       delivery: 'waiting',
     }
-    setSendReview({ source: 'composer', conversationId: activeConversation.id, accountId: composerAccount, message: newMessage, draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic })
+    setSendReview({
+      source: 'composer', conversationId: activeConversation.id, accountId: composerAccount, message: newMessage,
+      draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic,
+      recipients, cc: composerCC, bcc: composerBCC,
+      threadId: newTopic ? undefined : activeReplyTarget?.threadId,
+      replyToMessageId: newTopic ? undefined : activeReplyTarget?.providerId ?? activeReplyTarget?.id,
+      replyMode: composeMode,
+    })
   }
 
   const confirmSend = async () => {
@@ -719,7 +834,6 @@ export default function App() {
     const review = sendReview
     const source = conversations.find(conversation => conversation.id === review.conversationId) ?? review.conversationTemplate
     if (!source) return
-    const replyTarget = source.messages.filter(message => message.topic === review.message.topic).at(-1)
     const recipients = review.recipients ?? [{ name: source.name, address: source.address }]
     const requestStartedAt = Date.now()
     setSendSubmitting(true)
@@ -727,10 +841,12 @@ export default function App() {
       const result = mailboxQuery.isSuccess
         ? await mailApi.createOutgoing({
             conversationId: review.conversationTemplate ? undefined : review.conversationId,
-            threadId: review.wasNewTopic ? undefined : replyTarget?.threadId,
-            replyToMessageId: review.wasNewTopic ? undefined : replyTarget?.providerId ?? replyTarget?.id,
+            threadId: review.threadId,
+            replyToMessageId: review.replyToMessageId,
             accountId: review.accountId,
             recipients,
+            cc: review.cc,
+            bcc: review.bcc,
             subject: review.message.topic,
             body: review.draft,
           })
@@ -782,6 +898,10 @@ export default function App() {
       setComposerText('')
       setNewSubject('')
       setNewTopic(false)
+      setComposeMode('reply')
+      setComposerCc('')
+      setComposerBcc('')
+      setShowCopies(false)
       setComposerDetailsOpen(false)
       setFormattingOpen(false)
       setNewMail(emptyNewMail)
@@ -806,15 +926,25 @@ export default function App() {
           ? { ...item, messages: item.messages.filter(message => message.id !== queued.message.id), preview: queued.previousPreview, time: queued.previousTime, draft: queued.draft }
           : item))
       if (queued.source === 'new-mail') {
-        setNewMail({ recipients: queued.recipients ?? [], recipientQuery: '', subject: queued.subjectDraft, body: queued.draft, account: queued.accountId })
+        setNewMail({
+          recipients: queued.recipients ?? [], recipientQuery: '',
+          cc: queued.cc?.map(recipient => recipient.address).join(', ') ?? '',
+          bcc: queued.bcc?.map(recipient => recipient.address).join(', ') ?? '',
+          subject: queued.subjectDraft, body: queued.draft, account: queued.accountId,
+        })
+        setNewMailCopiesOpen(Boolean(queued.cc?.length || queued.bcc?.length))
         setNewMailOpen(true)
         setMobilePane('list')
       } else if (activeId === queued.conversationId) {
         setComposerText(queued.draft)
         setNewTopic(queued.wasNewTopic)
+        setComposeMode(queued.replyMode ?? 'reply')
         setNewSubject(queued.subjectDraft)
         setActiveTopic(queued.previousTopic)
-        setComposerDetailsOpen(queued.wasNewTopic)
+        setComposerCc(queued.cc?.map(recipient => recipient.address).join(', ') ?? '')
+        setComposerBcc(queued.bcc?.map(recipient => recipient.address).join(', ') ?? '')
+        setShowCopies(Boolean(queued.cc?.length || queued.bcc?.length))
+        setComposerDetailsOpen(queued.wasNewTopic || Boolean(queued.cc?.length || queued.bcc?.length))
       }
       setPendingSend(null)
       setSyncError(null)
@@ -1073,7 +1203,7 @@ export default function App() {
                             <span>{message.readState === 'keep' ? 'Keep for later' : message.readState === 'unread' ? 'Unread' : 'Read'}</span>
                           </button>
                         )}
-                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply"><Reply size={16} /></button>}
+                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
                         <IconButton label="Message details" active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Ellipsis size={18} /></IconButton>
                       </div>
                     </div>
@@ -1097,10 +1227,17 @@ export default function App() {
                     {metadataId === message.id && (
                       <div className="metadata-panel">
                         <div><span>From</span><strong>{message.author} &lt;{message.address}&gt;</strong></div>
-                        <div><span>To</span><strong>{message.sender === 'you' ? activeConversation.address : account.address}</strong></div>
+                        <div><span>To</span><strong>{message.recipients?.join(', ') || (message.sender === 'you' ? activeConversation.address : account.address)}</strong></div>
+                        {Boolean(message.cc?.length) && <div><span>Cc</span><strong>{message.cc?.join(', ')}</strong></div>}
+                        {Boolean(message.bcc?.length) && <div><span>Bcc</span><strong>{message.bcc?.join(', ')}</strong></div>}
                         <div><span>Subject</span><strong>{message.topic}</strong></div>
                         <div><span>Account</span><strong>{account.name} · Gmail API</strong></div>
-                        <button type="button"><Info size={15} /> Show original</button>
+                        <div className="message-actions">
+                          <button type="button" onClick={() => startReply(message, 'reply')}><Reply size={15} /> Reply</button>
+                          <button type="button" onClick={() => startReply(message, 'reply-all')}><ReplyAll size={15} /> Reply all</button>
+                          <button type="button" onClick={() => forwardMessage(message)}><Forward size={15} /> Forward</button>
+                          <button type="button"><Info size={15} /> Show original</button>
+                        </div>
                       </div>
                     )}
                   </article>
@@ -1135,13 +1272,14 @@ export default function App() {
             <div className="composer-recipient-row">
               <span className="field-label">To</span>
               <span className="recipient-mini" style={{ backgroundColor: activeConversation.color }}>{activeConversation.initials}</span>
-              <span className="recipient-value"><strong>{activeConversation.name}</strong><small>{activeConversation.address}</small></span>
+              <span className="recipient-value"><strong>{composerDraftRecipients.map(recipient => recipient.name).join(', ')}</strong><small>{composerDraftRecipients.map(recipient => recipient.address).join(', ')}</small></span>
               <button className="copy-toggle" type="button" onClick={() => setShowCopies(value => !value)}>Cc / Bcc</button>
             </div>
             {showCopies && (
               <div className="copy-fields">
-                <label><span>Cc</span><input placeholder="Add recipients" /></label>
-                <label><span>Bcc</span><input placeholder="Add recipients" /></label>
+                <label><span>Cc</span><input value={composerCc} onChange={event => setComposerCc(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(composerEnvelopeError)} /></label>
+                <label><span>Bcc</span><input value={composerBcc} onChange={event => setComposerBcc(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(composerEnvelopeError)} /></label>
+                {composerEnvelopeError && <small className="recipient-error">{composerEnvelopeError}</small>}
               </div>
             )}
             <div className="composer-subject-row">
@@ -1151,7 +1289,23 @@ export default function App() {
                 : <strong>{activeTopic === 'all' ? topics.at(-1) : activeTopic}</strong>}
               <button type="button" onClick={() => { setNewTopic(value => !value); setNewSubject('') }}>{newTopic ? 'Use current topic' : 'New topic'}</button>
             </div>
-            <div className="composer-options"><button className="reply-mode" type="button"><ReplyAll size={15} /><span>Reply all</span><ChevronDown size={14} /></button></div>
+            {!newTopic && <div className="composer-options">
+              <label className="reply-mode">
+                {composeMode === 'reply-all' ? <ReplyAll size={15} /> : <Reply size={15} />}
+                <span>{composeMode === 'reply-all' ? 'Reply all' : 'Reply'}</span><ChevronDown size={14} />
+                <select aria-label="Reply action" value={composeMode} onChange={event => {
+                  if (event.target.value === 'forward') {
+                    if (activeReplyTarget) forwardMessage(activeReplyTarget)
+                    return
+                  }
+                  setComposeMode(event.target.value as 'reply' | 'reply-all')
+                }}>
+                  <option value="reply">Reply</option>
+                  <option value="reply-all">Reply all</option>
+                  <option value="forward">Forward</option>
+                </select>
+              </label>
+            </div>}
           </div>}
           {formattingOpen && <div className="composer-formatbar">
             <div>
@@ -1171,7 +1325,7 @@ export default function App() {
                 <i style={{ backgroundColor: sendingAccount.color }}>{sendingAccount.letter}</i><span>{sendingAccount.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
-              <button className="send-button" type="submit" disabled={Boolean(pendingSend) || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
+              <button className="send-button" type="submit" disabled={Boolean(pendingSend) || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
             </div>
           </div>
         </form>
@@ -1238,6 +1392,7 @@ export default function App() {
                       aria-label="Recipient"
                     />
                   </div>
+                  <button className="new-mail-copy-toggle" type="button" onClick={() => setNewMailCopiesOpen(value => !value)} aria-expanded={newMailCopiesOpen}>Cc / Bcc</button>
                 </div>
                 {recipientMenuOpen && Boolean(newMail.recipientQuery.trim()) && (
                   <div className="recipient-suggestions">
@@ -1254,6 +1409,11 @@ export default function App() {
                   </div>
                 )}
               </div>
+              {newMailCopiesOpen && <div className="new-copy-fields">
+                <label><span>Cc</span><input value={newMail.cc} onChange={event => setNewMail(draft => ({ ...draft, cc: event.target.value }))} placeholder="name@example.com" aria-invalid={Boolean(newMailEnvelopeError)} /></label>
+                <label><span>Bcc</span><input value={newMail.bcc} onChange={event => setNewMail(draft => ({ ...draft, bcc: event.target.value }))} placeholder="name@example.com" aria-invalid={Boolean(newMailEnvelopeError)} /></label>
+                {newMailEnvelopeError && <small className="recipient-error">{newMailEnvelopeError}</small>}
+              </div>}
               <label className="new-subject-field"><span>Subject</span><input value={newMail.subject} onChange={event => setNewMail(draft => ({ ...draft, subject: event.target.value }))} placeholder="Email subject" /></label>
             </div>
             <div className="new-mail-formatbar">
@@ -1270,7 +1430,7 @@ export default function App() {
                 <span>{accounts.find(item => item.id === newMail.account)?.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={newMail.account} onChange={event => setNewMail(draft => ({ ...draft, account: event.target.value as AccountId }))}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
-              <div><button className="secondary-button" type="button" onClick={() => setNewMailOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={newMail.recipients.length === 0 || !newMail.subject.trim() || !newMail.body.trim() || Boolean(pendingSend)}><Send size={16} /> Review email</button></div>
+              <div><button className="secondary-button" type="button" onClick={() => setNewMailOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={newMail.recipients.length === 0 || Boolean(newMail.recipientQuery.trim()) || Boolean(newMailEnvelopeError) || !newMail.subject.trim() || !newMail.body.trim() || Boolean(pendingSend)}><Send size={16} /> Review email</button></div>
             </footer>
           </form>
         </div>
@@ -1286,6 +1446,8 @@ export default function App() {
             <div className="review-addresses">
               <div><span>From</span><strong>{sendReview.message.address}</strong></div>
               <div><span>To</span><strong>{sendReview.recipients?.map(recipient => `${recipient.name} <${recipient.address}>`).join(', ') ?? `${reviewConversation.name} <${reviewConversation.address}>`}</strong></div>
+              {Boolean(sendReview.cc?.length) && <div><span>Cc</span><strong>{sendReview.cc?.map(recipient => `${recipient.name} <${recipient.address}>`).join(', ')}</strong></div>}
+              {Boolean(sendReview.bcc?.length) && <div><span>Bcc</span><strong>{sendReview.bcc?.map(recipient => `${recipient.name} <${recipient.address}>`).join(', ')}</strong></div>}
               <div><span>Subject</span><strong>{sendReview.message.topic}</strong></div>
             </div>
             <div className="review-message">

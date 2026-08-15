@@ -21,6 +21,9 @@ export type ApiMessage = {
   sender: 'them' | 'you'
   author: string
   address: string
+  recipients?: string[]
+  cc?: string[]
+  bcc?: string[]
   topic: string
   sentAt: string
   body: string[]
@@ -67,6 +70,8 @@ export type OutgoingInput = {
   replyToMessageId?: string
   accountId: string
   recipients: RecipientInput[]
+  cc?: RecipientInput[]
+  bcc?: RecipientInput[]
   subject: string
   body: string
 }
@@ -196,7 +201,7 @@ export const mailApi = {
     return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
   },
 
-  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; subject: string; body: string }) {
+  saveDraft(conversationId: string, draft: { accountId: string; recipients: RecipientInput[]; cc?: RecipientInput[]; bcc?: RecipientInput[]; subject: string; body: string }) {
     return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
   },
 
