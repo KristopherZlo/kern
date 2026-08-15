@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: kern
       POSTGRES_USER: kern
-      POSTGRES_PASSWORD: kern_local_only
+      POSTGRES_PASSWORD: ${KERN_POSTGRES_PASSWORD:?Set KERN_POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
