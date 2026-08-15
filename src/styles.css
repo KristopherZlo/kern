@@ -2270,6 +2270,64 @@ input[aria-invalid='true'] {
   opacity: 0.5;
 }
 
+.session-settings {
+  margin: 0 18px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.session-settings summary {
+  padding: 10px 0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.session-settings > p {
+  margin: 0 0 10px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.session-row strong,
+.session-row small {
+  display: block;
+}
+
+.session-row strong {
+  font-size: 11px;
+}
+
+.session-row small {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.session-row button {
+  padding: 5px 8px;
+  border: 0;
+  color: #8f3128;
+  background: transparent;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.session-row button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
 .account-entry {
   border-bottom: 1px solid var(--line);
 }

@@ -469,6 +469,11 @@ const formatSyncTime = (value?: string) => {
   return `Last synchronized ${new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(date)}`
 }
 
+const formatSessionTime = (value: string) => {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Unknown start time' : `Started ${new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(date)}`
+}
+
 const maxAttachmentCount = 10
 const maxAttachmentBytes = 18 * 1024 * 1024
 
@@ -782,6 +787,8 @@ export default function App() {
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
   const [pushStatus, setPushStatus] = useState<PushStatus>('checking')
   const [pushAction, setPushAction] = useState(false)
+  const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false)
+  const [sessionAction, setSessionAction] = useState<string | null>(null)
   const [signatureAccountId, setSignatureAccountId] = useState<AccountId | null>(null)
   const [signatureDraft, setSignatureDraft] = useState('')
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
@@ -817,6 +824,13 @@ export default function App() {
     queryKey: ['push-configuration'],
     queryFn: mailApi.pushConfiguration,
     enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const sessionsQuery = useQuery({
+    queryKey: ['device-sessions'],
+    queryFn: mailApi.sessions,
+    enabled: accountSettingsOpen && sessionSettingsOpen && !mailboxQuery.data?.offline,
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -948,6 +962,10 @@ export default function App() {
       .catch(() => { if (active) setPushStatus('unsupported') })
     return () => { active = false }
   }, [mailboxQuery.data?.offline, mailboxQuery.isError, pushConfigurationQuery.data, pushConfigurationQuery.isError])
+
+  useEffect(() => {
+    if (mailboxQuery.error instanceof MailApiError && mailboxQuery.error.status === 401) void mailApi.clearOfflineData().catch(() => undefined)
+  }, [mailboxQuery.error])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
@@ -1742,6 +1760,39 @@ export default function App() {
     }
   }
 
+  const clearCurrentBrowser = async () => {
+    if ('serviceWorker' in navigator) {
+      const registration = await navigator.serviceWorker.ready.catch(() => undefined)
+      const subscription = await registration?.pushManager.getSubscription().catch(() => undefined)
+      await subscription?.unsubscribe().catch(() => undefined)
+    }
+    try {
+      await mailApi.clearOfflineData()
+    } finally {
+      window.location.replace('/')
+    }
+  }
+
+  const revokeDeviceSession = async (id: string, current = false) => {
+    if (!window.confirm(current ? 'Sign out on this device?' : 'Sign out this device?')) return
+    setSessionAction(id)
+    setAccountNotice(null)
+    try {
+      if (current) {
+        await mailApi.logout()
+        await clearCurrentBrowser()
+        return
+      }
+      await mailApi.revokeSession(id)
+      await sessionsQuery.refetch()
+      setAccountNotice('The device session was revoked.')
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setSessionAction(null)
+    }
+  }
+
   const disconnectAccount = async (account: MailAccount) => {
     if (!window.confirm(`Disconnect ${account.address}? Cached mail and drafts for this account will be removed from Kern.`)) return
     setAccountAction(`delete:${account.id}`)
@@ -2180,6 +2231,19 @@ export default function App() {
                   ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void enablePushNotifications()}>{pushAction ? 'Enabling…' : 'Enable'}</button>
                   : null}
             </section>
+            <details className="session-settings" open={sessionSettingsOpen} onToggle={event => setSessionSettingsOpen(event.currentTarget.open)}>
+              <summary>Active sessions</summary>
+              {mailboxQuery.data?.offline
+                ? <p>Connect to manage signed-in devices.</p>
+                : sessionsQuery.isLoading
+                  ? <p>Loading sessions…</p>
+                  : sessionsQuery.isError
+                    ? <p>Sessions are unavailable.</p>
+                    : sessionsQuery.data?.map(session => <div className="session-row" key={session.id}>
+                      <span><strong>{session.deviceName}</strong><small>{formatSessionTime(session.createdAt)}{session.current ? ' · This device' : ''}</small></span>
+                      <button type="button" disabled={Boolean(sessionAction)} onClick={() => void revokeDeviceSession(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
+                    </div>)}
+            </details>
             {accounts.length === 1 && <p className="account-guard"><Info size={15} /> Keep this account connected so that you can sign in again.</p>}
             {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
             <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button></footer>

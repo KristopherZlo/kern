@@ -10,6 +10,7 @@ import {
   queuedDraft,
   queuedDrafts,
   removeQueuedDraft,
+  clearOfflineData,
 } from './offline-cache'
 
 export type ApiAccount = {
@@ -95,6 +96,7 @@ export type ApiMailbox = {
 
 export type ApiPushConfiguration = { enabled: boolean; publicKey?: string }
 export type ApiPushSubscription = { endpoint: string; keys: { p256dh: string; auth: string } }
+export type ApiSession = { id: string; deviceName: string; expiresAt: string; createdAt: string; current?: boolean }
 
 export type RecipientInput = { name?: string; address: string }
 
@@ -262,6 +264,20 @@ export const mailApi = {
   deletePushSubscription(endpoint: string) {
     return request<void>('/api/v1/settings/push-subscription', jsonRequest('DELETE', { endpoint }))
   },
+
+  sessions() {
+    return request<ApiSession[]>('/api/v1/sessions')
+  },
+
+  revokeSession(id: string) {
+    return request<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  logout() {
+    return request<void>('/api/v1/auth/logout', jsonRequest('POST', {}), false)
+  },
+
+  clearOfflineData,
 
   syncAccount(id: string) {
     return request<{ status: string }>(`/api/v1/accounts/${encodeURIComponent(id)}/sync`, jsonRequest('POST', {}))

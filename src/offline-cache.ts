@@ -155,3 +155,16 @@ export const mergeQueuedConversationDraft = async (conversation: ApiConversation
   const drafts = new Map((await queuedDrafts()).map(draft => [draft.key, draft]))
   return mergeDraft(conversation, drafts)
 }
+
+export const clearOfflineData = async () => {
+  if (!('indexedDB' in window)) return
+  const database = await databasePromise?.catch(() => undefined)
+  database?.close()
+  databasePromise = undefined
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(databaseName)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error ?? new Error('The offline cache could not be removed.'))
+    request.onblocked = () => reject(new Error('Close other Kern tabs before you sign out.'))
+  })
+}
