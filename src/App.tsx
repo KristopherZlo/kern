@@ -51,7 +51,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { ApiAttachment, ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
+import { ApiAccount, ApiAttachment, ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
 
 type AccountId = string
 type FolderId = string
@@ -157,7 +157,7 @@ type SharedLink = { href: string; label: string; message: MailMessage }
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
-type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; lastSyncAt?: string; syncError?: string; letter: string; color: string }
+type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; letter: string; color: string }
 
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail', attachments: [] }
 
@@ -439,12 +439,14 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
 
 const accountColors = ['#a74e35', '#417164', '#6d5f4d', '#6e5968']
 
-const mapAccount = (account: { id: string; name: string; address: string; provider: string; defaultSender: boolean; lastSyncAt?: string; syncError?: string }, index: number): MailAccount => ({
+const mapAccount = (account: ApiAccount, index: number): MailAccount => ({
   id: account.id,
   name: account.name,
   address: account.address,
   provider: account.provider,
   defaultSender: account.defaultSender,
+  signature: account.signature,
+  signatureHTML: account.signatureHtml,
   lastSyncAt: account.lastSyncAt,
   syncError: account.syncError,
   letter: account.name.trim().charAt(0).toUpperCase() || '@',
@@ -733,6 +735,8 @@ export default function App() {
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
   const [accountAction, setAccountAction] = useState<string | null>(null)
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
+  const [signatureAccountId, setSignatureAccountId] = useState<AccountId | null>(null)
+  const [signatureDraft, setSignatureDraft] = useState('')
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
   const [syncError, setSyncError] = useState<string | null>(null)
   const composerFileInput = useRef<HTMLInputElement>(null)
@@ -1514,6 +1518,28 @@ export default function App() {
     }
   }
 
+  const editAccountSignature = (account: MailAccount) => {
+    setSignatureAccountId(account.id)
+    setSignatureDraft(account.signature ?? '')
+    setAccountNotice(null)
+  }
+
+  const saveAccountSignature = async () => {
+    if (!signatureAccountId) return
+    setAccountAction(`signature:${signatureAccountId}`)
+    try {
+      await mailApi.setAccountSignature(signatureAccountId, signatureDraft)
+      await mailboxQuery.refetch()
+      setSignatureAccountId(null)
+      setAccountNotice('The sending signature was updated.')
+      setSyncError(null)
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setAccountAction(null)
+    }
+  }
+
   const disconnectAccount = async (account: MailAccount) => {
     if (!window.confirm(`Disconnect ${account.address}? Cached mail and drafts for this account will be removed from Kern.`)) return
     setAccountAction(`delete:${account.id}`)
@@ -1545,6 +1571,7 @@ export default function App() {
   const activeFolderName = activeFolder === 'archive' ? 'Archive' : activeFolder === 'spam' ? 'Spam' : allFolderItems.find(item => item.id === activeFolder)?.label ?? 'All mail'
   const visibleUnreadCount = topicMessages.filter(message => message.sender === 'them' && message.readState !== 'read').length
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
+  const reviewAccount = sendReview ? accounts.find(account => account.id === sendReview.accountId) : undefined
   const pendingConversation = pendingSend ? conversations.find(conversation => conversation.id === pendingSend.conversationId) : null
 
   if (mailboxQuery.error instanceof MailApiError && mailboxQuery.error.status === 401) {
@@ -1891,26 +1918,34 @@ export default function App() {
           <section className="account-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
             <header>
               <div><h2 id="account-dialog-title">Email accounts</h2><p>Manage synchronization and the sending account.</p></div>
-              <IconButton label="Close account settings" disabled={Boolean(accountAction)} onClick={() => setAccountSettingsOpen(false)}><X size={19} /></IconButton>
+              <IconButton label="Close account settings" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}><X size={19} /></IconButton>
             </header>
             <div className="account-list">
               {accounts.map(account => (
-                <article className="account-item" key={account.id}>
-                  <i style={{ backgroundColor: account.color }}>{account.letter}</i>
-                  <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : formatSyncTime(account.lastSyncAt)}</small></div>
-                  <div className="account-item-actions">
-                    {account.defaultSender
-                      ? <span className="default-account"><Check size={14} /> Default sender</span>
-                      : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
-                    <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
-                    <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => void disconnectAccount(account)}><Trash2 size={17} /></IconButton>
-                  </div>
-                </article>
+                <div className="account-entry" key={account.id}>
+                  <article className="account-item">
+                    <i style={{ backgroundColor: account.color }}>{account.letter}</i>
+                    <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : formatSyncTime(account.lastSyncAt)}</small></div>
+                    <div className="account-item-actions">
+                      {account.defaultSender
+                        ? <span className="default-account"><Check size={14} /> Default sender</span>
+                        : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
+                      <button type="button" disabled={Boolean(accountAction)} onClick={() => editAccountSignature(account)}><Pencil size={14} /> Signature</button>
+                      <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
+                      <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => void disconnectAccount(account)}><Trash2 size={17} /></IconButton>
+                    </div>
+                  </article>
+                  {signatureAccountId === account.id && <div className="account-signature-editor">
+                    <label><span>Sending signature</span><textarea autoFocus maxLength={10_000} value={signatureDraft} onChange={event => setSignatureDraft(event.target.value)} placeholder="Name, role, and contact details" /></label>
+                    <small>The signature appears in the send review. Kern keeps it outside the draft.</small>
+                    <div><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => setSignatureAccountId(null)}>Cancel</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={() => void saveAccountSignature()}>Save signature</button></div>
+                  </div>}
+                </div>
               ))}
             </div>
             {accounts.length === 1 && <p className="account-guard"><Info size={15} /> Keep this account connected so that you can sign in again.</p>}
             {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
-            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => setAccountSettingsOpen(false)}>Close</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button></footer>
+            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button></footer>
           </section>
         </div>
       )}
@@ -2066,6 +2101,9 @@ export default function App() {
               {sendReview.message.html
                 ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: hydrateInlineImages(sendReview.message.html, sendReview.attachments) }} />
                 : sendReview.message.body.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+              {reviewAccount?.signature && <div className="review-signature"><span>--</span>{reviewAccount.signatureHTML
+                ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: reviewAccount.signatureHTML }} />
+                : <p>{reviewAccount.signature}</p>}</div>}
             </div>
             {sendReview.attachments.length > 0 && <div className="review-attachments">
               {sendReview.attachments.map(attachment => <span key={attachment.id ?? attachment.name}><Paperclip size={14} /><strong>{attachment.name}</strong><small>{attachment.size}</small></span>)}

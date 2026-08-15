@@ -4,6 +4,8 @@ export type ApiAccount = {
   address: string
   provider: string
   defaultSender: boolean
+  signature?: string
+  signatureHtml?: string
   lastSyncAt?: string
   syncError?: string
 }
@@ -196,6 +198,10 @@ export const mailApi = {
 
   setDefaultAccount(id: string) {
     return request<ApiAccount>(`/api/v1/accounts/${encodeURIComponent(id)}`, jsonRequest('PATCH', { defaultSender: true }))
+  },
+
+  setAccountSignature(id: string, signature: string) {
+    return request<ApiAccount>(`/api/v1/accounts/${encodeURIComponent(id)}`, jsonRequest('PATCH', { signature, signatureHtml: '' }))
   },
 
   syncAccount(id: string) {

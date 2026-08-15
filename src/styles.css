@@ -2081,7 +2081,8 @@ input[aria-invalid='true'] {
 
 .account-dialog {
   width: min(660px, 100%);
-  overflow: hidden;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
   border: 1px solid #bfc3bc;
   border-radius: 10px;
   background: #fffefa;
@@ -2187,6 +2188,14 @@ input[aria-invalid='true'] {
   padding: 8px 18px;
 }
 
+.account-entry {
+  border-bottom: 1px solid var(--line);
+}
+
+.account-entry:last-child {
+  border-bottom: 0;
+}
+
 .account-item {
   display: grid;
   min-width: 0;
@@ -2194,7 +2203,47 @@ input[aria-invalid='true'] {
   align-items: center;
   gap: 11px;
   padding: 11px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+.account-signature-editor {
+  display: grid;
+  gap: 7px;
+  padding: 0 0 12px 45px;
+}
+
+.account-signature-editor label,
+.account-signature-editor label > span {
+  display: grid;
+  gap: 5px;
+}
+
+.account-signature-editor label > span,
+.account-signature-editor > small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.account-signature-editor textarea {
+  min-height: 82px;
+  resize: vertical;
+  padding: 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  outline: 0;
+  font: inherit;
+  line-height: 1.45;
+}
+
+.account-signature-editor textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.account-signature-editor > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .account-item:last-child {
@@ -2894,6 +2943,22 @@ input[aria-invalid='true'] {
   margin: 0 0 12px;
   font-size: 13.5px;
   line-height: 1.55;
+}
+
+.review-signature {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.review-signature > span {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.review-signature p {
+  white-space: pre-wrap;
 }
 
 .review-attachments {
