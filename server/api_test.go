@@ -53,6 +53,30 @@ func TestReadStateChangesOneMessage(t *testing.T) {
 	}
 }
 
+func TestConversationListContainsSummaries(t *testing.T) {
+	store := NewMemoryStore()
+	conversations := store.Conversations("everything", "all", "")
+	if len(conversations) == 0 {
+		t.Fatal("conversation list is empty")
+	}
+	for _, conversation := range conversations {
+		if conversation.Messages != nil {
+			t.Fatalf("conversation %q contains message bodies", conversation.ID)
+		}
+	}
+	kela := conversations[1]
+	if kela.ID != "kela" || kela.Unread != 2 {
+		t.Fatalf("Kela summary is %#v", kela)
+	}
+	detail, err := store.Conversation("kela")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Messages) != 2 {
+		t.Fatalf("conversation detail contains %d messages", len(detail.Messages))
+	}
+}
+
 func TestConversationCanUseCustomFolder(t *testing.T) {
 	store := NewMemoryStore()
 	folder, err := store.CreateFolder("Projects", "folder", nil)

@@ -133,6 +133,8 @@ func (s *MemoryStore) Conversations(folderID, accountID, query string) []Convers
 			continue
 		}
 		clone := cloneConversation(conversation)
+		clone.Unread = unreadMessageCount(clone.Messages)
+		clone.Messages = nil
 		if draft, ok := s.drafts[conversation.ID]; ok {
 			clone.Draft = draft.Body
 		}
@@ -190,6 +192,7 @@ func (s *MemoryStore) Conversation(id string) (Conversation, error) {
 	for _, conversation := range s.conversations {
 		if conversation.ID == id {
 			clone := cloneConversation(conversation)
+			clone.Unread = unreadMessageCount(clone.Messages)
 			if draft, ok := s.drafts[id]; ok {
 				clone.Draft = draft.Body
 			}
@@ -197,6 +200,16 @@ func (s *MemoryStore) Conversation(id string) (Conversation, error) {
 		}
 	}
 	return Conversation{}, errNotFound
+}
+
+func unreadMessageCount(messages []Message) int {
+	count := 0
+	for _, message := range messages {
+		if message.Sender == "them" && message.ReadState != "read" {
+			count++
+		}
+	}
+	return count
 }
 
 type ConversationPatch struct {

@@ -41,6 +41,7 @@ type Conversation struct {
 	Color    string    `json:"color"`
 	Preview  string    `json:"preview"`
 	Updated  time.Time `json:"updatedAt"`
+	Unread   int       `json:"unreadCount"`
 	Pinned   bool      `json:"pinned,omitempty"`
 	Muted    bool      `json:"muted,omitempty"`
 	Draft    string    `json:"draft,omitempty"`

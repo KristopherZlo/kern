@@ -83,6 +83,7 @@ type Conversation = {
   color: string
   preview: string
   time: string
+  unreadTotal?: number
   pinned?: boolean
   muted?: boolean
   draft?: string
@@ -323,6 +324,7 @@ const mapApiConversation = (conversation: ApiConversation): Conversation => ({
   color: conversation.color,
   preview: conversation.preview,
   time: formatMessageMoment(conversation.updatedAt).time,
+  unreadTotal: conversation.unreadCount,
   pinned: conversation.pinned,
   muted: conversation.muted,
   draft: conversation.draft,
@@ -330,12 +332,14 @@ const mapApiConversation = (conversation: ApiConversation): Conversation => ({
   folders: conversation.folderIds,
   archived: conversation.archived,
   spam: conversation.spam,
-  messages: conversation.messages.map(mapApiMessage),
+  messages: (conversation.messages ?? []).map(mapApiMessage),
 })
 
 const apiErrorMessage = (error: unknown) => error instanceof MailApiError ? error.message : 'The mail service request failed.'
 
-const unreadCount = (conversation: Conversation) => conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
+const unreadCount = (conversation: Conversation) => conversation.messages.length > 0
+  ? conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
+  : conversation.unreadTotal ?? 0
 
 export default function App() {
   const mailboxQuery = useQuery({ queryKey: ['mailbox'], queryFn: mailApi.loadMailbox, retry: false, refetchOnWindowFocus: false })
@@ -372,6 +376,13 @@ export default function App() {
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean }>({ name: '', iconId: 'folder', addCurrent: true })
   const [syncError, setSyncError] = useState<string | null>(null)
+  const conversationQuery = useQuery({
+    queryKey: ['conversation', activeId],
+    queryFn: () => mailApi.loadConversation(activeId),
+    enabled: mailboxQuery.isSuccess,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
 
   useEffect(() => {
     if (!mailboxQuery.data) return
@@ -379,7 +390,11 @@ export default function App() {
     const nextConversations = mailboxQuery.data.conversations.map(mapApiConversation)
     if (nextConversations.length > 0) {
       const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
-      setConversations(nextConversations)
+      setConversations(current => nextConversations.map(summary => {
+        if (conversationQuery.data?.id !== summary.id) return summary
+        const detail = current.find(conversation => conversation.id === summary.id)
+        return detail ? { ...summary, messages: detail.messages } : summary
+      }))
       setActiveId(selected.id)
       setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.account)
       setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
@@ -395,9 +410,23 @@ export default function App() {
   }, [mailboxQuery.data])
 
   useEffect(() => {
+    if (!conversationQuery.data) return
+    const detail = mapApiConversation(conversationQuery.data)
+    setConversations(items => items.some(item => item.id === detail.id)
+      ? items.map(item => item.id === detail.id ? detail : item)
+      : [detail, ...items])
+    setActiveTopic(topic => topic === 'all' || detail.messages.some(message => message.topic === topic)
+      ? topic
+      : detail.messages.at(-1)?.topic ?? 'all')
+  }, [conversationQuery.data])
+
+  useEffect(() => {
     if (!mailboxQuery.isSuccess) return
-    return mailApi.subscribe(() => { void mailboxQuery.refetch() })
-  }, [mailboxQuery.isSuccess])
+    return mailApi.subscribe(() => {
+      void mailboxQuery.refetch()
+      void conversationQuery.refetch()
+    })
+  }, [activeId, mailboxQuery.isSuccess])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0]
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
@@ -616,7 +645,7 @@ export default function App() {
 
   const requestSend = (event: FormEvent) => {
     event.preventDefault()
-    if (pendingSend || !composerText.trim() || (newTopic && !newSubject.trim())) return
+    if (pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || !composerText.trim() || (newTopic && !newSubject.trim())) return
     const topic = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? 'No subject' : activeTopic
     const newMessage: MailMessage = {
       id: `local-${Date.now()}`,
@@ -1012,7 +1041,7 @@ export default function App() {
                 <i style={{ backgroundColor: sendingAccount.color }}>{sendingAccount.letter}</i><span>{sendingAccount.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
-              <button className="send-button" type="submit" disabled={Boolean(pendingSend) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
+              <button className="send-button" type="submit" disabled={Boolean(pendingSend) || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
             </div>
           </div>
         </form>

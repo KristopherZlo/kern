@@ -37,6 +37,7 @@ export type ApiConversation = {
   color: string
   preview: string
   updatedAt: string
+  unreadCount: number
   pinned?: boolean
   muted?: boolean
   draft?: string
@@ -44,7 +45,7 @@ export type ApiConversation = {
   folderIds: string[]
   archived?: boolean
   spam?: boolean
-  messages: ApiMessage[]
+  messages?: ApiMessage[]
 }
 
 export type ApiFolder = {
@@ -128,6 +129,10 @@ export const mailApi = {
 
   patchConversation(id: string, patch: { pinned?: boolean; muted?: boolean; archived?: boolean; spam?: boolean; folderIds?: string[] }) {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
+  },
+
+  loadConversation(id: string) {
+    return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`)
   },
 
   setReadState(id: string, state: 'unread' | 'read' | 'keep') {
