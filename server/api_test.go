@@ -30,6 +30,9 @@ func TestAllMailHidesArchiveAndSpam(t *testing.T) {
 	if conversations := store.Conversations("spam", "all", ""); len(conversations) != 1 || conversations[0].ID != "kela" {
 		t.Fatalf("spam result is %#v", conversations)
 	}
+	if conversations := store.Conversations("everything", "all", ""); len(conversations) != 2 {
+		t.Fatalf("complete mailbox contains %d conversations", len(conversations))
+	}
 }
 
 func TestReadStateChangesOneMessage(t *testing.T) {

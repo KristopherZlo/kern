@@ -149,6 +149,8 @@ func (s *MemoryStore) Conversations(folderID, accountID, query string) []Convers
 
 func conversationInFolder(conversation Conversation, folderID string) bool {
 	switch folderID {
+	case "everything":
+		return true
 	case "", "all":
 		return !conversation.Archived && !conversation.Spam
 	case "archive":
