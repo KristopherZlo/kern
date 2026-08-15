@@ -467,7 +467,7 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
-	if outgoing.Subject == "" || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
+	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
 		return OutgoingResult{}, errInvalid
 	}
 	transaction, err := s.pool.Begin(ctx)
@@ -530,7 +530,11 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	for _, recipient := range outgoing.Recipients {
 		addresses = append(addresses, strings.ToLower(strings.TrimSpace(recipient.Address)))
 	}
-	now := time.Now().UTC()
+	var now time.Time
+	if err := transaction.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return OutgoingResult{}, fmt.Errorf("get outgoing time: %w", err)
+	}
+	sendAt := now.Add(outboxUndoWindow)
 	var messageID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO messages (
 		thread_id, mail_account_id, sender_address, recipient_addresses, subject, text_body, sent_at, received_at,
@@ -543,19 +547,17 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	if err != nil {
 		return OutgoingResult{}, fmt.Errorf("encode outgoing recipients: %w", err)
 	}
-	if _, err := transaction.Exec(ctx, `INSERT INTO outbox (
+	var outboxID string
+	if err := transaction.QueryRow(ctx, `INSERT INTO outbox (
 		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients,
-		subject, text_body, send_at, idempotency_key
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, userID, outgoing.AccountID, conversationID,
-		threadID, replyToID, recipientJSON, outgoing.Subject, outgoing.Body, now, newID("outbox")); err != nil {
+		subject, text_body, send_at, idempotency_key, message_id
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
+		threadID, replyToID, recipientJSON, outgoing.Subject, outgoing.Body, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
 		primary_mail_account_id = $5 WHERE user_id = $1 AND id::text = $2`, userID, conversationID, outgoing.Body, now, outgoing.AccountID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("update outgoing conversation: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `DELETE FROM drafts WHERE user_id = $1 AND conversation_id::text = $2`, userID, conversationID); err != nil {
-		return OutgoingResult{}, fmt.Errorf("clear sent draft: %w", err)
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return OutgoingResult{}, fmt.Errorf("commit outgoing message: %w", err)
@@ -563,7 +565,58 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	message := Message{ID: messageID, ThreadID: threadID, Sender: "you", Author: "You", Address: accountAddress,
 		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), Delivery: "waiting"}
 	s.publish(userID, Event{Type: "outbox.created", ID: messageID})
-	return OutgoingResult{ConversationID: conversationID, Message: message}, nil
+	return OutgoingResult{ConversationID: conversationID, OutboxID: outboxID, SendAt: sendAt, Message: message}, nil
+}
+
+func (s *PostgresStore) CancelOutgoing(ctx context.Context, userID, outboxID string) error {
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start outgoing cancellation: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var conversationID, messageID, threadID string
+	err = transaction.QueryRow(ctx, `UPDATE outbox SET state = 'canceled', updated_at = now()
+		WHERE user_id = $1 AND id::text = $2 AND state = 'waiting' AND send_at > now()
+		RETURNING conversation_id::text, message_id::text, thread_id::text`, userID, outboxID).Scan(&conversationID, &messageID, &threadID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		if checkErr := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox WHERE user_id = $1 AND id::text = $2)`, userID, outboxID).Scan(&exists); checkErr != nil {
+			return fmt.Errorf("check outgoing message: %w", checkErr)
+		}
+		if !exists {
+			return errNotFound
+		}
+		return errInvalid
+	}
+	if err != nil {
+		return fmt.Errorf("cancel outgoing message: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM messages WHERE id = $1 AND delivery_state = 'waiting'`, messageID); err != nil {
+		return fmt.Errorf("remove canceled message: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM threads WHERE id = $1 AND NOT EXISTS (
+		SELECT 1 FROM messages WHERE thread_id = $1
+	)`, threadID); err != nil {
+		return fmt.Errorf("remove empty outgoing thread: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE conversations c SET
+		preview = COALESCE((SELECT left(m.text_body, 500) FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL ORDER BY m.sent_at DESC, m.id DESC LIMIT 1), ''),
+		updated_at = COALESCE((SELECT max(m.sent_at) FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL), c.updated_at)
+		WHERE c.user_id = $1 AND c.id = $2`, userID, conversationID); err != nil {
+		return fmt.Errorf("restore outgoing conversation: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM conversations c WHERE c.user_id = $1 AND c.id = $2
+		AND NOT EXISTS (SELECT 1 FROM threads t JOIN messages m ON m.thread_id = t.id WHERE t.conversation_id = c.id)
+		AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.conversation_id = c.id)`, userID, conversationID); err != nil {
+		return fmt.Errorf("remove empty outgoing conversation: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit outgoing cancellation: %w", err)
+	}
+	s.publish(userID, Event{Type: "outbox.canceled", ID: messageID})
+	return nil
 }
 
 func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID, accountID string, recipients []Recipient) (string, error) {

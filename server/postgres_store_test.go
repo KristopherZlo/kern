@@ -150,6 +150,26 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || reply.Message.Delivery != "waiting" || reply.Message.ThreadID != fixture.threadID {
 		t.Fatalf("reply is %#v, error is %v", reply, err)
 	}
+	if reply.OutboxID == "" || !reply.SendAt.After(time.Now()) {
+		t.Fatalf("reply queue data is %#v", reply)
+	}
+	if err := fixture.store.CancelOutgoing(ctx, fixture.userID, reply.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	var canceledState string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT state FROM outbox WHERE id = $1`, reply.OutboxID).Scan(&canceledState); err != nil {
+		t.Fatal(err)
+	}
+	if canceledState != "canceled" {
+		t.Fatalf("outbox state is %q", canceledState)
+	}
+	var canceledMessageCount int
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE id = $1`, reply.Message.ID).Scan(&canceledMessageCount); err != nil {
+		t.Fatal(err)
+	}
+	if canceledMessageCount != 0 {
+		t.Fatalf("canceled message count is %d", canceledMessageCount)
+	}
 	group, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}, {Name: "Lee", Address: "lee@example.com"}},
 		Subject: "New project", Body: "Group body",

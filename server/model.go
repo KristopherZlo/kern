@@ -92,8 +92,10 @@ type OutgoingMessage struct {
 }
 
 type OutgoingResult struct {
-	ConversationID string  `json:"conversationId"`
-	Message        Message `json:"message"`
+	ConversationID string    `json:"conversationId"`
+	OutboxID       string    `json:"outboxId"`
+	SendAt         time.Time `json:"sendAt"`
+	Message        Message   `json:"message"`
 }
 
 type Event struct {

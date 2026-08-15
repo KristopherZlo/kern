@@ -18,6 +18,8 @@ var (
 	errInvalid  = errors.New("invalid input")
 )
 
+const outboxUndoWindow = 10 * time.Second
+
 type Store interface {
 	Accounts(context.Context, string) ([]Account, error)
 	Folders(context.Context, string) ([]Folder, error)
@@ -28,6 +30,7 @@ type Store interface {
 	SetReadState(context.Context, string, string, string) (Message, error)
 	SaveDraft(context.Context, string, string, Draft) (Draft, error)
 	CreateOutgoing(context.Context, string, OutgoingMessage) (OutgoingResult, error)
+	CancelOutgoing(context.Context, string, string) error
 	Subscribe(string) (<-chan Event, func())
 }
 
@@ -37,6 +40,7 @@ type MemoryStore struct {
 	folders       []Folder
 	conversations []Conversation
 	drafts        map[string]Draft
+	outbox        map[string]memoryOutbox
 	subscribers   map[chan Event]string
 }
 
@@ -80,8 +84,16 @@ func NewMemoryStore() *MemoryStore {
 			},
 		},
 		drafts:      make(map[string]Draft),
+		outbox:      make(map[string]memoryOutbox),
 		subscribers: make(map[chan Event]string),
 	}
+}
+
+type memoryOutbox struct {
+	UserID         string
+	ConversationID string
+	MessageID      string
+	SendAt         time.Time
 }
 
 func (s *MemoryStore) Accounts(_ context.Context, _ string) ([]Account, error) {
@@ -329,7 +341,7 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
-	if !s.hasAccount(outgoing.AccountID) || outgoing.Subject == "" || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
+	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
 		return OutgoingResult{}, errInvalid
 	}
 	accountAddress := ""
@@ -339,9 +351,12 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 			break
 		}
 	}
+	now := time.Now().UTC()
+	sendAt := now.Add(outboxUndoWindow)
+	outboxID := newID("outbox")
 	message := Message{
 		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",
-		Address: accountAddress, Topic: outgoing.Subject, SentAt: time.Now().UTC(),
+		Address: accountAddress, Topic: outgoing.Subject, SentAt: now,
 		Body: []string{outgoing.Body}, Delivery: "waiting",
 	}
 	if message.ThreadID == "" {
@@ -357,9 +372,9 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 			s.conversations[i].Messages = append(s.conversations[i].Messages, message)
 			s.conversations[i].Preview = outgoing.Body
 			s.conversations[i].Updated = message.SentAt
-			delete(s.drafts, outgoing.ConversationID)
+			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
-			return OutgoingResult{ConversationID: outgoing.ConversationID, Message: message}, nil
+			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, SendAt: sendAt, Message: message}, nil
 		}
 		return OutgoingResult{}, errNotFound
 	}
@@ -373,8 +388,44 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		Preview: outgoing.Body, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
 	}
 	s.conversations = append(s.conversations, conversation)
+	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
-	return OutgoingResult{ConversationID: conversation.ID, Message: message}, nil
+	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, SendAt: sendAt, Message: message}, nil
+}
+
+func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	queued, ok := s.outbox[outboxID]
+	if !ok || queued.UserID != userID {
+		return errNotFound
+	}
+	if !time.Now().UTC().Before(queued.SendAt) {
+		return errInvalid
+	}
+	for conversationIndex := range s.conversations {
+		if s.conversations[conversationIndex].ID != queued.ConversationID {
+			continue
+		}
+		messages := s.conversations[conversationIndex].Messages[:0]
+		for _, message := range s.conversations[conversationIndex].Messages {
+			if message.ID != queued.MessageID {
+				messages = append(messages, message)
+			}
+		}
+		if len(messages) == 0 {
+			s.conversations = append(s.conversations[:conversationIndex], s.conversations[conversationIndex+1:]...)
+		} else {
+			last := messages[len(messages)-1]
+			s.conversations[conversationIndex].Messages = messages
+			s.conversations[conversationIndex].Preview = strings.Join(last.Body, " ")
+			s.conversations[conversationIndex].Updated = last.SentAt
+		}
+		break
+	}
+	delete(s.outbox, outboxID)
+	s.publishLocked(userID, Event{Type: "outbox.canceled", ID: queued.MessageID})
+	return nil
 }
 
 func (s *MemoryStore) hasAccount(id string) bool {
@@ -402,6 +453,11 @@ func validRecipients(recipients []Recipient) bool {
 		seen[address] = true
 	}
 	return true
+}
+
+func validHeaderValue(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && !strings.ContainsAny(value, "\r\n")
 }
 
 func (s *MemoryStore) Subscribe(userID string) (<-chan Event, func()) {

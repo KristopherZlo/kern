@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func newTestAPI(t *testing.T) (http.Handler, *SessionManager, SessionCredentials) {
@@ -199,11 +200,42 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ConversationID == "" {
-		t.Fatal("outbox result has no conversation ID")
+	if result.ConversationID == "" || result.OutboxID == "" || !result.SendAt.After(time.Now()) {
+		t.Fatalf("outbox result is %#v", result)
 	}
 	if result.Message.Delivery != "waiting" {
 		t.Fatalf("message must wait for a provider, got %q", result.Message.Delivery)
+	}
+	if err := store.CancelOutgoing(context.Background(), developmentUserID, result.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Conversation(context.Background(), developmentUserID, result.ConversationID); !errors.Is(err, errNotFound) {
+		t.Fatalf("canceled conversation error is %v", err)
+	}
+}
+
+func TestOutboxEndpointCancelsWaitingMessage(t *testing.T) {
+	server, _, credentials := newTestAPI(t)
+	create := httptest.NewRequest(http.MethodPost, "/api/v1/outbox", bytes.NewBufferString(
+		`{"accountId":"gmail","recipients":[{"address":"alex@example.com"}],"subject":"Status","body":"Draft body"}`))
+	authenticateTestRequest(create, credentials, true)
+	created := httptest.NewRecorder()
+	server.ServeHTTP(created, create)
+	if created.Code != http.StatusAccepted {
+		t.Fatalf("create status is %d: %s", created.Code, created.Body.String())
+	}
+	var body struct {
+		Data OutgoingResult `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	cancel := httptest.NewRequest(http.MethodDelete, "/api/v1/outbox/"+body.Data.OutboxID, nil)
+	authenticateTestRequest(cancel, credentials, true)
+	canceled := httptest.NewRecorder()
+	server.ServeHTTP(canceled, cancel)
+	if canceled.Code != http.StatusNoContent {
+		t.Fatalf("cancel status is %d: %s", canceled.Code, canceled.Body.String())
 	}
 }
 

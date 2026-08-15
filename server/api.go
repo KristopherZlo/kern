@@ -62,6 +62,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
 	protected.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
 	protected.HandleFunc("POST /api/v1/outbox", api.createOutgoing)
+	protected.HandleFunc("DELETE /api/v1/outbox/{id}", api.cancelOutgoing)
 	protected.HandleFunc("GET /api/v1/events", api.events)
 	mux.Handle("/api/v1/", api.requireSession(protected))
 	return api.securityHeaders(api.recoverPanics(mux))
@@ -356,6 +357,14 @@ func (api *API) createOutgoing(writer http.ResponseWriter, request *http.Request
 		return
 	}
 	writeData(writer, http.StatusAccepted, result)
+}
+
+func (api *API) cancelOutgoing(writer http.ResponseWriter, request *http.Request) {
+	if err := api.store.CancelOutgoing(request.Context(), requestSession(request).UserID, request.PathValue("id")); err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func (api *API) events(writer http.ResponseWriter, request *http.Request) {

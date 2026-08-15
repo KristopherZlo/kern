@@ -2,7 +2,7 @@
 
 Kern is an email client that groups email by person and topic.
 
-The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, device sessions, Google OAuth, Gmail synchronization, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and an outbox contract.
+The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, device sessions, Google OAuth, Gmail synchronization, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and a server-timed outbox with a ten-second cancellation window.
 
 The API uses PostgreSQL when `DATABASE_URL` is set. Development can use memory, but Google OAuth and Gmail synchronization require PostgreSQL.
 
