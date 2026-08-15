@@ -99,17 +99,19 @@ type Recipient struct {
 }
 
 type Draft struct {
-	ConversationID string      `json:"conversationId"`
-	ThreadID       string      `json:"threadId,omitempty"`
-	AccountID      string      `json:"accountId"`
-	Recipients     []Recipient `json:"recipients"`
-	CC             []Recipient `json:"cc,omitempty"`
-	BCC            []Recipient `json:"bcc,omitempty"`
-	Subject        string      `json:"subject"`
-	Body           string      `json:"body"`
-	HTML           string      `json:"html,omitempty"`
-	AttachmentIDs  []string    `json:"attachmentIds,omitempty"`
-	UpdatedAt      time.Time   `json:"updatedAt"`
+	ID             string       `json:"id,omitempty"`
+	ConversationID string       `json:"conversationId"`
+	ThreadID       string       `json:"threadId,omitempty"`
+	AccountID      string       `json:"accountId"`
+	Recipients     []Recipient  `json:"recipients"`
+	CC             []Recipient  `json:"cc,omitempty"`
+	BCC            []Recipient  `json:"bcc,omitempty"`
+	Subject        string       `json:"subject"`
+	Body           string       `json:"body"`
+	HTML           string       `json:"html,omitempty"`
+	AttachmentIDs  []string     `json:"attachmentIds,omitempty"`
+	Attachments    []Attachment `json:"attachments,omitempty"`
+	UpdatedAt      time.Time    `json:"updatedAt"`
 }
 
 type OutgoingMessage struct {

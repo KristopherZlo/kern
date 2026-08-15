@@ -179,6 +179,15 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		len(draftedConversation.DraftCC) != 1 || draftedConversation.DraftCC[0] != "manager@example.com" || draftedConversation.DraftSubject != "Project status" {
 		t.Fatalf("drafted conversation is %#v, error is %v", draftedConversation, err)
 	}
+	standalone, err := fixture.store.SaveStandaloneDraft(ctx, fixture.userID, Draft{AccountID: fixture.accountID,
+		Recipients: []Recipient{{Address: "new@example.com"}}, Subject: "New contact", Body: "Hello"})
+	if err != nil || standalone.ID == "" {
+		t.Fatalf("standalone draft is %#v, error is %v", standalone, err)
+	}
+	standalone, err = fixture.store.StandaloneDraft(ctx, fixture.userID)
+	if err != nil || standalone.Subject != "New contact" || len(standalone.Recipients) != 1 || standalone.Recipients[0].Address != "new@example.com" {
+		t.Fatalf("loaded standalone draft is %#v, error is %v", standalone, err)
+	}
 	account, err := fixture.store.SetAccountSignature(ctx, fixture.userID, fixture.accountID, "Emma Laine", `<strong>Emma Laine</strong><script>bad()</script>`)
 	if err != nil || account.Signature != "Emma Laine" || strings.Contains(account.SignatureHTML, "script") {
 		t.Fatalf("signed account is %#v, error is %v", account, err)

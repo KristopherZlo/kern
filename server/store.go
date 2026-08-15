@@ -42,6 +42,8 @@ type Store interface {
 	SetReadState(context.Context, string, string, string) (Message, error)
 	CreateAttachmentUpload(context.Context, string, string, string, []byte, bool) (Attachment, error)
 	SaveDraft(context.Context, string, string, Draft) (Draft, error)
+	StandaloneDraft(context.Context, string) (Draft, error)
+	SaveStandaloneDraft(context.Context, string, Draft) (Draft, error)
 	CreateOutgoing(context.Context, string, OutgoingMessage) (OutgoingResult, error)
 	CancelOutgoing(context.Context, string, string) error
 	Subscribe(string) (<-chan Event, func())
@@ -513,6 +515,44 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 	return draft, nil
 }
 
+func (s *MemoryStore) StandaloneDraft(_ context.Context, userID string) (Draft, error) {
+	s.mu.RLock()
+	draft, ok := s.drafts["standalone:"+userID]
+	s.mu.RUnlock()
+	if !ok {
+		return Draft{}, errNotFound
+	}
+	attachments, err := s.attachmentMetadata(userID, draft.AttachmentIDs)
+	if err != nil {
+		return Draft{}, err
+	}
+	draft.Attachments = attachments
+	return draft, nil
+}
+
+func (s *MemoryStore) SaveStandaloneDraft(_ context.Context, userID string, draft Draft) (Draft, error) {
+	draft.Subject = strings.TrimSpace(draft.Subject)
+	draft.Body = strings.TrimSpace(draft.Body)
+	draft.HTML = sanitizeEmailHTML(draft.HTML)
+	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || len(draft.HTML) > 1_000_000 || !validDraftEnvelope(draft.Recipients, draft.CC, draft.BCC) {
+		return Draft{}, errInvalid
+	}
+	attachments, err := s.attachmentMetadata(userID, draft.AttachmentIDs)
+	if err != nil {
+		return Draft{}, err
+	}
+	draft.ID = "standalone:" + userID
+	draft.ConversationID = ""
+	draft.ThreadID = ""
+	draft.Attachments = attachments
+	draft.UpdatedAt = time.Now().UTC()
+	s.mu.Lock()
+	s.drafts[draft.ID] = draft
+	s.publishLocked(userID, Event{Type: "draft.updated", ID: draft.ID})
+	s.mu.Unlock()
+	return draft, nil
+}
+
 func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
@@ -669,6 +709,10 @@ func validEnvelope(recipients, cc, bcc []Recipient) bool {
 		seen[address] = true
 	}
 	return true
+}
+
+func validDraftEnvelope(recipients, cc, bcc []Recipient) bool {
+	return len(recipients)+len(cc)+len(bcc) == 0 || validEnvelope(recipients, cc, bcc)
 }
 
 func validAttachmentIDs(ids []string) bool {

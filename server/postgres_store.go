@@ -737,6 +737,77 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 	return draft, nil
 }
 
+func (s *PostgresStore) StandaloneDraft(ctx context.Context, userID string) (Draft, error) {
+	var draft Draft
+	var recipients, cc, bcc []string
+	err := s.pool.QueryRow(ctx, `SELECT id::text, mail_account_id::text, recipient_addresses, cc_addresses, bcc_addresses,
+		subject, text_body, html_body, attachment_upload_ids::text[], updated_at
+		FROM drafts WHERE user_id::text = $1 AND conversation_id IS NULL`, userID).Scan(&draft.ID, &draft.AccountID, &recipients, &cc, &bcc,
+		&draft.Subject, &draft.Body, &draft.HTML, &draft.AttachmentIDs, &draft.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Draft{}, errNotFound
+	}
+	if err != nil {
+		return Draft{}, fmt.Errorf("load standalone draft: %w", err)
+	}
+	draft.Recipients = recipientsFromAddresses(recipients)
+	draft.CC = recipientsFromAddresses(cc)
+	draft.BCC = recipientsFromAddresses(bcc)
+	draft.Attachments, err = loadAttachmentMetadata(ctx, s.pool, userID, draft.AttachmentIDs)
+	if err != nil {
+		return Draft{}, err
+	}
+	return draft, nil
+}
+
+func (s *PostgresStore) SaveStandaloneDraft(ctx context.Context, userID string, draft Draft) (Draft, error) {
+	draft.Subject = strings.TrimSpace(draft.Subject)
+	draft.Body = strings.TrimSpace(draft.Body)
+	draft.HTML = sanitizeEmailHTML(draft.HTML)
+	if draft.AttachmentIDs == nil {
+		draft.AttachmentIDs = make([]string, 0)
+	}
+	if len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || len(draft.HTML) > 1_000_000 || !validDraftEnvelope(draft.Recipients, draft.CC, draft.BCC) {
+		return Draft{}, errInvalid
+	}
+	attachments, err := loadAttachmentMetadata(ctx, s.pool, userID, draft.AttachmentIDs)
+	if err != nil {
+		return Draft{}, err
+	}
+	addresses := recipientAddresses(draft.Recipients)
+	ccAddresses := recipientAddresses(draft.CC)
+	bccAddresses := recipientAddresses(draft.BCC)
+	err = s.pool.QueryRow(ctx, `WITH saved AS (INSERT INTO drafts (user_id, mail_account_id, recipient_addresses, cc_addresses, bcc_addresses,
+			subject, text_body, html_body, attachment_upload_ids)
+		SELECT $1::uuid, a.id, $3, $4, $5, $6, $7, $8, $9 FROM mail_accounts a WHERE a.user_id = $1::uuid AND a.id::text = $2
+		ON CONFLICT (user_id) WHERE conversation_id IS NULL DO UPDATE SET mail_account_id = EXCLUDED.mail_account_id,
+			recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
+			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
+			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now()
+		RETURNING id::text, updated_at), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
+		WHERE user_id = $1::uuid AND id = ANY($9)) SELECT id, updated_at FROM saved`, userID, draft.AccountID, addresses, ccAddresses,
+		bccAddresses, draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs).Scan(&draft.ID, &draft.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Draft{}, errInvalid
+	}
+	if err != nil {
+		return Draft{}, fmt.Errorf("save standalone draft: %w", err)
+	}
+	draft.ConversationID = ""
+	draft.ThreadID = ""
+	draft.Attachments = attachments
+	s.publish(userID, Event{Type: "draft.updated", ID: draft.ID})
+	return draft, nil
+}
+
+func recipientsFromAddresses(addresses []string) []Recipient {
+	recipients := make([]Recipient, 0, len(addresses))
+	for _, address := range addresses {
+		recipients = append(recipients, Recipient{Address: address})
+	}
+	return recipients
+}
+
 func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)

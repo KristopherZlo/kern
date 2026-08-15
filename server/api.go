@@ -74,6 +74,8 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("POST /api/v1/attachments", api.uploadAttachment)
 	protected.HandleFunc("GET /api/v1/attachments/{id}", api.downloadAttachment)
 	protected.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
+	protected.HandleFunc("GET /api/v1/drafts/new", api.standaloneDraft)
+	protected.HandleFunc("PUT /api/v1/drafts/new", api.saveStandaloneDraft)
 	protected.HandleFunc("POST /api/v1/outbox", api.createOutgoing)
 	protected.HandleFunc("DELETE /api/v1/outbox/{id}", api.cancelOutgoing)
 	protected.HandleFunc("GET /api/v1/events", api.events)
@@ -590,6 +592,33 @@ func (api *API) saveDraft(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	saved, err := api.store.SaveDraft(request.Context(), requestSession(request).UserID, request.PathValue("conversationID"), draft)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, saved)
+}
+
+func (api *API) standaloneDraft(writer http.ResponseWriter, request *http.Request) {
+	draft, err := api.store.StandaloneDraft(request.Context(), requestSession(request).UserID)
+	if errors.Is(err, errNotFound) {
+		writeData(writer, http.StatusOK, nil)
+		return
+	}
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, draft)
+}
+
+func (api *API) saveStandaloneDraft(writer http.ResponseWriter, request *http.Request) {
+	var draft Draft
+	if err := decodeJSON(writer, request, &draft); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	saved, err := api.store.SaveStandaloneDraft(request.Context(), requestSession(request).UserID, draft)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return

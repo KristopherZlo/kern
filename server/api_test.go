@@ -221,6 +221,28 @@ func TestSavedDraftAppearsInConversation(t *testing.T) {
 	}
 }
 
+func TestStandaloneDraftRoute(t *testing.T) {
+	server, _, credentials := newTestAPI(t)
+	save := httptest.NewRequest(http.MethodPut, "/api/v1/drafts/new", bytes.NewBufferString(
+		`{"accountId":"school","recipients":[{"address":"alex@example.com"}],"subject":"New project","body":"Draft body"}`))
+	authenticateTestRequest(save, credentials, true)
+	saved := httptest.NewRecorder()
+	server.ServeHTTP(saved, save)
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save status is %d and body is %q", saved.Code, saved.Body.String())
+	}
+	load := httptest.NewRequest(http.MethodGet, "/api/v1/drafts/new", nil)
+	authenticateTestRequest(load, credentials, false)
+	loaded := httptest.NewRecorder()
+	server.ServeHTTP(loaded, load)
+	var body struct {
+		Data *Draft `json:"data"`
+	}
+	if loaded.Code != http.StatusOK || json.Unmarshal(loaded.Body.Bytes(), &body) != nil || body.Data == nil || body.Data.Subject != "New project" {
+		t.Fatalf("loaded draft status is %d and body is %q", loaded.Code, loaded.Body.String())
+	}
+}
+
 func TestLiveEventsStayInsideOneUser(t *testing.T) {
 	store := NewMemoryStore()
 	firstEvents, stopFirst := store.Subscribe("first-user")
