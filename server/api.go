@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -61,6 +62,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
+	protected.HandleFunc("GET /api/v1/attachments/{id}", api.downloadAttachment)
 	protected.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
 	protected.HandleFunc("POST /api/v1/outbox", api.createOutgoing)
 	protected.HandleFunc("DELETE /api/v1/outbox/{id}", api.cancelOutgoing)
@@ -330,6 +332,29 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	writeData(writer, http.StatusOK, message)
+}
+
+func (api *API) downloadAttachment(writer http.ResponseWriter, request *http.Request) {
+	if api.options.ProviderActions == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "The attachment provider is unavailable.")
+		return
+	}
+	attachment, err := api.options.ProviderActions.GetAttachment(request.Context(), requestSession(request).UserID, request.PathValue("id"))
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	contentType, _, err := mime.ParseMediaType(attachment.Type)
+	if err != nil {
+		contentType = "application/octet-stream"
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": attachment.Name})
+	writer.Header().Set("Content-Type", contentType)
+	writer.Header().Set("Content-Disposition", disposition)
+	writer.Header().Set("Cache-Control", "private, no-store")
+	writer.Header().Set("Content-Length", fmt.Sprint(len(attachment.Data)))
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(attachment.Data)
 }
 
 func (api *API) saveDraft(writer http.ResponseWriter, request *http.Request) {

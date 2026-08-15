@@ -18,6 +18,35 @@ func NewProviderActions(pool *pgxpool.Pool, provider MailProvider) *ProviderActi
 	return &ProviderActions{pool: pool, provider: provider}
 }
 
+func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attachmentID string) (AttachmentDownload, error) {
+	var result AttachmentDownload
+	var accountID, providerMessageID, providerAttachmentID, providerName string
+	var expectedSize int64
+	err := actions.pool.QueryRow(ctx, `SELECT a.file_name, a.content_type, a.byte_size, m.mail_account_id::text,
+		COALESCE(m.provider_message_id, ''), a.provider_attachment_id, ma.provider
+		FROM attachments a JOIN messages m ON m.id = a.message_id JOIN threads t ON t.id = m.thread_id
+		JOIN conversations c ON c.id = t.conversation_id JOIN mail_accounts ma ON ma.id = m.mail_account_id
+		WHERE c.user_id = $1 AND a.id::text = $2 AND m.deleted_at IS NULL`, userID, attachmentID).Scan(
+		&result.Name, &result.Type, &expectedSize, &accountID, &providerMessageID, &providerAttachmentID, &providerName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AttachmentDownload{}, errNotFound
+	}
+	if err != nil {
+		return AttachmentDownload{}, fmt.Errorf("load attachment source: %w", err)
+	}
+	if providerName != "google" || providerMessageID == "" || providerAttachmentID == "" {
+		return AttachmentDownload{}, errInvalid
+	}
+	result.Data, err = actions.provider.GetAttachment(ctx, accountID, providerMessageID, providerAttachmentID)
+	if err != nil {
+		return AttachmentDownload{}, err
+	}
+	if int64(len(result.Data)) != expectedSize {
+		return AttachmentDownload{}, fmt.Errorf("provider attachment size does not match metadata")
+	}
+	return result, nil
+}
+
 func (actions *ProviderActions) SetReadState(ctx context.Context, userID, messageID, state string) error {
 	if state != "read" && state != "unread" && state != "keep" {
 		return errInvalid

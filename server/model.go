@@ -17,6 +17,12 @@ type Attachment struct {
 	Type string `json:"type"`
 }
 
+type AttachmentDownload struct {
+	Name string
+	Type string
+	Data []byte
+}
+
 type Message struct {
 	ID               string       `json:"id"`
 	ProviderID       string       `json:"providerId,omitempty"`

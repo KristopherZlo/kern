@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -14,13 +19,20 @@ type providerModification struct {
 
 type recordingProvider struct {
 	fakeMailProvider
-	modifications []providerModification
+	modifications  []providerModification
+	attachmentData []byte
+	attachmentCall []string
 }
 
 func (provider *recordingProvider) ModifyMessages(_ context.Context, accountID string, messages, add, remove []string) error {
 	provider.modifications = append(provider.modifications, providerModification{accountID: accountID,
 		messages: append([]string(nil), messages...), add: append([]string(nil), add...), remove: append([]string(nil), remove...)})
 	return nil
+}
+
+func (provider *recordingProvider) GetAttachment(_ context.Context, accountID, messageID, attachmentID string) ([]byte, error) {
+	provider.attachmentCall = []string{accountID, messageID, attachmentID}
+	return append([]byte(nil), provider.attachmentData...), nil
 }
 
 func TestProviderActionsUpdateGmailLabels(t *testing.T) {
@@ -45,5 +57,41 @@ func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 		!containsString(provider.modifications[1].remove, "INBOX") ||
 		!containsString(provider.modifications[2].add, "SPAM") || !containsString(provider.modifications[2].remove, "INBOX") {
 		t.Fatalf("provider modifications are %#v", provider.modifications)
+	}
+}
+
+func TestProviderActionsDownloadOwnedAttachment(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	provider := &recordingProvider{attachmentData: []byte("test attachment")}
+	actions := NewProviderActions(fixture.store.pool, provider)
+	var attachmentID string
+	if err := fixture.store.pool.QueryRow(t.Context(), `INSERT INTO attachments (
+		message_id, provider_attachment_id, file_name, content_type, byte_size
+	) VALUES ($1, 'provider-attachment-1', 'report.txt', 'text/plain; charset=utf-8', $2) RETURNING id::text`,
+		fixture.firstMessageID, len(provider.attachmentData)).Scan(&attachmentID); err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := actions.GetAttachment(t.Context(), fixture.userID, attachmentID)
+	if err != nil || string(attachment.Data) != "test attachment" || attachment.Name != "report.txt" ||
+		strings.Join(provider.attachmentCall, ",") != fixture.accountID+",provider-message-1,provider-attachment-1" {
+		t.Fatalf("attachment is %#v, call is %#v, error is %v", attachment, provider.attachmentCall, err)
+	}
+	if _, err := actions.GetAttachment(t.Context(), developmentUserID, attachmentID); err != errNotFound {
+		t.Fatalf("cross-user error is %v", err)
+	}
+
+	sessions := NewPostgresSessionManager(fixture.store.pool)
+	credentials, err := sessions.Create(t.Context(), fixture.userID, "Attachment browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(fixture.store, sessions, nil, APIOptions{ProviderActions: actions}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+attachmentID, nil)
+	authenticateTestRequest(request, credentials, false)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "test attachment" ||
+		response.Header().Get("Content-Disposition") != `attachment; filename=report.txt` || response.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("status is %d, headers are %#v, body is %q", response.Code, response.Header(), response.Body.String())
 	}
 }
