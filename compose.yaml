@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kern
+      POSTGRES_USER: kern
+      POSTGRES_PASSWORD: kern_local_only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - kern_postgres:/var/lib/postgresql/data
+      - ./server/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kern -d kern"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  kern_postgres:

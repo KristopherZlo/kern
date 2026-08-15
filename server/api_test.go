@@ -1,0 +1,103 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestAllMailHidesArchiveAndSpam(t *testing.T) {
+	store := NewMemoryStore()
+	archived := true
+	if _, err := store.PatchConversation("antti", ConversationPatch{Archived: &archived}); err != nil {
+		t.Fatal(err)
+	}
+	spam := true
+	if _, err := store.PatchConversation("kela", ConversationPatch{Spam: &spam}); err != nil {
+		t.Fatal(err)
+	}
+	if conversations := store.Conversations("all", "all", ""); len(conversations) != 0 {
+		t.Fatalf("all mail contains %d hidden conversations", len(conversations))
+	}
+	if conversations := store.Conversations("archive", "all", ""); len(conversations) != 1 || conversations[0].ID != "antti" {
+		t.Fatalf("archive result is %#v", conversations)
+	}
+	if conversations := store.Conversations("spam", "all", ""); len(conversations) != 1 || conversations[0].ID != "kela" {
+		t.Fatalf("spam result is %#v", conversations)
+	}
+}
+
+func TestReadStateChangesOneMessage(t *testing.T) {
+	store := NewMemoryStore()
+	message, err := store.SetReadState("k1", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.ReadState != "read" {
+		t.Fatalf("read state is %q", message.ReadState)
+	}
+	conversation, err := store.Conversation("kela")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conversation.Messages[1].ReadState != "keep" {
+		t.Fatalf("second message state changed to %q", conversation.Messages[1].ReadState)
+	}
+}
+
+func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
+	store := NewMemoryStore()
+	message, err := store.CreateOutgoing(OutgoingMessage{
+		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
+		Recipients: []Recipient{{Address: "alex@example.com"}, {Address: "sam@example.com"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Delivery != "waiting" {
+		t.Fatalf("message must wait for a provider, got %q", message.Delivery)
+	}
+}
+
+func TestReadStateEndpointRejectsInvalidState(t *testing.T) {
+	server := NewAPI(NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodPatch, "/api/v1/messages/k1/read-state", bytes.NewBufferString(`{"state":"opened"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestCreateFolderEndpoint(t *testing.T) {
+	server := NewAPI(NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/folders", bytes.NewBufferString(`{"name":"Projects","icon":"folder","rules":[{"field":"sender_domain","value":"example.com"}]}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Data Folder `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Data.Name != "Projects" || body.Data.System {
+		t.Fatalf("folder is %#v", body.Data)
+	}
+}
+
+func TestUnknownJSONFieldIsRejected(t *testing.T) {
+	server := NewAPI(NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/outbox", bytes.NewBufferString(`{"accountId":"gmail","recipients":[{"address":"a@example.com"}],"subject":"Hello","body":"Text","html":"unsafe"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status is %d", response.Code)
+	}
+}

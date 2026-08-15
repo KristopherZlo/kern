@@ -1,0 +1,95 @@
+package main
+
+import "time"
+
+type Account struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Address       string `json:"address"`
+	Provider      string `json:"provider"`
+	DefaultSender bool   `json:"defaultSender"`
+}
+
+type Attachment struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	Type string `json:"type"`
+}
+
+type Message struct {
+	ID               string       `json:"id"`
+	ProviderID       string       `json:"providerId,omitempty"`
+	ProviderThreadID string       `json:"providerThreadId,omitempty"`
+	ThreadID         string       `json:"threadId"`
+	Sender           string       `json:"sender"`
+	Author           string       `json:"author"`
+	Address          string       `json:"address"`
+	Topic            string       `json:"topic"`
+	SentAt           time.Time    `json:"sentAt"`
+	Body             []string     `json:"body"`
+	Attachments      []Attachment `json:"attachments,omitempty"`
+	ReadState        string       `json:"readState,omitempty"`
+	Delivery         string       `json:"delivery,omitempty"`
+}
+
+type Conversation struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Address  string    `json:"address"`
+	Initials string    `json:"initials"`
+	Color    string    `json:"color"`
+	Preview  string    `json:"preview"`
+	Updated  time.Time `json:"updatedAt"`
+	Pinned   bool      `json:"pinned,omitempty"`
+	Muted    bool      `json:"muted,omitempty"`
+	Account  string    `json:"accountId"`
+	Folders  []string  `json:"folderIds"`
+	Archived bool      `json:"archived,omitempty"`
+	Spam     bool      `json:"spam,omitempty"`
+	Messages []Message `json:"messages"`
+}
+
+type Folder struct {
+	ID     string       `json:"id"`
+	Name   string       `json:"name"`
+	Icon   string       `json:"icon"`
+	Order  int          `json:"order"`
+	System bool         `json:"system"`
+	Rules  []FolderRule `json:"rules,omitempty"`
+}
+
+type FolderRule struct {
+	Field   string `json:"field"`
+	Value   string `json:"value"`
+	Exclude bool   `json:"exclude,omitempty"`
+}
+
+type Recipient struct {
+	Name    string `json:"name,omitempty"`
+	Address string `json:"address"`
+}
+
+type Draft struct {
+	ConversationID string      `json:"conversationId"`
+	AccountID      string      `json:"accountId"`
+	Recipients     []Recipient `json:"recipients"`
+	Subject        string      `json:"subject"`
+	Body           string      `json:"body"`
+	UpdatedAt      time.Time   `json:"updatedAt"`
+}
+
+type OutgoingMessage struct {
+	ConversationID string      `json:"conversationId,omitempty"`
+	ThreadID       string      `json:"threadId,omitempty"`
+	ReplyToID      string      `json:"replyToMessageId,omitempty"`
+	AccountID      string      `json:"accountId"`
+	Recipients     []Recipient `json:"recipients"`
+	Subject        string      `json:"subject"`
+	Body           string      `json:"body"`
+}
+
+type Event struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}

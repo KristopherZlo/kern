@@ -29,6 +29,7 @@ android/app/build/
 # Logs and local tools
 *.log
 .tools/
+/server/server.exe
 .DS_Store
 Thumbs.db
 .idea/

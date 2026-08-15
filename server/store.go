@@ -1,0 +1,401 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/mail"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	errNotFound = errors.New("not found")
+	errInvalid  = errors.New("invalid input")
+)
+
+type MemoryStore struct {
+	mu            sync.RWMutex
+	accounts      []Account
+	folders       []Folder
+	conversations []Conversation
+	drafts        map[string]Draft
+	subscribers   map[chan Event]struct{}
+}
+
+func NewMemoryStore() *MemoryStore {
+	now := time.Now().UTC()
+	return &MemoryStore{
+		accounts: []Account{
+			{ID: "gmail", Name: "Personal Gmail", Address: "emma.laine@gmail.com", Provider: "google", DefaultSender: true},
+			{ID: "school", Name: "VAMK School", Address: "e2200123@edu.vamk.fi", Provider: "google"},
+		},
+		folders: []Folder{
+			{ID: "all", Name: "All mail", Icon: "inbox", Order: 0, System: true},
+			{ID: "unread", Name: "Unread", Icon: "mail", Order: 1, System: true},
+			{ID: "important", Name: "Important", Icon: "star", Order: 2, System: true},
+			{ID: "people", Name: "People", Icon: "person", Order: 3, System: true},
+			{ID: "work", Name: "Work", Icon: "briefcase", Order: 4, System: true},
+			{ID: "school", Name: "School", Icon: "school", Order: 5, System: true},
+			{ID: "services", Name: "Services", Icon: "service", Order: 6, System: true},
+			{ID: "newsletters", Name: "Newsletters", Icon: "newsletter", Order: 7, System: true},
+			{ID: "receipts", Name: "Receipts", Icon: "receipt", Order: 8, System: true},
+			{ID: "archive", Name: "Archive", Icon: "archive", Order: 9, System: true},
+			{ID: "spam", Name: "Spam", Icon: "shield", Order: 10, System: true},
+		},
+		conversations: []Conversation{
+			{
+				ID: "antti", Name: "Antti Virtanen", Address: "antti.virtanen@edu.vamk.fi", Initials: "AV", Color: "#8d5d49",
+				Preview: "Yes. B201. See you tomorrow.", Updated: now.Add(-40 * time.Minute), Pinned: true, Account: "school", Folders: []string{"people", "school", "important"},
+				Messages: []Message{
+					{ID: "a1", ProviderID: "gmail-a1", ProviderThreadID: "gmail-thread-tcp", ThreadID: "thread-tcp", Sender: "them", Author: "Antti Virtanen", Address: "antti.virtanen@edu.vamk.fi", Topic: "TCP/IP Course", SentAt: now.Add(-72 * time.Hour), Body: []string{"The first lesson starts at 10:00 tomorrow.", "Room B201. The schedule for the first module is attached."}, ReadState: "read"},
+					{ID: "a2", ProviderID: "gmail-a2", ProviderThreadID: "gmail-thread-tcp", ThreadID: "thread-tcp", Sender: "you", Author: "You", Address: "e2200123@edu.vamk.fi", Topic: "TCP/IP Course", SentAt: now.Add(-71 * time.Hour), Body: []string{"Thank you. Is room B201 in the main building?"}, Delivery: "sent"},
+					{ID: "a3", ProviderID: "gmail-a3", ProviderThreadID: "gmail-thread-tcp", ThreadID: "thread-tcp", Sender: "them", Author: "Antti Virtanen", Address: "antti.virtanen@edu.vamk.fi", Topic: "TCP/IP Course", SentAt: now.Add(-40 * time.Minute), Body: []string{"Yes. B201. See you tomorrow."}, ReadState: "read"},
+				},
+			},
+			{
+				ID: "kela", Name: "Kela", Address: "no-reply@kela.fi", Initials: "K", Color: "#526754",
+				Preview: "A new decision is available in OmaKela", Updated: now.Add(-8 * time.Hour), Account: "gmail", Folders: []string{"services", "important"},
+				Messages: []Message{
+					{ID: "k1", ProviderID: "gmail-k1", ProviderThreadID: "gmail-thread-decision", ThreadID: "thread-decision", Sender: "them", Author: "Kela", Address: "no-reply@kela.fi", Topic: "Decision available in OmaKela", SentAt: now.Add(-8 * time.Hour), Body: []string{"A new decision is available in OmaKela.", "Sign in to OmaKela to read the decision."}, ReadState: "unread"},
+					{ID: "k2", ProviderID: "gmail-k2", ProviderThreadID: "gmail-thread-application", ThreadID: "thread-application", Sender: "them", Author: "Kela", Address: "no-reply@kela.fi", Topic: "Application received", SentAt: now.Add(-7 * time.Hour), Body: []string{"We have received your application."}, ReadState: "keep"},
+				},
+			},
+		},
+		drafts:      make(map[string]Draft),
+		subscribers: make(map[chan Event]struct{}),
+	}
+}
+
+func (s *MemoryStore) Accounts() []Account {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]Account(nil), s.accounts...)
+}
+
+func (s *MemoryStore) Folders() []Folder {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := append([]Folder(nil), s.folders...)
+	sort.Slice(result, func(i, j int) bool { return result[i].Order < result[j].Order })
+	return result
+}
+
+func (s *MemoryStore) CreateFolder(name, icon string, rules []FolderRule) (Folder, error) {
+	name = strings.TrimSpace(name)
+	icon = strings.TrimSpace(icon)
+	if name == "" || len(name) > 60 || icon == "" {
+		return Folder{}, errInvalid
+	}
+	for _, rule := range rules {
+		if !validFolderRule(rule) {
+			return Folder{}, errInvalid
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, folder := range s.folders {
+		if strings.EqualFold(folder.Name, name) {
+			return Folder{}, fmt.Errorf("%w: folder name already exists", errInvalid)
+		}
+	}
+	folder := Folder{ID: newID("folder"), Name: name, Icon: icon, Order: len(s.folders), Rules: rules}
+	s.folders = append(s.folders, folder)
+	s.publishLocked(Event{Type: "folder.created", ID: folder.ID})
+	return folder, nil
+}
+
+func validFolderRule(rule FolderRule) bool {
+	allowed := map[string]bool{
+		"account": true, "sender": true, "sender_domain": true, "recipient": true,
+		"unread": true, "important": true, "starred": true, "has_attachment": true,
+		"provider_label": true, "message_category": true,
+	}
+	return allowed[rule.Field] && strings.TrimSpace(rule.Value) != ""
+}
+
+func (s *MemoryStore) Conversations(folderID, accountID, query string) []Conversation {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	query = strings.ToLower(strings.TrimSpace(query))
+	result := make([]Conversation, 0, len(s.conversations))
+	for _, conversation := range s.conversations {
+		if accountID != "" && accountID != "all" && conversation.Account != accountID {
+			continue
+		}
+		if !conversationInFolder(conversation, folderID) {
+			continue
+		}
+		if query != "" && !conversationMatches(conversation, query) {
+			continue
+		}
+		result = append(result, cloneConversation(conversation))
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].Pinned != result[j].Pinned {
+			return result[i].Pinned
+		}
+		return result[i].Updated.After(result[j].Updated)
+	})
+	return result
+}
+
+func conversationInFolder(conversation Conversation, folderID string) bool {
+	switch folderID {
+	case "", "all":
+		return !conversation.Archived && !conversation.Spam
+	case "archive":
+		return conversation.Archived && !conversation.Spam
+	case "spam":
+		return conversation.Spam
+	case "unread":
+		if conversation.Archived || conversation.Spam {
+			return false
+		}
+		for _, message := range conversation.Messages {
+			if message.Sender == "them" && message.ReadState != "read" {
+				return true
+			}
+		}
+		return false
+	default:
+		return !conversation.Archived && !conversation.Spam && contains(conversation.Folders, folderID)
+	}
+}
+
+func conversationMatches(conversation Conversation, query string) bool {
+	if strings.Contains(strings.ToLower(conversation.Name+" "+conversation.Address+" "+conversation.Preview), query) {
+		return true
+	}
+	for _, message := range conversation.Messages {
+		if strings.Contains(strings.ToLower(message.Topic+" "+strings.Join(message.Body, " ")), query) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MemoryStore) Conversation(id string) (Conversation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, conversation := range s.conversations {
+		if conversation.ID == id {
+			return cloneConversation(conversation), nil
+		}
+	}
+	return Conversation{}, errNotFound
+}
+
+type ConversationPatch struct {
+	Pinned   *bool `json:"pinned"`
+	Muted    *bool `json:"muted"`
+	Archived *bool `json:"archived"`
+	Spam     *bool `json:"spam"`
+}
+
+func (s *MemoryStore) PatchConversation(id string, patch ConversationPatch) (Conversation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.conversations {
+		conversation := &s.conversations[i]
+		if conversation.ID != id {
+			continue
+		}
+		if patch.Pinned != nil {
+			conversation.Pinned = *patch.Pinned
+		}
+		if patch.Muted != nil {
+			conversation.Muted = *patch.Muted
+		}
+		if patch.Archived != nil {
+			conversation.Archived = *patch.Archived
+		}
+		if patch.Spam != nil {
+			conversation.Spam = *patch.Spam
+			if *patch.Spam {
+				conversation.Archived = false
+			}
+		}
+		s.publishLocked(Event{Type: "conversation.updated", ID: id})
+		return cloneConversation(*conversation), nil
+	}
+	return Conversation{}, errNotFound
+}
+
+func (s *MemoryStore) SetReadState(messageID, state string) (Message, error) {
+	if state != "unread" && state != "read" && state != "keep" {
+		return Message{}, errInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for conversationIndex := range s.conversations {
+		for messageIndex := range s.conversations[conversationIndex].Messages {
+			message := &s.conversations[conversationIndex].Messages[messageIndex]
+			if message.ID != messageID || message.Sender != "them" {
+				continue
+			}
+			message.ReadState = state
+			s.publishLocked(Event{Type: "message.read_state_changed", ID: messageID})
+			return *message, nil
+		}
+	}
+	return Message{}, errNotFound
+}
+
+func (s *MemoryStore) SaveDraft(conversationID string, draft Draft) (Draft, error) {
+	draft.ConversationID = conversationID
+	draft.Subject = strings.TrimSpace(draft.Subject)
+	draft.Body = strings.TrimSpace(draft.Body)
+	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || !validRecipients(draft.Recipients) {
+		return Draft{}, errInvalid
+	}
+	draft.UpdatedAt = time.Now().UTC()
+	s.mu.Lock()
+	s.drafts[conversationID] = draft
+	s.publishLocked(Event{Type: "draft.updated", ID: conversationID})
+	s.mu.Unlock()
+	return draft, nil
+}
+
+func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (Message, error) {
+	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
+	outgoing.Body = strings.TrimSpace(outgoing.Body)
+	if !s.hasAccount(outgoing.AccountID) || outgoing.Subject == "" || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
+		return Message{}, errInvalid
+	}
+	accountAddress := ""
+	for _, account := range s.Accounts() {
+		if account.ID == outgoing.AccountID {
+			accountAddress = account.Address
+			break
+		}
+	}
+	message := Message{
+		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",
+		Address: accountAddress, Topic: outgoing.Subject, SentAt: time.Now().UTC(),
+		Body: []string{outgoing.Body}, Delivery: "waiting",
+	}
+	if message.ThreadID == "" {
+		message.ThreadID = newID("thread")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if outgoing.ConversationID != "" {
+		for i := range s.conversations {
+			if s.conversations[i].ID != outgoing.ConversationID {
+				continue
+			}
+			s.conversations[i].Messages = append(s.conversations[i].Messages, message)
+			s.conversations[i].Preview = outgoing.Body
+			s.conversations[i].Updated = message.SentAt
+			delete(s.drafts, outgoing.ConversationID)
+			s.publishLocked(Event{Type: "outbox.created", ID: message.ID})
+			return message, nil
+		}
+		return Message{}, errNotFound
+	}
+	first := outgoing.Recipients[0]
+	name := first.Name
+	if strings.TrimSpace(name) == "" {
+		name = first.Address
+	}
+	conversation := Conversation{
+		ID: newID("conversation"), Name: name, Address: first.Address, Initials: initials(name), Color: "#5f6f78",
+		Preview: outgoing.Body, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
+	}
+	s.conversations = append(s.conversations, conversation)
+	s.publishLocked(Event{Type: "outbox.created", ID: message.ID})
+	return message, nil
+}
+
+func (s *MemoryStore) hasAccount(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, account := range s.accounts {
+		if account.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func validRecipients(recipients []Recipient) bool {
+	if len(recipients) == 0 || len(recipients) > 50 {
+		return false
+	}
+	seen := make(map[string]bool, len(recipients))
+	for _, recipient := range recipients {
+		address := strings.ToLower(strings.TrimSpace(recipient.Address))
+		parsed, err := mail.ParseAddress(address)
+		if err != nil || !strings.EqualFold(parsed.Address, address) || seen[address] {
+			return false
+		}
+		seen[address] = true
+	}
+	return true
+}
+
+func (s *MemoryStore) Subscribe() (<-chan Event, func()) {
+	channel := make(chan Event, 16)
+	s.mu.Lock()
+	s.subscribers[channel] = struct{}{}
+	s.mu.Unlock()
+	return channel, func() {
+		s.mu.Lock()
+		delete(s.subscribers, channel)
+		close(channel)
+		s.mu.Unlock()
+	}
+}
+
+func (s *MemoryStore) publishLocked(event Event) {
+	for channel := range s.subscribers {
+		select {
+		case channel <- event:
+		default:
+		}
+	}
+}
+
+func newID(prefix string) string {
+	bytes := make([]byte, 10)
+	if _, err := rand.Read(bytes); err != nil {
+		panic("secure random source is unavailable")
+	}
+	return prefix + "_" + hex.EncodeToString(bytes)
+}
+
+func initials(name string) string {
+	fields := strings.Fields(name)
+	if len(fields) == 0 {
+		return "?"
+	}
+	result := []rune(strings.ToUpper(fields[0]))[:1]
+	if len(fields) > 1 {
+		result = append(result, []rune(strings.ToUpper(fields[len(fields)-1]))[0])
+	}
+	return string(result)
+}
+
+func contains(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneConversation(source Conversation) Conversation {
+	clone := source
+	clone.Folders = append([]string(nil), source.Folders...)
+	clone.Messages = append([]Message(nil), source.Messages...)
+	for index := range clone.Messages {
+		clone.Messages[index].Body = append([]string(nil), source.Messages[index].Body...)
+		clone.Messages[index].Attachments = append([]Attachment(nil), source.Messages[index].Attachments...)
+	}
+	return clone
+}
