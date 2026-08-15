@@ -64,8 +64,14 @@ func TestConversationListContainsSummaries(t *testing.T) {
 			t.Fatalf("conversation %q contains message bodies", conversation.ID)
 		}
 	}
-	kela := conversations[1]
-	if kela.ID != "kela" || kela.Unread != 2 {
+	var kela *Conversation
+	for index := range conversations {
+		if conversations[index].ID == "kela" {
+			kela = &conversations[index]
+			break
+		}
+	}
+	if kela == nil || kela.Unread != 2 {
 		t.Fatalf("Kela summary is %#v", kela)
 	}
 	detail, err := store.Conversation("kela")
