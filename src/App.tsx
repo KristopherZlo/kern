@@ -565,6 +565,12 @@ const linksFromMessage = (message: MailMessage): SharedLink[] => {
   return Array.from(links, ([href, label]) => ({ href, label, message }))
 }
 
+const messageMatchesSearch = (message: MailMessage, query: string) => {
+  const htmlText = message.html ? new DOMParser().parseFromString(message.html, 'text/html').body.textContent ?? '' : ''
+  return [message.author, message.address, message.topic, ...message.body, htmlText,
+    ...(message.attachments ?? []).map(attachment => attachment.name)].join(' ').toLowerCase().includes(query)
+}
+
 const mapApiMessage = (message: ApiMessage): MailMessage => {
   const moment = formatMessageMoment(message.sentAt)
   return {
@@ -623,6 +629,8 @@ export default function App() {
   const [activeId, setActiveId] = useState('antti')
   const [activeTopic, setActiveTopic] = useState('TCP/IP Course')
   const [searchQuery, setSearchQuery] = useState('')
+  const [conversationSearchOpen, setConversationSearchOpen] = useState(false)
+  const [conversationSearch, setConversationSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [composerText, setComposerText] = useState('')
   const [composerHTML, setComposerHTML] = useState('')
@@ -810,11 +818,15 @@ export default function App() {
       })
   }, [accountFilter, activeFolder, conversations, debouncedSearch, mailboxQuery.isSuccess, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
 
-  const visibleMessages = activeTopic === 'all'
+  const topicMessages = activeTopic === 'all'
     ? activeConversation.messages
     : activeConversation.messages.filter(message => message.topic === activeTopic)
+  const normalizedConversationSearch = conversationSearch.trim().toLowerCase()
+  const visibleMessages = conversationSearchOpen
+    ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
+    : topicMessages
 
-  const activeReplyTarget = visibleMessages.at(-1)
+  const activeReplyTarget = topicMessages.at(-1)
   const conversationAddresses = uniqueExternalAddresses(splitAddresses(activeConversation.address), accounts)
   const replyAddresses = uniqueExternalAddresses(activeReplyTarget?.sender === 'them'
     ? [activeReplyTarget.address]
@@ -868,6 +880,8 @@ export default function App() {
     setComposerDetailsOpen(false)
     setFormattingOpen(false)
     setConversationMenuOpen(false)
+    setConversationSearchOpen(false)
+    setConversationSearch('')
     setRowMenuId(null)
     setMobilePane('conversation')
   }
@@ -1432,7 +1446,7 @@ export default function App() {
   }
 
   const markVisibleRead = () => {
-    const visibleIds = new Set(visibleMessages.filter(message => message.sender === 'them').map(message => message.id))
+    const visibleIds = new Set(topicMessages.filter(message => message.sender === 'them').map(message => message.id))
     setConversations(items => items.map(item => item.id === activeConversation.id
       ? { ...item, messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }
       : item))
@@ -1444,7 +1458,7 @@ export default function App() {
   const profileAccount = accounts.find(item => item.defaultSender) ?? accounts[0]
   const profileInitials = profileAccount?.name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase() || '@'
   const activeFolderName = activeFolder === 'archive' ? 'Archive' : activeFolder === 'spam' ? 'Spam' : allFolderItems.find(item => item.id === activeFolder)?.label ?? 'All mail'
-  const visibleUnreadCount = visibleMessages.filter(message => message.sender === 'them' && message.readState !== 'read').length
+  const visibleUnreadCount = topicMessages.filter(message => message.sender === 'them' && message.readState !== 'read').length
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
   const pendingConversation = pendingSend ? conversations.find(conversation => conversation.id === pendingSend.conversationId) : null
 
@@ -1496,11 +1510,11 @@ export default function App() {
               {accounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </label>
-          <IconButton className="account-add" label="Add Google account" onClick={connectGoogleAccount}><Plus size={18} /></IconButton>
         </div>
 
         <nav className="folder-nav" aria-label="Mail folders">
-          {allFolderItems.filter(item => item.id.startsWith('custom-') || showAllFolders || !['services', 'newsletters', 'receipts'].includes(item.id)).map(item => {
+          {allFolderItems.filter(item => showAllFolders || ['all', 'unread', 'important'].includes(item.id) || item.id === activeFolder
+            || customFolders.slice(0, 2).some(folder => folder.id === item.id)).map(item => {
             const Icon = item.icon
             const count = folderCount(item.id)
             return (
@@ -1512,14 +1526,16 @@ export default function App() {
           <button className="folder-more" type="button" onClick={() => setShowAllFolders(value => !value)}><Ellipsis size={18} /><span>{showAllFolders ? 'Fewer folders' : 'More folders'}</span><ChevronDown className={showAllFolders ? 'expanded' : ''} size={15} /></button>
         </nav>
 
-        <div className="sidebar-rule" />
-        <button title="Archive" className={`archive-link${activeFolder === 'archive' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('archive')}>
-          <Archive size={18} /><span>Archive</span>
-        </button>
-        <button title="Spam" className={`spam-link${activeFolder === 'spam' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('spam')}>
-          <ShieldAlert size={18} /><span>Spam</span>
-        </button>
-        {showAllFolders && <button className="add-folder" type="button" onClick={openNewFolder}><FolderPlus size={17} /><span>New folder</span></button>}
+        {showAllFolders && <>
+          <div className="sidebar-rule" />
+          <button title="Archive" className={`archive-link${activeFolder === 'archive' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('archive')}>
+            <Archive size={18} /><span>Archive</span>
+          </button>
+          <button title="Spam" className={`spam-link${activeFolder === 'spam' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('spam')}>
+            <ShieldAlert size={18} /><span>Spam</span>
+          </button>
+          <button className="add-folder" type="button" onClick={openNewFolder}><FolderPlus size={17} /><span>New folder</span></button>
+        </>}
 
         <button className="profile-row" type="button" onClick={() => { setAccountSettingsOpen(true); setAccountNotice(null) }}>
           <span className="profile-avatar">{profileInitials}</span>
@@ -1591,8 +1607,8 @@ export default function App() {
           <Avatar conversation={activeConversation} size="small" />
           <div className="message-person"><strong>{activeConversation.name}</strong><span>{activeConversation.address}</span></div>
           <div className="message-actions">
-            {visibleUnreadCount > 0 && <button className="mark-topic-read" type="button" onClick={markVisibleRead}><MailCheck size={17} /><span>Mark {visibleUnreadCount} as read</span></button>}
-            <IconButton label="Search this conversation"><Search size={19} /></IconButton>
+            {visibleUnreadCount > 0 && !conversationSearchOpen && <button className="mark-topic-read" type="button" onClick={markVisibleRead}><MailCheck size={17} /><span>Mark {visibleUnreadCount} as read</span></button>}
+            <IconButton label="Search this conversation" active={conversationSearchOpen} onClick={() => { setConversationSearchOpen(value => !value); setConversationSearch('') }}><Search size={19} /></IconButton>
             <IconButton label="More actions" active={conversationMenuOpen} onClick={() => setConversationMenuOpen(value => !value)}><Ellipsis size={20} /></IconButton>
             {conversationMenuOpen && <div className="conversation-menu">
               <button type="button" onClick={() => { setFilesOpen(value => !value); setConversationMenuOpen(false) }}><Paperclip size={16} /><span>Shared files</span></button>
@@ -1604,19 +1620,23 @@ export default function App() {
         </header>
 
         <div className="topic-bar">
-          {topics.length > 1 ? <div className="topic-scroll">
-              <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => setActiveTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
-              {topics.map(topic => <button key={topic} className={activeTopic === topic ? 'selected' : ''} type="button" onClick={() => setActiveTopic(topic)}>{topic}</button>)}
-            </div> : <span className="single-topic-title">{topics[0] ?? 'New conversation'}</span>}
-          <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
+          {conversationSearchOpen
+            ? <label className="conversation-search-field"><Search size={16} /><input autoFocus value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search this conversation" aria-label="Search this conversation" /><span>{visibleMessages.length}</span><button type="button" aria-label="Close conversation search" onClick={() => { setConversationSearchOpen(false); setConversationSearch('') }}><X size={15} /></button></label>
+            : <>
+              {topics.length > 1 ? <div className="topic-scroll">
+                  <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => setActiveTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
+                  {topics.map(topic => <button key={topic} className={activeTopic === topic ? 'selected' : ''} type="button" onClick={() => setActiveTopic(topic)}>{topic}</button>)}
+                </div> : <span className="single-topic-title">{topics[0] ?? 'New conversation'}</span>}
+              <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
+            </>}
         </div>
 
         <div className="conversation-stage">
           <div className="message-history">
-            <div className="history-start"><span>{activeTopic === 'all' ? `${topics.length} email topics` : activeTopic}</span></div>
+            {visibleMessages.length === 0 && <div className="empty-state conversation-search-empty"><Search size={22} /><strong>No matching messages</strong><span>Try a different word or search all topics.</span></div>}
             {visibleMessages.map((message, index) => {
               const previous = visibleMessages[index - 1]
-              const showTopic = activeTopic === 'all' && previous?.topic !== message.topic
+              const showTopic = (activeTopic === 'all' || conversationSearchOpen) && previous?.topic !== message.topic
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
@@ -1660,7 +1680,6 @@ export default function App() {
                           <button type="button" onClick={() => startReply(message, 'reply')}><Reply size={15} /> Reply</button>
                           <button type="button" onClick={() => startReply(message, 'reply-all')}><ReplyAll size={15} /> Reply all</button>
                           <button type="button" onClick={() => forwardMessage(message)}><Forward size={15} /> Forward</button>
-                          <button type="button"><Info size={15} /> Show original</button>
                         </div>
                       </div>
                     )}
@@ -1746,14 +1765,14 @@ export default function App() {
             </div>}
           </div>}
           <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} toolbar={formattingOpen}
-            attachments={composerAttachments} insertImage={composerInsertImage} onImageInserted={() => setComposerInsertImage(null)} />
+            attachments={composerAttachments} insertImage={composerInsertImage} onImageInserted={() => setComposerInsertImage(null)}
+            toolbarEnd={<button className="rich-attach" type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerImageInput.current?.click()}><ImageIcon size={16} /> Insert image</button>} />
           <AttachmentChips items={composerAttachments} disabled={composerUploading || Boolean(pendingSend)} onRemove={removeComposerAttachment} />
           <input ref={composerFileInput} className="file-input" type="file" multiple onChange={event => void uploadSelectedFiles('composer', event.target.files)} />
           <input ref={composerImageInput} className="file-input" type="file" accept="image/*" onChange={event => void uploadSelectedFiles('composer', event.target.files, true)} />
           <div className="composer-toolbar">
             <div className="attachment-actions">
               <button type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerFileInput.current?.click()}><Paperclip size={17} /><span>{composerUploading ? 'Uploading…' : 'Attach file'}</span></button>
-              <button type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerImageInput.current?.click()}><ImageIcon size={17} /><span>Insert image</span></button>
               <button type="button" className={formattingOpen ? 'active' : ''} onClick={() => setFormattingOpen(value => !value)}><Bold size={16} /><span>Format</span></button>
             </div>
             <div className="send-controls">
