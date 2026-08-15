@@ -49,6 +49,7 @@ export type ApiConversation = {
   updatedAt: string
   unreadCount: number
   pinned?: boolean
+  pinnedFolderIds?: string[]
   muted?: boolean
   draft?: string
   draftHtml?: string
@@ -212,7 +213,7 @@ export const mailApi = {
     return request<void>(`/api/v1/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
-  patchConversation(id: string, patch: { pinned?: boolean; muted?: boolean; archived?: boolean; spam?: boolean; folderIds?: string[] }) {
+  patchConversation(id: string, patch: { pinned?: boolean; pinFolderId?: string; muted?: boolean; archived?: boolean; spam?: boolean; folderIds?: string[] }) {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
   },
 

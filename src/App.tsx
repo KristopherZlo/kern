@@ -97,6 +97,7 @@ type Conversation = {
   time: string
   unreadTotal?: number
   pinned?: boolean
+  pinnedFolders?: FolderId[]
   muted?: boolean
   draft?: string
   draftHTML?: string
@@ -204,7 +205,7 @@ const folderRuleOptions = [
 const seedConversations: Conversation[] = [
   {
     id: 'antti', name: 'Antti Virtanen', address: 'antti.virtanen@edu.vamk.fi', initials: 'AV', color: '#8d5d49',
-    preview: 'Yes. B201. See you tomorrow.', time: '08:31', pinned: true, account: 'school',
+    preview: 'Yes. B201. See you tomorrow.', time: '08:31', pinned: true, pinnedFolders: ['all'], account: 'school',
     folders: ['people', 'school', 'important'],
     messages: [
       { id: 'a1', sender: 'them', author: 'Antti Virtanen', address: 'antti.virtanen@edu.vamk.fi', topic: 'TCP/IP Course', date: '12 Aug', time: '10:42', body: ['The first lesson starts at 10:00 tomorrow.', 'Room B201. The schedule for the first module is attached.'], attachments: [{ name: 'course-schedule.pdf', size: '284 KB', type: 'pdf' }], readState: 'read' },
@@ -216,7 +217,7 @@ const seedConversations: Conversation[] = [
   },
   {
     id: 'kela', name: 'Kela', address: 'no-reply@kela.fi', initials: 'K', color: '#526754',
-    preview: 'A new decision is available in OmaKela', time: 'Yesterday', pinned: true, account: 'gmail',
+    preview: 'A new decision is available in OmaKela', time: 'Yesterday', pinned: true, pinnedFolders: ['all'], account: 'gmail',
     folders: ['services', 'important'],
     messages: [
       { id: 'k1', sender: 'them', author: 'Kela', address: 'no-reply@kela.fi', topic: 'Decision available in OmaKela', date: 'Yesterday', time: '14:06', body: ['A new decision is available in OmaKela.', 'Sign in to OmaKela to read the decision. For privacy, the decision is not attached to this email.'], readState: 'unread' },
@@ -653,7 +654,7 @@ const mapApiMessage = (message: ApiMessage): MailMessage => {
   }
 }
 
-const mapApiConversation = (conversation: ApiConversation): Conversation => ({
+const mapApiConversation = (conversation: ApiConversation, folder: FolderId = 'all'): Conversation => ({
   id: conversation.id,
   name: conversation.name,
   address: conversation.address,
@@ -662,7 +663,8 @@ const mapApiConversation = (conversation: ApiConversation): Conversation => ({
   preview: conversation.preview,
   time: formatMessageMoment(conversation.updatedAt).time,
   unreadTotal: conversation.unreadCount,
-  pinned: conversation.pinned,
+  pinned: conversation.pinnedFolderIds?.includes(folder === 'everything' ? 'all' : folder) ?? conversation.pinned,
+  pinnedFolders: conversation.pinnedFolderIds,
   muted: conversation.muted,
   draft: conversation.draft,
   draftHTML: conversation.draftHtml,
@@ -795,7 +797,7 @@ export default function App() {
     setAccounts(nextAccounts)
     setAccountFilter(current => current === 'all' || nextAccounts.some(account => account.id === current) ? current : 'all')
     setComposerAccount(current => nextAccounts.some(account => account.id === current) ? current : nextAccounts[0]?.id ?? '')
-    const nextConversations = mailboxQuery.data.conversations.map(mapApiConversation)
+    const nextConversations = mailboxQuery.data.conversations.map(conversation => mapApiConversation(conversation, activeFolder))
     if (nextConversations.length > 0) {
       const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
       setConversations(current => nextConversations.map(summary => {
@@ -829,7 +831,7 @@ export default function App() {
 
   useEffect(() => {
     if (!conversationQuery.data) return
-    const detail = mapApiConversation(conversationQuery.data)
+    const detail = mapApiConversation(conversationQuery.data, activeFolder)
     setConversations(items => items.some(item => item.id === detail.id)
       ? items.map(item => item.id === detail.id ? detail : item)
       : [detail, ...items])
@@ -981,6 +983,20 @@ export default function App() {
       ...(change.folders !== undefined ? { folderIds: change.folders } : {}),
     }
     if (Object.keys(patch).length > 0) runServerMutation(() => mailApi.patchConversation(id, patch))
+  }
+
+  const togglePinned = (id: string) => {
+    const conversation = conversations.find(item => item.id === id)
+    if (!conversation) return
+    const pinFolder = activeFolder === 'everything' ? 'all' : activeFolder
+    const pinnedFolders = (conversation.pinnedFolders ?? []).filter(folder => folder !== pinFolder)
+    if (!conversation.pinned) pinnedFolders.push(pinFolder)
+    setConversations(items => items.map(item => item.id === id ? {
+      ...item,
+      pinned: !conversation.pinned,
+      pinnedFolders,
+    } : item))
+    runServerMutation(() => mailApi.patchConversation(id, { pinned: !conversation.pinned, pinFolderId: pinFolder }))
   }
 
   const chooseFolder = (folder: FolderId) => {
@@ -1701,7 +1717,7 @@ export default function App() {
               <div className={`row-actions${rowMenuId === conversation.id ? ' open' : ''}`} onClick={event => event.stopPropagation()}>
                 <IconButton label="Conversation actions" active={rowMenuId === conversation.id} onClick={() => setRowMenuId(rowMenuId === conversation.id ? null : conversation.id)}><Ellipsis size={17} /></IconButton>
                 {rowMenuId === conversation.id && <div className="row-menu">
-                  <button type="button" onClick={() => { updateConversation(conversation.id, { pinned: !conversation.pinned }); setRowMenuId(null) }}>{conversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{conversation.pinned ? 'Unpin' : 'Pin'}</span></button>
+                  <button type="button" onClick={() => { togglePinned(conversation.id); setRowMenuId(null) }}>{conversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{conversation.pinned ? 'Unpin' : 'Pin'}</span></button>
                   <button type="button" onClick={() => { updateConversation(conversation.id, { archived: !conversation.archived }); setRowMenuId(null) }}>{conversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{conversation.archived ? 'Unarchive' : 'Archive'}</span></button>
                   <button type="button" onClick={() => { toggleSpam(conversation.id); setRowMenuId(null) }}><ShieldAlert size={16} /><span>{conversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
                 </div>}
@@ -1725,7 +1741,7 @@ export default function App() {
             {conversationMenuOpen && <div className="conversation-menu">
               <button type="button" onClick={() => { setFilesOpen(value => !value); setConversationMenuOpen(false) }}><Paperclip size={16} /><span>Shared files</span></button>
               <button type="button" onClick={openFolderManager}><Folder size={16} /><span>Manage folders</span></button>
-              <button type="button" onClick={() => { updateConversation(activeConversation.id, { pinned: !activeConversation.pinned }); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
+              <button type="button" onClick={() => { togglePinned(activeConversation.id); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
               <button type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
             </div>}
