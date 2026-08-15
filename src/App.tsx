@@ -2441,7 +2441,7 @@ export default function App() {
         <div className="modal-backdrop" role="presentation">
           <form className="new-folder-dialog" role="dialog" aria-modal="true" aria-labelledby="new-folder-title" onSubmit={createFolder}>
             <header><div><h2 id="new-folder-title">New folder</h2><p>Create a filtered place for conversations.</p></div><IconButton label="Close new folder" onClick={() => setNewFolderOpen(false)}><X size={19} /></IconButton></header>
-            <label className="folder-name-field"><span>Name</span><input autoFocus required maxLength={80} value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
+            <label className="folder-name-field"><span>Name</span><input autoFocus required maxLength={60} value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
             <fieldset className="folder-icon-picker">
               <legend>Icon</legend>
               {folderIconOptions.map(option => {
