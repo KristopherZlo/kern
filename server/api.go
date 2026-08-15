@@ -11,12 +11,15 @@ import (
 )
 
 type API struct {
-	store  *MemoryStore
+	store  Store
 	logger *slog.Logger
+	userID string
 }
 
-func NewAPI(store *MemoryStore, logger *slog.Logger) http.Handler {
-	api := &API{store: store, logger: logger}
+const developmentUserID = "00000000-0000-0000-0000-000000000001"
+
+func NewAPI(store Store, logger *slog.Logger) http.Handler {
+	api := &API{store: store, logger: logger, userID: developmentUserID}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
 	mux.HandleFunc("GET /api/v1/accounts", api.accounts)
@@ -36,12 +39,22 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (api *API) accounts(writer http.ResponseWriter, _ *http.Request) {
-	writeData(writer, http.StatusOK, api.store.Accounts())
+func (api *API) accounts(writer http.ResponseWriter, request *http.Request) {
+	accounts, err := api.store.Accounts(request.Context(), api.userID)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, accounts)
 }
 
-func (api *API) folders(writer http.ResponseWriter, _ *http.Request) {
-	writeData(writer, http.StatusOK, api.store.Folders())
+func (api *API) folders(writer http.ResponseWriter, request *http.Request) {
+	folders, err := api.store.Folders(request.Context(), api.userID)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, folders)
 }
 
 func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) {
@@ -54,7 +67,7 @@ func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	folder, err := api.store.CreateFolder(input.Name, input.Icon, input.Rules)
+	folder, err := api.store.CreateFolder(request.Context(), api.userID, input.Name, input.Icon, input.Rules)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -64,11 +77,16 @@ func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) 
 
 func (api *API) conversations(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
-	writeData(writer, http.StatusOK, api.store.Conversations(query.Get("folder"), query.Get("account"), query.Get("q")))
+	conversations, err := api.store.Conversations(request.Context(), api.userID, query.Get("folder"), query.Get("account"), query.Get("q"))
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, conversations)
 }
 
 func (api *API) conversation(writer http.ResponseWriter, request *http.Request) {
-	conversation, err := api.store.Conversation(request.PathValue("id"))
+	conversation, err := api.store.Conversation(request.Context(), api.userID, request.PathValue("id"))
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -86,7 +104,7 @@ func (api *API) patchConversation(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide one conversation state.")
 		return
 	}
-	conversation, err := api.store.PatchConversation(request.PathValue("id"), patch)
+	conversation, err := api.store.PatchConversation(request.Context(), api.userID, request.PathValue("id"), patch)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -102,7 +120,7 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	message, err := api.store.SetReadState(request.PathValue("id"), input.State)
+	message, err := api.store.SetReadState(request.Context(), api.userID, request.PathValue("id"), input.State)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -116,7 +134,7 @@ func (api *API) saveDraft(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	saved, err := api.store.SaveDraft(request.PathValue("conversationID"), draft)
+	saved, err := api.store.SaveDraft(request.Context(), api.userID, request.PathValue("conversationID"), draft)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -130,7 +148,7 @@ func (api *API) createOutgoing(writer http.ResponseWriter, request *http.Request
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result, err := api.store.CreateOutgoing(outgoing)
+	result, err := api.store.CreateOutgoing(request.Context(), api.userID, outgoing)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -150,7 +168,7 @@ func (api *API) events(writer http.ResponseWriter, request *http.Request) {
 	writer.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(writer, ": connected\n\n")
 	flusher.Flush()
-	events, unsubscribe := api.store.Subscribe()
+	events, unsubscribe := api.store.Subscribe(api.userID)
 	defer unsubscribe()
 	keepAlive := time.NewTicker(25 * time.Second)
 	defer keepAlive.Stop()

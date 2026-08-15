@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -17,13 +18,26 @@ var (
 	errInvalid  = errors.New("invalid input")
 )
 
+type Store interface {
+	Accounts(context.Context, string) ([]Account, error)
+	Folders(context.Context, string) ([]Folder, error)
+	CreateFolder(context.Context, string, string, string, []FolderRule) (Folder, error)
+	Conversations(context.Context, string, string, string, string) ([]Conversation, error)
+	Conversation(context.Context, string, string) (Conversation, error)
+	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
+	SetReadState(context.Context, string, string, string) (Message, error)
+	SaveDraft(context.Context, string, string, Draft) (Draft, error)
+	CreateOutgoing(context.Context, string, OutgoingMessage) (OutgoingResult, error)
+	Subscribe(string) (<-chan Event, func())
+}
+
 type MemoryStore struct {
 	mu            sync.RWMutex
 	accounts      []Account
 	folders       []Folder
 	conversations []Conversation
 	drafts        map[string]Draft
-	subscribers   map[chan Event]struct{}
+	subscribers   map[chan Event]string
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -66,25 +80,25 @@ func NewMemoryStore() *MemoryStore {
 			},
 		},
 		drafts:      make(map[string]Draft),
-		subscribers: make(map[chan Event]struct{}),
+		subscribers: make(map[chan Event]string),
 	}
 }
 
-func (s *MemoryStore) Accounts() []Account {
+func (s *MemoryStore) Accounts(_ context.Context, _ string) ([]Account, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]Account(nil), s.accounts...)
+	return append([]Account(nil), s.accounts...), nil
 }
 
-func (s *MemoryStore) Folders() []Folder {
+func (s *MemoryStore) Folders(_ context.Context, _ string) ([]Folder, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := append([]Folder(nil), s.folders...)
 	sort.Slice(result, func(i, j int) bool { return result[i].Order < result[j].Order })
-	return result
+	return result, nil
 }
 
-func (s *MemoryStore) CreateFolder(name, icon string, rules []FolderRule) (Folder, error) {
+func (s *MemoryStore) CreateFolder(_ context.Context, userID, name, icon string, rules []FolderRule) (Folder, error) {
 	name = strings.TrimSpace(name)
 	icon = strings.TrimSpace(icon)
 	if name == "" || len(name) > 60 || icon == "" {
@@ -104,7 +118,7 @@ func (s *MemoryStore) CreateFolder(name, icon string, rules []FolderRule) (Folde
 	}
 	folder := Folder{ID: newID("folder"), Name: name, Icon: icon, Order: len(s.folders), Rules: rules}
 	s.folders = append(s.folders, folder)
-	s.publishLocked(Event{Type: "folder.created", ID: folder.ID})
+	s.publishLocked(userID, Event{Type: "folder.created", ID: folder.ID})
 	return folder, nil
 }
 
@@ -117,7 +131,7 @@ func validFolderRule(rule FolderRule) bool {
 	return allowed[rule.Field] && strings.TrimSpace(rule.Value) != ""
 }
 
-func (s *MemoryStore) Conversations(folderID, accountID, query string) []Conversation {
+func (s *MemoryStore) Conversations(_ context.Context, _ string, folderID, accountID, query string) ([]Conversation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query = strings.ToLower(strings.TrimSpace(query))
@@ -146,7 +160,7 @@ func (s *MemoryStore) Conversations(folderID, accountID, query string) []Convers
 		}
 		return result[i].Updated.After(result[j].Updated)
 	})
-	return result
+	return result, nil
 }
 
 func conversationInFolder(conversation Conversation, folderID string) bool {
@@ -186,7 +200,7 @@ func conversationMatches(conversation Conversation, query string) bool {
 	return false
 }
 
-func (s *MemoryStore) Conversation(id string) (Conversation, error) {
+func (s *MemoryStore) Conversation(_ context.Context, _ string, id string) (Conversation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, conversation := range s.conversations {
@@ -220,7 +234,7 @@ type ConversationPatch struct {
 	FolderIDs *[]string `json:"folderIds"`
 }
 
-func (s *MemoryStore) PatchConversation(id string, patch ConversationPatch) (Conversation, error) {
+func (s *MemoryStore) PatchConversation(_ context.Context, userID, id string, patch ConversationPatch) (Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var folderIDs []string
@@ -254,7 +268,7 @@ func (s *MemoryStore) PatchConversation(id string, patch ConversationPatch) (Con
 		if patch.FolderIDs != nil {
 			conversation.Folders = folderIDs
 		}
-		s.publishLocked(Event{Type: "conversation.updated", ID: id})
+		s.publishLocked(userID, Event{Type: "conversation.updated", ID: id})
 		return cloneConversation(*conversation), nil
 	}
 	return Conversation{}, errNotFound
@@ -277,7 +291,7 @@ func (s *MemoryStore) validConversationFoldersLocked(folderIDs []string) ([]stri
 	return result, true
 }
 
-func (s *MemoryStore) SetReadState(messageID, state string) (Message, error) {
+func (s *MemoryStore) SetReadState(_ context.Context, userID, messageID, state string) (Message, error) {
 	if state != "unread" && state != "read" && state != "keep" {
 		return Message{}, errInvalid
 	}
@@ -290,14 +304,14 @@ func (s *MemoryStore) SetReadState(messageID, state string) (Message, error) {
 				continue
 			}
 			message.ReadState = state
-			s.publishLocked(Event{Type: "message.read_state_changed", ID: messageID})
+			s.publishLocked(userID, Event{Type: "message.read_state_changed", ID: messageID})
 			return *message, nil
 		}
 	}
 	return Message{}, errNotFound
 }
 
-func (s *MemoryStore) SaveDraft(conversationID string, draft Draft) (Draft, error) {
+func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string, draft Draft) (Draft, error) {
 	draft.ConversationID = conversationID
 	draft.Subject = strings.TrimSpace(draft.Subject)
 	draft.Body = strings.TrimSpace(draft.Body)
@@ -307,19 +321,19 @@ func (s *MemoryStore) SaveDraft(conversationID string, draft Draft) (Draft, erro
 	draft.UpdatedAt = time.Now().UTC()
 	s.mu.Lock()
 	s.drafts[conversationID] = draft
-	s.publishLocked(Event{Type: "draft.updated", ID: conversationID})
+	s.publishLocked(userID, Event{Type: "draft.updated", ID: conversationID})
 	s.mu.Unlock()
 	return draft, nil
 }
 
-func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (OutgoingResult, error) {
+func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
 	if !s.hasAccount(outgoing.AccountID) || outgoing.Subject == "" || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || !validRecipients(outgoing.Recipients) {
 		return OutgoingResult{}, errInvalid
 	}
 	accountAddress := ""
-	for _, account := range s.Accounts() {
+	for _, account := range s.accounts {
 		if account.ID == outgoing.AccountID {
 			accountAddress = account.Address
 			break
@@ -344,7 +358,7 @@ func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (OutgoingResult, 
 			s.conversations[i].Preview = outgoing.Body
 			s.conversations[i].Updated = message.SentAt
 			delete(s.drafts, outgoing.ConversationID)
-			s.publishLocked(Event{Type: "outbox.created", ID: message.ID})
+			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 			return OutgoingResult{ConversationID: outgoing.ConversationID, Message: message}, nil
 		}
 		return OutgoingResult{}, errNotFound
@@ -359,7 +373,7 @@ func (s *MemoryStore) CreateOutgoing(outgoing OutgoingMessage) (OutgoingResult, 
 		Preview: outgoing.Body, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
 	}
 	s.conversations = append(s.conversations, conversation)
-	s.publishLocked(Event{Type: "outbox.created", ID: message.ID})
+	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 	return OutgoingResult{ConversationID: conversation.ID, Message: message}, nil
 }
 
@@ -390,10 +404,10 @@ func validRecipients(recipients []Recipient) bool {
 	return true
 }
 
-func (s *MemoryStore) Subscribe() (<-chan Event, func()) {
+func (s *MemoryStore) Subscribe(userID string) (<-chan Event, func()) {
 	channel := make(chan Event, 16)
 	s.mu.Lock()
-	s.subscribers[channel] = struct{}{}
+	s.subscribers[channel] = userID
 	s.mu.Unlock()
 	return channel, func() {
 		s.mu.Lock()
@@ -403,8 +417,11 @@ func (s *MemoryStore) Subscribe() (<-chan Event, func()) {
 	}
 }
 
-func (s *MemoryStore) publishLocked(event Event) {
-	for channel := range s.subscribers {
+func (s *MemoryStore) publishLocked(userID string, event Event) {
+	for channel, subscriberUserID := range s.subscribers {
+		if subscriberUserID != userID {
+			continue
+		}
 		select {
 		case channel <- event:
 		default:

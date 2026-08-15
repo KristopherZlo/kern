@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,43 +12,58 @@ import (
 	"testing"
 )
 
+func testConversations(t *testing.T, store *MemoryStore, folderID, accountID, query string) []Conversation {
+	t.Helper()
+	conversations, err := store.Conversations(context.Background(), developmentUserID, folderID, accountID, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conversations
+}
+
+func testConversation(t *testing.T, store *MemoryStore, id string) Conversation {
+	t.Helper()
+	conversation, err := store.Conversation(context.Background(), developmentUserID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conversation
+}
+
 func TestAllMailHidesArchiveAndSpam(t *testing.T) {
 	store := NewMemoryStore()
 	archived := true
-	if _, err := store.PatchConversation("antti", ConversationPatch{Archived: &archived}); err != nil {
+	if _, err := store.PatchConversation(context.Background(), developmentUserID, "antti", ConversationPatch{Archived: &archived}); err != nil {
 		t.Fatal(err)
 	}
 	spam := true
-	if _, err := store.PatchConversation("kela", ConversationPatch{Spam: &spam}); err != nil {
+	if _, err := store.PatchConversation(context.Background(), developmentUserID, "kela", ConversationPatch{Spam: &spam}); err != nil {
 		t.Fatal(err)
 	}
-	if conversations := store.Conversations("all", "all", ""); len(conversations) != 0 {
+	if conversations := testConversations(t, store, "all", "all", ""); len(conversations) != 0 {
 		t.Fatalf("all mail contains %d hidden conversations", len(conversations))
 	}
-	if conversations := store.Conversations("archive", "all", ""); len(conversations) != 1 || conversations[0].ID != "antti" {
+	if conversations := testConversations(t, store, "archive", "all", ""); len(conversations) != 1 || conversations[0].ID != "antti" {
 		t.Fatalf("archive result is %#v", conversations)
 	}
-	if conversations := store.Conversations("spam", "all", ""); len(conversations) != 1 || conversations[0].ID != "kela" {
+	if conversations := testConversations(t, store, "spam", "all", ""); len(conversations) != 1 || conversations[0].ID != "kela" {
 		t.Fatalf("spam result is %#v", conversations)
 	}
-	if conversations := store.Conversations("everything", "all", ""); len(conversations) != 2 {
+	if conversations := testConversations(t, store, "everything", "all", ""); len(conversations) != 2 {
 		t.Fatalf("complete mailbox contains %d conversations", len(conversations))
 	}
 }
 
 func TestReadStateChangesOneMessage(t *testing.T) {
 	store := NewMemoryStore()
-	message, err := store.SetReadState("k1", "read")
+	message, err := store.SetReadState(context.Background(), developmentUserID, "k1", "read")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if message.ReadState != "read" {
 		t.Fatalf("read state is %q", message.ReadState)
 	}
-	conversation, err := store.Conversation("kela")
-	if err != nil {
-		t.Fatal(err)
-	}
+	conversation := testConversation(t, store, "kela")
 	if conversation.Messages[1].ReadState != "keep" {
 		t.Fatalf("second message state changed to %q", conversation.Messages[1].ReadState)
 	}
@@ -55,7 +71,7 @@ func TestReadStateChangesOneMessage(t *testing.T) {
 
 func TestConversationListContainsSummaries(t *testing.T) {
 	store := NewMemoryStore()
-	conversations := store.Conversations("everything", "all", "")
+	conversations := testConversations(t, store, "everything", "all", "")
 	if len(conversations) == 0 {
 		t.Fatal("conversation list is empty")
 	}
@@ -74,10 +90,7 @@ func TestConversationListContainsSummaries(t *testing.T) {
 	if kela == nil || kela.Unread != 2 {
 		t.Fatalf("Kela summary is %#v", kela)
 	}
-	detail, err := store.Conversation("kela")
-	if err != nil {
-		t.Fatal(err)
-	}
+	detail := testConversation(t, store, "kela")
 	if len(detail.Messages) != 2 {
 		t.Fatalf("conversation detail contains %d messages", len(detail.Messages))
 	}
@@ -85,7 +98,7 @@ func TestConversationListContainsSummaries(t *testing.T) {
 
 func TestConversationSearchUsesMessageText(t *testing.T) {
 	store := NewMemoryStore()
-	conversations := store.Conversations("everything", "all", "we have received")
+	conversations := testConversations(t, store, "everything", "all", "we have received")
 	if len(conversations) != 1 || conversations[0].ID != "kela" {
 		t.Fatalf("search result is %#v", conversations)
 	}
@@ -96,12 +109,12 @@ func TestConversationSearchUsesMessageText(t *testing.T) {
 
 func TestConversationCanUseCustomFolder(t *testing.T) {
 	store := NewMemoryStore()
-	folder, err := store.CreateFolder("Projects", "folder", nil)
+	folder, err := store.CreateFolder(context.Background(), developmentUserID, "Projects", "folder", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	folderIDs := []string{"people", folder.ID}
-	conversation, err := store.PatchConversation("antti", ConversationPatch{FolderIDs: &folderIDs})
+	conversation, err := store.PatchConversation(context.Background(), developmentUserID, "antti", ConversationPatch{FolderIDs: &folderIDs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +123,10 @@ func TestConversationCanUseCustomFolder(t *testing.T) {
 	}
 	unknown := []string{"missing"}
 	unpinned := false
-	if _, err := store.PatchConversation("antti", ConversationPatch{Pinned: &unpinned, FolderIDs: &unknown}); !errors.Is(err, errInvalid) {
+	if _, err := store.PatchConversation(context.Background(), developmentUserID, "antti", ConversationPatch{Pinned: &unpinned, FolderIDs: &unknown}); !errors.Is(err, errInvalid) {
 		t.Fatalf("unknown folder error is %v", err)
 	}
-	unchanged, err := store.Conversation("antti")
-	if err != nil {
-		t.Fatal(err)
-	}
+	unchanged := testConversation(t, store, "antti")
 	if !unchanged.Pinned {
 		t.Fatal("invalid patch changed another conversation field")
 	}
@@ -124,24 +134,46 @@ func TestConversationCanUseCustomFolder(t *testing.T) {
 
 func TestSavedDraftAppearsInConversation(t *testing.T) {
 	store := NewMemoryStore()
-	_, err := store.SaveDraft("antti", Draft{
+	_, err := store.SaveDraft(context.Background(), developmentUserID, "antti", Draft{
 		AccountID: "school", Recipients: []Recipient{{Address: "antti.virtanen@edu.vamk.fi"}}, Subject: "TCP/IP Course", Body: "I will attend.",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conversation, err := store.Conversation("antti")
-	if err != nil {
-		t.Fatal(err)
-	}
+	conversation := testConversation(t, store, "antti")
 	if conversation.Draft != "I will attend." {
 		t.Fatalf("draft is %q", conversation.Draft)
 	}
 }
 
+func TestLiveEventsStayInsideOneUser(t *testing.T) {
+	store := NewMemoryStore()
+	firstEvents, stopFirst := store.Subscribe("first-user")
+	defer stopFirst()
+	secondEvents, stopSecond := store.Subscribe("second-user")
+	defer stopSecond()
+	pinned := false
+	if _, err := store.PatchConversation(context.Background(), "first-user", "antti", ConversationPatch{Pinned: &pinned}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-firstEvents:
+		if event.Type != "conversation.updated" || event.ID != "antti" {
+			t.Fatalf("first user event is %#v", event)
+		}
+	default:
+		t.Fatal("first user received no event")
+	}
+	select {
+	case event := <-secondEvents:
+		t.Fatalf("second user received %#v", event)
+	default:
+	}
+}
+
 func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	store := NewMemoryStore()
-	result, err := store.CreateOutgoing(OutgoingMessage{
+	result, err := store.CreateOutgoing(context.Background(), developmentUserID, OutgoingMessage{
 		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
 		Recipients: []Recipient{{Address: "alex@example.com"}, {Address: "sam@example.com"}},
 	})
