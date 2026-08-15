@@ -149,6 +149,8 @@ type NewMailDraft = {
   attachments: Attachment[]
 }
 
+type SharedLink = { href: string; label: string; message: MailMessage }
+
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
@@ -478,6 +480,25 @@ const openRichLink = (event: React.MouseEvent<HTMLDivElement>) => {
   window.open(link.href, '_blank', 'noopener,noreferrer')
 }
 
+const linksFromMessage = (message: MailMessage): SharedLink[] => {
+  const links = new Map<string, string>()
+  const add = (href: string, label = '') => {
+    try {
+      const url = new URL(href)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return
+      links.set(url.href, label.trim() || url.hostname)
+    } catch {
+      return
+    }
+  }
+  if (message.html) {
+    const document = new DOMParser().parseFromString(message.html, 'text/html')
+    document.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(link => add(link.href, link.textContent ?? ''))
+  }
+  message.body.join('\n').match(/https?:\/\/[^\s<>"']+/gi)?.forEach(href => add(href.replace(/[),.;!?]+$/, '')))
+  return Array.from(links, ([href, label]) => ({ href, label, message }))
+}
+
 const mapApiMessage = (message: ApiMessage): MailMessage => {
   const moment = formatMessageMoment(message.sentAt)
   return {
@@ -545,6 +566,7 @@ export default function App() {
   const [newTopic, setNewTopic] = useState(false)
   const [newSubject, setNewSubject] = useState('')
   const [filesOpen, setFilesOpen] = useState(false)
+  const [fileFilter, setFileFilter] = useState<'files' | 'images' | 'links'>('files')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [mobilePane, setMobilePane] = useState<'list' | 'conversation'>('list')
   const [metadataId, setMetadataId] = useState<string | null>(null)
@@ -735,6 +757,8 @@ export default function App() {
     : hasDuplicateEnvelopeAddress(newMail.recipients, newMailCC, newMailBCC) ? 'Each recipient can occur only once.' : ''
 
   const attachments = activeConversation.messages.flatMap(message => (message.attachments ?? []).map(attachment => ({ ...attachment, message })))
+  const filteredAttachments = attachments.filter(attachment => fileFilter === 'images' ? attachment.type === 'image' : attachment.type !== 'image')
+  const sharedLinks = activeConversation.messages.flatMap(linksFromMessage)
 
   const selectConversation = (id: string) => {
     const conversation = conversations.find(item => item.id === id)
@@ -752,11 +776,22 @@ export default function App() {
     setComposerBcc('')
     setShowCopies(false)
     setFilesOpen(false)
+    setFileFilter('files')
     setComposerDetailsOpen(false)
     setFormattingOpen(false)
     setConversationMenuOpen(false)
     setRowMenuId(null)
     setMobilePane('conversation')
+  }
+
+  const openSourceMessage = (messageId: string) => {
+    setActiveTopic('all')
+    setFilesOpen(false)
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      const message = document.getElementById(`message-${messageId}`)
+      message?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      message?.focus({ preventScroll: true })
+    }))
   }
 
   const runServerMutation = (operation: () => Promise<unknown>) => {
@@ -1427,7 +1462,7 @@ export default function App() {
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
-                  <article id={`message-${message.id}`} className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
+                  <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
                     <div className="message-meta">
                       <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
                       <div><strong>{message.author}</strong><span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : ''}</span></div>
@@ -1480,14 +1515,28 @@ export default function App() {
           {filesOpen && (
             <aside className="files-panel">
               <div className="files-header"><strong>Shared content</strong><IconButton label="Close files" onClick={() => setFilesOpen(false)}><X size={18} /></IconButton></div>
-              <div className="file-tabs"><button className="selected" type="button">Files</button><button type="button">Images</button><button type="button">Links</button></div>
+              <div className="file-tabs" role="tablist" aria-label="Shared content type">
+                <button className={fileFilter === 'files' ? 'selected' : ''} type="button" role="tab" aria-selected={fileFilter === 'files'} onClick={() => setFileFilter('files')}>Files</button>
+                <button className={fileFilter === 'images' ? 'selected' : ''} type="button" role="tab" aria-selected={fileFilter === 'images'} onClick={() => setFileFilter('images')}>Images</button>
+                <button className={fileFilter === 'links' ? 'selected' : ''} type="button" role="tab" aria-selected={fileFilter === 'links'} onClick={() => setFileFilter('links')}>Links</button>
+              </div>
               <div className="file-list">
-                {attachments.length === 0 && <div className="files-empty"><Paperclip size={22} /><span>No files in this conversation</span></div>}
-                {attachments.map(item => (
-                  <button key={`${item.message.id}-${item.name}`} type="button">
-                    <span className="file-icon">{item.type === 'image' ? <ImageIcon size={19} /> : <FileText size={19} />}</span>
-                    <span><strong>{item.name}</strong><small>{item.size} · {item.message.date}</small><small>From {item.message.author}</small></span>
-                  </button>
+                {fileFilter !== 'links' && filteredAttachments.length === 0 && <div className="files-empty"><Paperclip size={22} /><span>No {fileFilter} in this conversation</span></div>}
+                {fileFilter !== 'links' && filteredAttachments.map(item => (
+                  <div className="file-list-item" key={`${item.message.id}-${item.id ?? item.name}`}>
+                    <button className="file-source" type="button" onClick={() => openSourceMessage(item.message.id)}>
+                      <span className="file-icon">{item.type === 'image' ? <ImageIcon size={19} /> : <FileText size={19} />}</span>
+                      <span><strong>{item.name}</strong><small>{item.size} · {item.message.date}</small><small>From {item.message.author}</small></span>
+                    </button>
+                    {item.id && <a className="file-download" href={mailApi.attachmentURL(item.id)} download={item.name} aria-label={`Download ${item.name}`} title={`Download ${item.name}`}><Download size={16} /></a>}
+                  </div>
+                ))}
+                {fileFilter === 'links' && sharedLinks.length === 0 && <div className="files-empty"><Link size={22} /><span>No links in this conversation</span></div>}
+                {fileFilter === 'links' && sharedLinks.map(item => (
+                  <div className="file-list-item link-item" key={`${item.message.id}-${item.href}`}>
+                    <a className="shared-link" href={item.href} target="_blank" rel="noreferrer"><span className="file-icon"><Link size={18} /></span><span><strong>{item.label}</strong><small>{new URL(item.href).hostname}</small><small>{item.message.date} · {item.message.author}</small></span></a>
+                    <button className="link-source" type="button" onClick={() => openSourceMessage(item.message.id)} aria-label={`Open source message for ${item.label}`} title="Open source message"><Mail size={15} /></button>
+                  </div>
                 ))}
               </div>
             </aside>
