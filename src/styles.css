@@ -1193,6 +1193,17 @@ select:focus-visible {
   max-width: 100%;
 }
 
+.message-html img,
+.rich-editor-input img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 360px;
+  margin: 10px 0;
+  object-fit: contain;
+}
+
 .message-html table {
   display: block;
   overflow-x: auto;
@@ -1640,7 +1651,7 @@ input[aria-invalid='true'] {
 .rich-editor-toolbar {
   display: grid;
   min-height: 38px;
-  grid-template-columns: 30px 30px 30px 1fr auto;
+  grid-template-columns: 30px 30px 30px 1fr auto auto;
   align-items: center;
   gap: 1px;
 }

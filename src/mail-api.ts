@@ -12,6 +12,7 @@ export type ApiAttachment = {
   size: number
   type: string
   inline?: boolean
+  contentId?: string
 }
 
 export type ApiMessage = {
@@ -211,14 +212,14 @@ export const mailApi = {
     return request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
   },
 
-  uploadAttachment(file: File) {
+  uploadAttachment(file: File, inline = false) {
     const form = new FormData()
     form.append('file', file, file.name)
-    return request<ApiAttachment>('/api/v1/attachments', { method: 'POST', body: form }, true, 60_000)
+    return request<ApiAttachment>(`/api/v1/attachments${inline ? '?inline=true' : ''}`, { method: 'POST', body: form }, true, 60_000)
   },
 
-  attachmentURL(id: string) {
-    return `/api/v1/attachments/${encodeURIComponent(id)}`
+  attachmentURL(id: string, inline = false) {
+    return `/api/v1/attachments/${encodeURIComponent(id)}${inline ? '?inline=true' : ''}`
   },
 
   createOutgoing(outgoing: OutgoingInput) {

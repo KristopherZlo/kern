@@ -62,6 +62,7 @@ type Attachment = {
   mimeType?: string
   type: 'pdf' | 'image' | 'document'
   inline?: boolean
+  contentId?: string
 }
 
 type MailMessage = {
@@ -314,7 +315,7 @@ const escapeEditorText = (value: string) => value
   .replaceAll('>', '&gt;')
   .replaceAll('\n', '<br>')
 
-function RichTextEditor({ text, html, onChange, placeholder, label, initialHeight, maxHeight, toolbar, toolbarEnd }: {
+function RichTextEditor({ text, html, onChange, placeholder, label, initialHeight, maxHeight, toolbar, toolbarEnd, attachments = [], insertImage, onImageInserted }: {
   text: string
   html: string
   onChange: (text: string, html: string) => void
@@ -324,20 +325,48 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
   maxHeight: number
   toolbar: boolean
   toolbarEnd?: React.ReactNode
+  attachments?: Attachment[]
+  insertImage?: Attachment | null
+  onImageInserted?: () => void
 }) {
   const [height, setHeight] = useState(initialHeight)
   const editor = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!editor.current) return
-    const nextHTML = html || escapeEditorText(text)
+    const nextHTML = hydrateInlineImages(html || escapeEditorText(text), attachments)
     if (editor.current.innerHTML !== nextHTML) editor.current.innerHTML = nextHTML
-  }, [html, text])
+  }, [attachments, html, text])
 
   const emitChange = () => {
     if (!editor.current) return
     const nextText = editor.current.innerText.replaceAll('\u00a0', ' ').replaceAll('\r', '')
     onChange(nextText, nextText.trim() ? editor.current.innerHTML : '')
   }
+
+  useEffect(() => {
+    if (!editor.current || !insertImage?.id || !insertImage.contentId) return
+    const image = document.createElement('img')
+    image.src = mailApi.attachmentURL(insertImage.id, true)
+    image.alt = insertImage.name
+    image.dataset.kernContentId = insertImage.contentId
+    const trailingBreak = document.createElement('br')
+    const selection = window.getSelection()
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+    if (range && editor.current.contains(range.commonAncestorContainer)) {
+      range.deleteContents()
+      range.insertNode(trailingBreak)
+      range.insertNode(image)
+      range.setStartAfter(trailingBreak)
+      range.collapse(true)
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    } else {
+      editor.current.append(image, trailingBreak)
+    }
+    editor.current.focus()
+    emitChange()
+    onImageInserted?.()
+  }, [insertImage])
 
   const format = (command: 'bold' | 'italic' | 'createLink') => {
     if (!editor.current) return
@@ -433,7 +462,31 @@ const mapApiAttachment = (attachment: ApiAttachment): Attachment => ({
   mimeType: attachment.type,
   type: attachment.type.includes('image') ? 'image' : attachment.type.includes('pdf') ? 'pdf' : 'document',
   inline: attachment.inline,
+  contentId: attachment.contentId,
 })
+
+const hydrateInlineImages = (source: string, attachments: Attachment[]) => {
+  if (!source || !source.includes('data-kern-content-id')) return source
+  const document = new DOMParser().parseFromString(source, 'text/html')
+  const byContentID = new Map(attachments.filter(attachment => attachment.id && attachment.contentId)
+    .map(attachment => [attachment.contentId, attachment]))
+  document.querySelectorAll<HTMLImageElement>('img[data-kern-content-id]').forEach(image => {
+    const attachment = byContentID.get(image.dataset.kernContentId)
+    if (!attachment?.id) return
+    image.src = mailApi.attachmentURL(attachment.id, true)
+    image.loading = 'lazy'
+  })
+  return document.body.innerHTML
+}
+
+const removeInlineImage = (source: string, contentID?: string) => {
+  if (!source || !contentID) return source
+  const document = new DOMParser().parseFromString(source, 'text/html')
+  document.querySelectorAll<HTMLImageElement>('img[data-kern-content-id]').forEach(image => {
+    if (image.dataset.kernContentId === contentID) image.remove()
+  })
+  return document.body.innerHTML
+}
 
 const formatMessageMoment = (value: string) => {
   const date = new Date(value)
@@ -561,6 +614,7 @@ export default function App() {
   const [composerText, setComposerText] = useState('')
   const [composerHTML, setComposerHTML] = useState('')
   const [composerAttachments, setComposerAttachments] = useState<Attachment[]>([])
+  const [composerInsertImage, setComposerInsertImage] = useState<Attachment | null>(null)
   const [composerUploading, setComposerUploading] = useState(false)
   const [composerAccount, setComposerAccount] = useState<AccountId>('school')
   const [newTopic, setNewTopic] = useState(false)
@@ -583,6 +637,7 @@ export default function App() {
   const [newMailOpen, setNewMailOpen] = useState(false)
   const [newMail, setNewMail] = useState<NewMailDraft>(emptyNewMail)
   const [newMailUploading, setNewMailUploading] = useState(false)
+  const [newMailInsertImage, setNewMailInsertImage] = useState<Attachment | null>(null)
   const [newMailCopiesOpen, setNewMailCopiesOpen] = useState(false)
   const [recipientMenuOpen, setRecipientMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -596,7 +651,9 @@ export default function App() {
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
   const [syncError, setSyncError] = useState<string | null>(null)
   const composerFileInput = useRef<HTMLInputElement>(null)
+  const composerImageInput = useRef<HTMLInputElement>(null)
   const newMailFileInput = useRef<HTMLInputElement>(null)
+  const newMailImageInput = useRef<HTMLInputElement>(null)
   const activeIdRef = useRef(activeId)
   const draftSaveChain = useRef(Promise.resolve())
   const mailboxQuery = useQuery({
@@ -769,6 +826,7 @@ export default function App() {
     setComposerText(conversation.draft ?? '')
     setComposerHTML(conversation.draftHTML ?? '')
     setComposerAttachments(conversation.draftAttachments ?? [])
+    setComposerInsertImage(null)
     setComposerAccount(conversation.account)
     setNewTopic(false)
     setComposeMode('reply')
@@ -837,16 +895,23 @@ export default function App() {
     updateConversation(activeConversation.id, { draft: text.trim() || undefined, draftHTML: html || undefined })
   }
 
-  const uploadSelectedFiles = async (target: 'composer' | 'new-mail', fileList: FileList | null) => {
+  const uploadSelectedFiles = async (target: 'composer' | 'new-mail', fileList: FileList | null, inline = false) => {
     const files = Array.from(fileList ?? [])
     if (files.length === 0 || composerUploading || newMailUploading) return
-    const input = target === 'composer' ? composerFileInput.current : newMailFileInput.current
+    const input = target === 'composer'
+      ? inline ? composerImageInput.current : composerFileInput.current
+      : inline ? newMailImageInput.current : newMailFileInput.current
     const resetInput = () => { if (input) input.value = '' }
     const existing = target === 'composer' ? composerAttachments : newMail.attachments
     const totalBytes = existing.reduce((sum, attachment) => sum + (attachment.bytes ?? 0), 0)
       + files.reduce((sum, file) => sum + file.size, 0)
     if (files.some(file => file.size === 0)) {
       setSyncError('Select a non-empty file.')
+      resetInput()
+      return
+    }
+    if (inline && files.some(file => !file.type.startsWith('image/'))) {
+      setSyncError('Select an image to insert in the message.')
       resetInput()
       return
     }
@@ -866,13 +931,15 @@ export default function App() {
     try {
       let nextComposerAttachments = existing
       for (const file of files) {
-        const attachment = mapApiAttachment(await mailApi.uploadAttachment(file))
+        const attachment = mapApiAttachment(await mailApi.uploadAttachment(file, inline))
         if (target === 'composer') {
           nextComposerAttachments = [...nextComposerAttachments, attachment]
           if (activeIdRef.current === targetConversationID) setComposerAttachments(nextComposerAttachments)
           updateConversation(targetConversationID, { draftAttachments: nextComposerAttachments })
+          if (inline && activeIdRef.current === targetConversationID) setComposerInsertImage(attachment)
         } else {
           setNewMail(draft => ({ ...draft, attachments: [...draft.attachments, attachment] }))
+          if (inline) setNewMailInsertImage(attachment)
         }
       }
       if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
@@ -892,9 +959,20 @@ export default function App() {
   }
 
   const removeComposerAttachment = (id: string | undefined) => {
+    const removed = composerAttachments.find(attachment => attachment.id === id)
     const attachments = composerAttachments.filter(attachment => attachment.id !== id)
     setComposerAttachments(attachments)
+    if (removed?.inline) changeDraft(composerText, removeInlineImage(composerHTML, removed.contentId))
   }
+
+  const removeNewMailAttachment = (id: string | undefined) => setNewMail(draft => {
+    const removed = draft.attachments.find(attachment => attachment.id === id)
+    return {
+      ...draft,
+      html: removed?.inline ? removeInlineImage(draft.html, removed.contentId) : draft.html,
+      attachments: draft.attachments.filter(attachment => attachment.id !== id),
+    }
+  })
 
   useEffect(() => {
     if (!mailboxQuery.isSuccess || (!composerText.trim() && composerAttachments.length === 0 && !activeConversation.draft && storedAttachmentKey === '') || composerDraftRecipients.length === 0 || composerEnvelopeError) return
@@ -925,6 +1003,7 @@ export default function App() {
 
   const openNewMail = () => {
     setNewMail({ ...emptyNewMail, account: accounts[0]?.id ?? 'gmail' })
+    setNewMailInsertImage(null)
     setNewMailCopiesOpen(false)
     setRecipientMenuOpen(false)
     setNewMailOpen(true)
@@ -981,6 +1060,7 @@ export default function App() {
     ].join('\n')
     const html = `<br><hr><p><strong>Forwarded message</strong><br>From: ${escapeEditorText(`${message.author} <${message.address}>`)}<br>Date: ${escapeEditorText(`${message.date} at ${message.time}`)}<br>Subject: ${escapeEditorText(message.topic)}</p>${message.html || escapeEditorText(message.body.join('\n'))}`
     setNewMail({ ...emptyNewMail, subject, body, html, account: composerAccount })
+    setNewMailInsertImage(null)
     setNewMailCopiesOpen(false)
     setRecipientMenuOpen(false)
     setMetadataId(null)
@@ -1486,9 +1566,9 @@ export default function App() {
                     )}
                     <div className="message-body">
                       {message.html
-                        ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: message.html }} />
+                        ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: hydrateInlineImages(message.html, message.attachments ?? []) }} />
                         : message.body.map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}
-                      {message.attachments?.map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
+                      {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                     {metadataId === message.id && (
                       <div className="metadata-panel">
@@ -1587,12 +1667,15 @@ export default function App() {
               </label>
             </div>}
           </div>}
-          <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} toolbar={formattingOpen} />
+          <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} toolbar={formattingOpen}
+            attachments={composerAttachments} insertImage={composerInsertImage} onImageInserted={() => setComposerInsertImage(null)} />
           <AttachmentChips items={composerAttachments} disabled={composerUploading || Boolean(pendingSend)} onRemove={removeComposerAttachment} />
           <input ref={composerFileInput} className="file-input" type="file" multiple onChange={event => void uploadSelectedFiles('composer', event.target.files)} />
+          <input ref={composerImageInput} className="file-input" type="file" accept="image/*" onChange={event => void uploadSelectedFiles('composer', event.target.files, true)} />
           <div className="composer-toolbar">
             <div className="attachment-actions">
               <button type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerFileInput.current?.click()}><Paperclip size={17} /><span>{composerUploading ? 'Uploading…' : 'Attach file'}</span></button>
+              <button type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerImageInput.current?.click()}><ImageIcon size={17} /><span>Insert image</span></button>
               <button type="button" className={formattingOpen ? 'active' : ''} onClick={() => setFormattingOpen(value => !value)}><Bold size={16} /><span>Format</span></button>
             </div>
             <div className="send-controls">
@@ -1700,10 +1783,17 @@ export default function App() {
               initialHeight={210}
               maxHeight={360}
               toolbar
-              toolbarEnd={<button className="rich-attach" type="button" disabled={newMailUploading} onClick={() => newMailFileInput.current?.click()}><Paperclip size={16} /> {newMailUploading ? 'Uploading…' : 'Attach file'}</button>}
+              attachments={newMail.attachments}
+              insertImage={newMailInsertImage}
+              onImageInserted={() => setNewMailInsertImage(null)}
+              toolbarEnd={<>
+                <button className="rich-attach" type="button" disabled={newMailUploading} onClick={() => newMailFileInput.current?.click()}><Paperclip size={16} /> {newMailUploading ? 'Uploading…' : 'Attach file'}</button>
+                <button className="rich-attach" type="button" disabled={newMailUploading} onClick={() => newMailImageInput.current?.click()}><ImageIcon size={16} /> Insert image</button>
+              </>}
             />
-            <AttachmentChips items={newMail.attachments} disabled={newMailUploading} onRemove={id => setNewMail(draft => ({ ...draft, attachments: draft.attachments.filter(attachment => attachment.id !== id) }))} />
+            <AttachmentChips items={newMail.attachments} disabled={newMailUploading} onRemove={removeNewMailAttachment} />
             <input ref={newMailFileInput} className="file-input" type="file" multiple onChange={event => void uploadSelectedFiles('new-mail', event.target.files)} />
+            <input ref={newMailImageInput} className="file-input" type="file" accept="image/*" onChange={event => void uploadSelectedFiles('new-mail', event.target.files, true)} />
             <footer>
               <label className="sending-account">
                 <i style={{ backgroundColor: accounts.find(item => item.id === newMail.account)?.color }}>{accounts.find(item => item.id === newMail.account)?.letter}</i>
@@ -1732,7 +1822,7 @@ export default function App() {
             </div>
             <div className="review-message">
               {sendReview.message.html
-                ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: sendReview.message.html }} />
+                ? <div className="message-html" onClick={openRichLink} dangerouslySetInnerHTML={{ __html: hydrateInlineImages(sendReview.message.html, sendReview.attachments) }} />
                 : sendReview.message.body.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
             </div>
             {sendReview.attachments.length > 0 && <div className="review-attachments">
