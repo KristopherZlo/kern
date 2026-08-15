@@ -28,6 +28,7 @@ android/app/build/
 
 # Logs and local tools
 *.log
+.tools/
 .DS_Store
 Thumbs.db
 .idea/
