@@ -107,10 +107,11 @@ func NewMemoryStore() *MemoryStore {
 }
 
 type memoryOutbox struct {
-	UserID         string
-	ConversationID string
-	MessageID      string
-	SendAt         time.Time
+	UserID              string
+	ConversationID      string
+	MessageID           string
+	SendAt              time.Time
+	CreatedConversation bool
 }
 
 type memoryAttachmentUpload struct {
@@ -586,6 +587,16 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	participants := append(append(append([]Recipient(nil), outgoing.Recipients...), outgoing.CC...), outgoing.BCC...)
+	if outgoing.ConversationID == "" {
+		participantKey := recipientKey(participants)
+		for _, conversation := range s.conversations {
+			if addressKey(conversation.Address) == participantKey {
+				outgoing.ConversationID = conversation.ID
+				break
+			}
+		}
+	}
 	if outgoing.ConversationID != "" {
 		for i := range s.conversations {
 			if s.conversations[i].ID != outgoing.ConversationID {
@@ -604,13 +615,19 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		}
 		return OutgoingResult{}, errNotFound
 	}
-	first := outgoing.Recipients[0]
-	name := first.Name
-	if strings.TrimSpace(name) == "" {
-		name = first.Address
+	names := make([]string, 0, len(participants))
+	addresses := make([]string, 0, len(participants))
+	for _, participant := range participants {
+		name := strings.TrimSpace(participant.Name)
+		if name == "" {
+			name = participant.Address
+		}
+		names = append(names, name)
+		addresses = append(addresses, strings.ToLower(strings.TrimSpace(participant.Address)))
 	}
+	name := strings.Join(names, ", ")
 	conversation := Conversation{
-		ID: newID("conversation"), Name: name, Address: first.Address, Initials: initials(name), Color: "#5f6f78",
+		ID: newID("conversation"), Name: name, Address: strings.Join(addresses, ", "), Initials: initials(name), Color: "#5f6f78",
 		Preview: draftBody, Updated: message.SentAt, Account: outgoing.AccountID, Folders: []string{"people"}, Messages: []Message{message},
 	}
 	s.conversations = append(s.conversations, conversation)
@@ -618,9 +635,24 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
 		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: draftBody, HTML: draftHTML,
 		AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
-	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
+	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt, CreatedConversation: true}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
+}
+
+func recipientKey(recipients []Recipient) string {
+	addresses := recipientAddresses(recipients)
+	sort.Strings(addresses)
+	return strings.Join(addresses, "\x1f")
+}
+
+func addressKey(value string) string {
+	addresses := strings.Split(value, ",")
+	for index := range addresses {
+		addresses[index] = strings.ToLower(strings.TrimSpace(addresses[index]))
+	}
+	sort.Strings(addresses)
+	return strings.Join(addresses, "\x1f")
 }
 
 func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string) error {
@@ -633,6 +665,7 @@ func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string)
 	if !time.Now().UTC().Before(queued.SendAt) {
 		return errInvalid
 	}
+	movedStandaloneDraft := false
 	for conversationIndex := range s.conversations {
 		if s.conversations[conversationIndex].ID != queued.ConversationID {
 			continue
@@ -643,7 +676,16 @@ func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string)
 				messages = append(messages, message)
 			}
 		}
-		if _, hasDraft := s.drafts[queued.ConversationID]; len(messages) == 0 && !hasDraft {
+		if len(messages) == 0 && queued.CreatedConversation {
+			if draft, hasDraft := s.drafts[queued.ConversationID]; hasDraft {
+				draft.ID = "standalone:" + userID
+				draft.ConversationID = ""
+				draft.ThreadID = ""
+				draft.UpdatedAt = time.Now().UTC()
+				s.drafts[draft.ID] = draft
+				delete(s.drafts, queued.ConversationID)
+				movedStandaloneDraft = true
+			}
 			s.conversations = append(s.conversations[:conversationIndex], s.conversations[conversationIndex+1:]...)
 		} else {
 			s.conversations[conversationIndex].Messages = messages
@@ -661,6 +703,9 @@ func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string)
 	}
 	delete(s.outbox, outboxID)
 	s.publishLocked(userID, Event{Type: "outbox.canceled", ID: queued.MessageID})
+	if movedStandaloneDraft {
+		s.publishLocked(userID, Event{Type: "draft.standalone_updated", ID: "standalone:" + userID})
+	}
 	return nil
 }
 

@@ -297,9 +297,12 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 	if err := store.CancelOutgoing(context.Background(), developmentUserID, result.OutboxID); err != nil {
 		t.Fatal(err)
 	}
-	conversation, err := store.Conversation(context.Background(), developmentUserID, result.ConversationID)
-	if err != nil || len(conversation.Messages) != 0 || conversation.Draft != "The report is ready." {
-		t.Fatalf("canceled conversation is %#v, error is %v", conversation, err)
+	if _, err := store.Conversation(context.Background(), developmentUserID, result.ConversationID); !errors.Is(err, errNotFound) {
+		t.Fatalf("canceled conversation error is %v", err)
+	}
+	draft, err := store.StandaloneDraft(context.Background(), developmentUserID)
+	if err != nil || draft.Body != "The report is ready." || len(draft.Recipients) != 2 {
+		t.Fatalf("restored standalone draft is %#v, error is %v", draft, err)
 	}
 }
 
@@ -311,6 +314,24 @@ func TestOutgoingMessageRejectsDuplicateCopyRecipient(t *testing.T) {
 	})
 	if !errors.Is(err, errInvalid) {
 		t.Fatalf("duplicate recipient error is %v", err)
+	}
+}
+
+func TestOutgoingMessageReusesKnownConversation(t *testing.T) {
+	store := NewMemoryStore()
+	result, err := store.CreateOutgoing(context.Background(), developmentUserID, OutgoingMessage{
+		AccountID: "school", Subject: "New course topic", Body: "A new question.",
+		Recipients: []Recipient{{Name: "Antti Virtanen", Address: "antti.virtanen@edu.vamk.fi"}},
+	})
+	if err != nil || result.ConversationID != "antti" {
+		t.Fatalf("reused conversation result is %#v, error is %v", result, err)
+	}
+	if err := store.CancelOutgoing(context.Background(), developmentUserID, result.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := store.Conversation(context.Background(), developmentUserID, "antti")
+	if err != nil || len(conversation.Messages) != 3 || conversation.Draft != "A new question." {
+		t.Fatalf("canceled reused conversation is %#v, error is %v", conversation, err)
 	}
 }
 

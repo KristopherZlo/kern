@@ -843,9 +843,10 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		return OutgoingResult{}, err
 	}
 	conversationID := outgoing.ConversationID
+	createdConversation := false
 	if conversationID == "" {
 		participants := append(append(append([]Recipient(nil), outgoing.Recipients...), outgoing.CC...), outgoing.BCC...)
-		conversationID, err = createRecipientConversation(ctx, transaction, userID, outgoing.AccountID, participants)
+		conversationID, createdConversation, err = createRecipientConversation(ctx, transaction, userID, outgoing.AccountID, participants)
 		if err != nil {
 			return OutgoingResult{}, err
 		}
@@ -933,10 +934,10 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	var outboxID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO outbox (
 		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients, cc_recipients, bcc_recipients,
-		subject, text_body, html_body, attachment_upload_ids, send_at, idempotency_key, message_id
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
+		subject, text_body, html_body, attachment_upload_ids, send_at, idempotency_key, message_id, created_conversation
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
 		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, outgoing.HTML,
-		outgoing.AttachmentIDs, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
+		outgoing.AttachmentIDs, sendAt, newID("outbox"), messageID, createdConversation).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO drafts (
@@ -974,9 +975,10 @@ func (s *PostgresStore) CancelOutgoing(ctx context.Context, userID, outboxID str
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
 	var conversationID, messageID, threadID string
+	var createdConversation bool
 	err = transaction.QueryRow(ctx, `UPDATE outbox SET state = 'canceled', updated_at = now()
 		WHERE user_id = $1 AND id::text = $2 AND state = 'waiting' AND send_at > now()
-		RETURNING conversation_id::text, message_id::text, thread_id::text`, userID, outboxID).Scan(&conversationID, &messageID, &threadID)
+		RETURNING conversation_id::text, message_id::text, thread_id::text, created_conversation`, userID, outboxID).Scan(&conversationID, &messageID, &threadID, &createdConversation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var exists bool
 		if checkErr := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox WHERE user_id = $1 AND id::text = $2)`, userID, outboxID).Scan(&exists); checkErr != nil {
@@ -992,6 +994,47 @@ func (s *PostgresStore) CancelOutgoing(ctx context.Context, userID, outboxID str
 	}
 	if _, err := transaction.Exec(ctx, `DELETE FROM messages WHERE id = $1 AND delivery_state = 'waiting'`, messageID); err != nil {
 		return fmt.Errorf("remove canceled message: %w", err)
+	}
+	var threadHasMessages bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE thread_id = $1)`, threadID).Scan(&threadHasMessages); err != nil {
+		return fmt.Errorf("check canceled thread: %w", err)
+	}
+	if !threadHasMessages {
+		if _, err := transaction.Exec(ctx, `UPDATE drafts SET thread_id = NULL
+			WHERE user_id = $1 AND conversation_id = $2 AND thread_id = $3`, userID, conversationID, threadID); err != nil {
+			return fmt.Errorf("detach canceled draft thread: %w", err)
+		}
+	}
+	var movedStandaloneDraft bool
+	if createdConversation {
+		var hasMessages bool
+		if err := transaction.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = $1 AND m.deleted_at IS NULL
+		)`, conversationID).Scan(&hasMessages); err != nil {
+			return fmt.Errorf("check canceled conversation: %w", err)
+		}
+		if !hasMessages {
+			command, err := transaction.Exec(ctx, `INSERT INTO drafts (
+				user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses,
+				subject, text_body, html_body, attachment_upload_ids, updated_at
+			) SELECT user_id, mail_account_id, NULL, NULL, recipient_addresses, cc_addresses, bcc_addresses,
+				subject, text_body, html_body, attachment_upload_ids, now()
+				FROM drafts WHERE user_id = $1 AND conversation_id = $2
+				ON CONFLICT (user_id) WHERE conversation_id IS NULL DO UPDATE SET
+				mail_account_id = EXCLUDED.mail_account_id, thread_id = NULL,
+				recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
+				bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
+				text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
+				attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = EXCLUDED.updated_at`, userID, conversationID)
+			if err != nil {
+				return fmt.Errorf("restore standalone draft: %w", err)
+			}
+			movedStandaloneDraft = command.RowsAffected() > 0
+			if _, err := transaction.Exec(ctx, `DELETE FROM drafts WHERE user_id = $1 AND conversation_id = $2`, userID, conversationID); err != nil {
+				return fmt.Errorf("remove canceled conversation draft: %w", err)
+			}
+		}
 	}
 	if _, err := transaction.Exec(ctx, `DELETE FROM threads WHERE id = $1 AND NOT EXISTS (
 		SELECT 1 FROM messages WHERE thread_id = $1
@@ -1015,10 +1058,13 @@ func (s *PostgresStore) CancelOutgoing(ctx context.Context, userID, outboxID str
 		return fmt.Errorf("commit outgoing cancellation: %w", err)
 	}
 	s.publish(userID, Event{Type: "outbox.canceled", ID: messageID})
+	if movedStandaloneDraft {
+		s.publish(userID, Event{Type: "draft.standalone_updated", ID: conversationID})
+	}
 	return nil
 }
 
-func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID, accountID string, recipients []Recipient) (string, error) {
+func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID, accountID string, recipients []Recipient) (string, bool, error) {
 	names := make([]string, 0, len(recipients))
 	addresses := make([]string, 0, len(recipients))
 	namesByAddress := make(map[string]string, len(recipients))
@@ -1040,25 +1086,33 @@ func createRecipientConversation(ctx context.Context, transaction pgx.Tx, userID
 	var conversationID string
 	keyAddresses := append([]string(nil), addresses...)
 	sort.Strings(keyAddresses)
-	if err := transaction.QueryRow(ctx, `INSERT INTO conversations (
+	participantKey := strings.Join(keyAddresses, "\x1f")
+	created := true
+	err := transaction.QueryRow(ctx, `INSERT INTO conversations (
 		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color, participant_key
 	) VALUES ($1, $2, $3, $4, $5, $6, '#5f6f78', $7)
-	ON CONFLICT (user_id, participant_key) WHERE participant_key <> '' DO UPDATE SET participant_key = EXCLUDED.participant_key
+	ON CONFLICT (user_id, participant_key) WHERE participant_key <> '' DO NOTHING
 	RETURNING id::text`, userID, kind, displayName, accountID, strings.Join(addresses, ", "), initials(displayName),
-		strings.Join(keyAddresses, "\x1f")).Scan(&conversationID); err != nil {
-		return "", fmt.Errorf("create recipient conversation: %w", err)
+		participantKey).Scan(&conversationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		created = false
+		err = transaction.QueryRow(ctx, `SELECT id::text FROM conversations WHERE user_id = $1 AND participant_key = $2`,
+			userID, participantKey).Scan(&conversationID)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("create recipient conversation: %w", err)
 	}
 	for _, address := range addresses {
 		if err := ensureConversationParticipant(ctx, transaction, userID, conversationID, address, namesByAddress[address]); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment)
 		SELECT id, $2, 'include' FROM folders WHERE user_id = $1 AND slug = 'people'
 		ON CONFLICT (folder_id, conversation_id) DO UPDATE SET assignment = 'include'`, userID, conversationID); err != nil {
-		return "", fmt.Errorf("add recipient conversation to people: %w", err)
+		return "", false, fmt.Errorf("add recipient conversation to people: %w", err)
 	}
-	return conversationID, nil
+	return conversationID, created, nil
 }
 
 func (s *PostgresStore) Subscribe(userID string) (<-chan Event, func()) {

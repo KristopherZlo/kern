@@ -54,8 +54,8 @@ func newPostgresFixture(t *testing.T) postgresFixture {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO conversations (
-		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color, preview
-	) VALUES ($1, 'person', 'Alex Example', $2, 'alex@example.com', 'AE', '#5f6f78', 'Second body') RETURNING id::text`,
+		user_id, kind, display_name, primary_mail_account_id, display_address, initials, color, preview, participant_key
+	) VALUES ($1, 'person', 'Alex Example', $2, 'alex@example.com', 'AE', '#5f6f78', 'Second body', 'alex@example.com') RETURNING id::text`,
 		fixture.userID, fixture.accountID).Scan(&fixture.conversationID); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +225,20 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		fixture.userID, fixture.conversationID).Scan(&canceledDraft); err != nil || canceledDraft != "Reply body" {
 		t.Fatalf("canceled draft is %q, error is %v", canceledDraft, err)
 	}
+	reused, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Alex Example", Address: "alex@example.com"}},
+		Subject: "New topic", Body: "Reused conversation body",
+	})
+	if err != nil || reused.ConversationID != fixture.conversationID {
+		t.Fatalf("reused conversation result is %#v, error is %v", reused, err)
+	}
+	if err := fixture.store.CancelOutgoing(ctx, fixture.userID, reused.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	reusedConversation, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
+	if err != nil || reusedConversation.Draft != "Reused conversation body" || reusedConversation.DraftThread != "" {
+		t.Fatalf("canceled reused conversation is %#v, error is %v", reusedConversation, err)
+	}
 	group, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Sam", Address: "sam@example.com"}},
 		CC: []Recipient{{Name: "Lee", Address: "lee@example.com"}}, BCC: []Recipient{{Name: "Pat", Address: "pat@example.com"}},
@@ -257,6 +271,16 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 		!strings.Contains(loadedGroup.Messages[0].HTML, `<div data-kern-section="signature">`) ||
 		loadedGroup.Draft != "Group body" || loadedGroup.DraftHTML != "<p>Group <strong>body</strong></p>" {
 		t.Fatalf("loaded group is %#v, error is %v", loadedGroup, err)
+	}
+	if err := fixture.store.CancelOutgoing(ctx, fixture.userID, group.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.Conversation(ctx, fixture.userID, group.ConversationID); !errors.Is(err, errNotFound) {
+		t.Fatalf("canceled new conversation error is %v", err)
+	}
+	standalone, err = fixture.store.StandaloneDraft(ctx, fixture.userID)
+	if err != nil || standalone.Body != "Group body" || len(standalone.Recipients) != 1 || len(standalone.CC) != 1 || len(standalone.BCC) != 1 {
+		t.Fatalf("restored group draft is %#v, error is %v", standalone, err)
 	}
 	sessionManager := NewPostgresSessionManager(fixture.store.pool)
 	credentials, err := sessionManager.Create(ctx, fixture.userID, "Integration browser")
