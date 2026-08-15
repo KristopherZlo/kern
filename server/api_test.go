@@ -12,6 +12,25 @@ import (
 	"testing"
 )
 
+func newTestAPI(t *testing.T) (http.Handler, *SessionManager, SessionCredentials) {
+	t.Helper()
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(context.Background(), developmentUserID, "Test browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(NewMemoryStore(), sessions, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return handler, sessions, credentials
+}
+
+func authenticateTestRequest(request *http.Request, credentials SessionCredentials, includeCSRF bool) {
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: credentials.Token})
+	request.AddCookie(&http.Cookie{Name: csrfCookieName, Value: credentials.CSRFToken})
+	if includeCSRF {
+		request.Header.Set("X-CSRF-Token", credentials.CSRFToken)
+	}
+}
+
 func testConversations(t *testing.T, store *MemoryStore, folderID, accountID, query string) []Conversation {
 	t.Helper()
 	conversations, err := store.Conversations(context.Background(), developmentUserID, folderID, accountID, query)
@@ -189,8 +208,9 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 }
 
 func TestReadStateEndpointRejectsInvalidState(t *testing.T) {
-	server := NewAPI(NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server, _, credentials := newTestAPI(t)
 	request := httptest.NewRequest(http.MethodPatch, "/api/v1/messages/k1/read-state", bytes.NewBufferString(`{"state":"opened"}`))
+	authenticateTestRequest(request, credentials, true)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
@@ -199,8 +219,9 @@ func TestReadStateEndpointRejectsInvalidState(t *testing.T) {
 }
 
 func TestCreateFolderEndpoint(t *testing.T) {
-	server := NewAPI(NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server, _, credentials := newTestAPI(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/folders", bytes.NewBufferString(`{"name":"Projects","icon":"folder","rules":[{"field":"sender_domain","value":"example.com"}]}`))
+	authenticateTestRequest(request, credentials, true)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusCreated {
@@ -218,11 +239,80 @@ func TestCreateFolderEndpoint(t *testing.T) {
 }
 
 func TestUnknownJSONFieldIsRejected(t *testing.T) {
-	server := NewAPI(NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server, _, credentials := newTestAPI(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/outbox", bytes.NewBufferString(`{"accountId":"gmail","recipients":[{"address":"a@example.com"}],"subject":"Hello","body":"Text","html":"unsafe"}`))
+	authenticateTestRequest(request, credentials, true)
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestProtectedEndpointRequiresSession(t *testing.T) {
+	server, _, _ := newTestAPI(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestWriteEndpointRequiresCSRFToken(t *testing.T) {
+	server, _, credentials := newTestAPI(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/folders", bytes.NewBufferString(`{"name":"Projects","icon":"folder","rules":[]}`))
+	authenticateTestRequest(request, credentials, false)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestRevokedSessionCannotAccessMail(t *testing.T) {
+	server, sessions, credentials := newTestAPI(t)
+	if err := sessions.Revoke(context.Background(), developmentUserID, credentials.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	authenticateTestRequest(request, credentials, false)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestSessionEndpointRevokesAnotherDevice(t *testing.T) {
+	server, sessions, current := newTestAPI(t)
+	other, err := sessions.Create(context.Background(), developmentUserID, "Other browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/sessions/"+other.Session.ID, nil)
+	authenticateTestRequest(request, current, true)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
+	}
+	if _, err := sessions.Find(context.Background(), other.Token); !errors.Is(err, errNotFound) {
+		t.Fatalf("revoked session error is %v", err)
+	}
+}
+
+func TestDevelopmentLoginSetsSessionCookies(t *testing.T) {
+	sessions := NewMemorySessionManager()
+	server := NewAPI(NewMemoryStore(), sessions, APIOptions{AllowDevelopmentAuth: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/development", bytes.NewBufferString(`{}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
+	}
+	cookies := response.Result().Cookies()
+	if len(cookies) != 2 || !cookies[0].HttpOnly || cookies[1].HttpOnly {
+		t.Fatalf("session cookies are %#v", cookies)
 	}
 }

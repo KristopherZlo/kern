@@ -18,6 +18,7 @@ Start the API:
 
 ```text
 cd server
+KERN_ENV=development
 go run .
 ```
 
@@ -50,9 +51,10 @@ Set the database URL before you start the API:
 
 ```text
 DATABASE_URL=postgres://kern:<strong-local-password>@127.0.0.1:5432/kern?sslmode=disable
+KERN_ENV=development
 ```
 
-The API applies pending migrations during startup. It creates the development user and the system folders when they do not exist.
+The API applies pending migrations during startup. It creates the development user and the system folders when they do not exist. Development mode enables the local sign-in endpoint and permits cookies over local HTTP. Do not use development mode in a deployed environment.
 
 ## Check the code
 

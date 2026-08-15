@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -144,5 +145,24 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	}
 	if participantCount != 2 {
 		t.Fatalf("group has %d participants", participantCount)
+	}
+	sessionManager := NewPostgresSessionManager(fixture.store.pool)
+	credentials, err := sessionManager.Create(ctx, fixture.userID, "Integration browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := sessionManager.Find(ctx, credentials.Token)
+	if err != nil || found.ID != credentials.Session.ID {
+		t.Fatalf("found session is %#v, error is %v", found, err)
+	}
+	sessions, err := sessionManager.List(ctx, fixture.userID, found.ID)
+	if err != nil || len(sessions) != 1 || !sessions[0].Current {
+		t.Fatalf("sessions are %#v, error is %v", sessions, err)
+	}
+	if err := sessionManager.Revoke(ctx, fixture.userID, found.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionManager.Find(ctx, credentials.Token); !errors.Is(err, errNotFound) {
+		t.Fatalf("revoked session error is %v", err)
 	}
 }

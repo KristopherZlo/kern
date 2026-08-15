@@ -1,37 +1,61 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
 type API struct {
-	store  Store
-	logger *slog.Logger
-	userID string
+	store    Store
+	sessions *SessionManager
+	options  APIOptions
+	logger   *slog.Logger
 }
 
 const developmentUserID = "00000000-0000-0000-0000-000000000001"
 
-func NewAPI(store Store, logger *slog.Logger) http.Handler {
-	api := &API{store: store, logger: logger, userID: developmentUserID}
+const (
+	sessionCookieName = "kern_session"
+	csrfCookieName    = "kern_csrf"
+)
+
+type APIOptions struct {
+	AllowDevelopmentAuth bool
+	SecureCookies        bool
+}
+
+type sessionContextKey struct{}
+
+func NewAPI(store Store, sessions *SessionManager, options APIOptions, logger *slog.Logger) http.Handler {
+	api := &API{store: store, sessions: sessions, options: options, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
-	mux.HandleFunc("GET /api/v1/accounts", api.accounts)
-	mux.HandleFunc("GET /api/v1/folders", api.folders)
-	mux.HandleFunc("POST /api/v1/folders", api.createFolder)
-	mux.HandleFunc("GET /api/v1/conversations", api.conversations)
-	mux.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
-	mux.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
-	mux.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
-	mux.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
-	mux.HandleFunc("POST /api/v1/outbox", api.createOutgoing)
-	mux.HandleFunc("GET /api/v1/events", api.events)
+	mux.HandleFunc("POST /api/v1/auth/development", api.developmentLogin)
+	protected := http.NewServeMux()
+	protected.HandleFunc("GET /api/v1/auth/session", api.sessionInfo)
+	protected.HandleFunc("POST /api/v1/auth/logout", api.logout)
+	protected.HandleFunc("GET /api/v1/sessions", api.listSessions)
+	protected.HandleFunc("DELETE /api/v1/sessions/{id}", api.revokeSession)
+	protected.HandleFunc("GET /api/v1/accounts", api.accounts)
+	protected.HandleFunc("GET /api/v1/folders", api.folders)
+	protected.HandleFunc("POST /api/v1/folders", api.createFolder)
+	protected.HandleFunc("GET /api/v1/conversations", api.conversations)
+	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
+	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
+	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
+	protected.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
+	protected.HandleFunc("POST /api/v1/outbox", api.createOutgoing)
+	protected.HandleFunc("GET /api/v1/events", api.events)
+	mux.Handle("/api/v1/", api.requireSession(protected))
 	return api.securityHeaders(api.recoverPanics(mux))
 }
 
@@ -39,8 +63,76 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func (api *API) developmentLogin(writer http.ResponseWriter, request *http.Request) {
+	if !api.options.AllowDevelopmentAuth {
+		writeError(writer, http.StatusNotFound, "not_found", "The requested endpoint does not exist.")
+		return
+	}
+	var input struct {
+		DeviceName string `json:"deviceName"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	deviceName := strings.TrimSpace(input.DeviceName)
+	if deviceName == "" {
+		deviceName = "Development browser"
+	}
+	if len(deviceName) > 80 {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "The device name is too long.")
+		return
+	}
+	credentials, err := api.sessions.Create(request.Context(), developmentUserID, deviceName)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	api.setSessionCookies(writer, credentials)
+	writeData(writer, http.StatusCreated, map[string]any{"userId": developmentUserID, "session": credentials.Session})
+}
+
+func (api *API) sessionInfo(writer http.ResponseWriter, request *http.Request) {
+	session := requestSession(request)
+	session.Current = true
+	writeData(writer, http.StatusOK, map[string]any{"userId": session.UserID, "session": session})
+}
+
+func (api *API) logout(writer http.ResponseWriter, request *http.Request) {
+	session := requestSession(request)
+	if err := api.sessions.Revoke(request.Context(), session.UserID, session.ID); err != nil && !errors.Is(err, errNotFound) {
+		api.writeStoreError(writer, err)
+		return
+	}
+	api.clearSessionCookies(writer)
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) listSessions(writer http.ResponseWriter, request *http.Request) {
+	current := requestSession(request)
+	sessions, err := api.sessions.List(request.Context(), current.UserID, current.ID)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, sessions)
+}
+
+func (api *API) revokeSession(writer http.ResponseWriter, request *http.Request) {
+	current := requestSession(request)
+	sessionID := request.PathValue("id")
+	if err := api.sessions.Revoke(request.Context(), current.UserID, sessionID); err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	if sessionID == current.ID {
+		api.clearSessionCookies(writer)
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
 func (api *API) accounts(writer http.ResponseWriter, request *http.Request) {
-	accounts, err := api.store.Accounts(request.Context(), api.userID)
+	accounts, err := api.store.Accounts(request.Context(), requestSession(request).UserID)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -49,7 +141,7 @@ func (api *API) accounts(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (api *API) folders(writer http.ResponseWriter, request *http.Request) {
-	folders, err := api.store.Folders(request.Context(), api.userID)
+	folders, err := api.store.Folders(request.Context(), requestSession(request).UserID)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -67,7 +159,7 @@ func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	folder, err := api.store.CreateFolder(request.Context(), api.userID, input.Name, input.Icon, input.Rules)
+	folder, err := api.store.CreateFolder(request.Context(), requestSession(request).UserID, input.Name, input.Icon, input.Rules)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -77,7 +169,7 @@ func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) 
 
 func (api *API) conversations(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
-	conversations, err := api.store.Conversations(request.Context(), api.userID, query.Get("folder"), query.Get("account"), query.Get("q"))
+	conversations, err := api.store.Conversations(request.Context(), requestSession(request).UserID, query.Get("folder"), query.Get("account"), query.Get("q"))
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -86,7 +178,7 @@ func (api *API) conversations(writer http.ResponseWriter, request *http.Request)
 }
 
 func (api *API) conversation(writer http.ResponseWriter, request *http.Request) {
-	conversation, err := api.store.Conversation(request.Context(), api.userID, request.PathValue("id"))
+	conversation, err := api.store.Conversation(request.Context(), requestSession(request).UserID, request.PathValue("id"))
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -104,7 +196,7 @@ func (api *API) patchConversation(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide one conversation state.")
 		return
 	}
-	conversation, err := api.store.PatchConversation(request.Context(), api.userID, request.PathValue("id"), patch)
+	conversation, err := api.store.PatchConversation(request.Context(), requestSession(request).UserID, request.PathValue("id"), patch)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -120,7 +212,7 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	message, err := api.store.SetReadState(request.Context(), api.userID, request.PathValue("id"), input.State)
+	message, err := api.store.SetReadState(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.State)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -134,7 +226,7 @@ func (api *API) saveDraft(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	saved, err := api.store.SaveDraft(request.Context(), api.userID, request.PathValue("conversationID"), draft)
+	saved, err := api.store.SaveDraft(request.Context(), requestSession(request).UserID, request.PathValue("conversationID"), draft)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -148,7 +240,7 @@ func (api *API) createOutgoing(writer http.ResponseWriter, request *http.Request
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	result, err := api.store.CreateOutgoing(request.Context(), api.userID, outgoing)
+	result, err := api.store.CreateOutgoing(request.Context(), requestSession(request).UserID, outgoing)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
@@ -168,7 +260,7 @@ func (api *API) events(writer http.ResponseWriter, request *http.Request) {
 	writer.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(writer, ": connected\n\n")
 	flusher.Flush()
-	events, unsubscribe := api.store.Subscribe(api.userID)
+	events, unsubscribe := api.store.Subscribe(requestSession(request).UserID)
 	defer unsubscribe()
 	keepAlive := time.NewTicker(25 * time.Second)
 	defer keepAlive.Stop()
@@ -184,6 +276,66 @@ func (api *API) events(writer http.ResponseWriter, request *http.Request) {
 			_, _ = fmt.Fprint(writer, ": keep-alive\n\n")
 			flusher.Flush()
 		}
+	}
+}
+
+func (api *API) requireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		cookie, err := request.Cookie(sessionCookieName)
+		if err != nil || cookie.Value == "" {
+			writeError(writer, http.StatusUnauthorized, "authentication_required", "Sign in to continue.")
+			return
+		}
+		session, err := api.sessions.Find(request.Context(), cookie.Value)
+		if errors.Is(err, errNotFound) {
+			api.clearSessionCookies(writer)
+			writeError(writer, http.StatusUnauthorized, "authentication_required", "Sign in to continue.")
+			return
+		}
+		if err != nil {
+			api.logger.Error("session lookup failed", "error", err)
+			writeError(writer, http.StatusInternalServerError, "internal_error", "The request failed.")
+			return
+		}
+		if request.Method != http.MethodGet && request.Method != http.MethodHead && request.Method != http.MethodOptions && !validCSRF(request, session) {
+			writeError(writer, http.StatusForbidden, "invalid_csrf", "Refresh the page and try again.")
+			return
+		}
+		context := context.WithValue(request.Context(), sessionContextKey{}, session)
+		next.ServeHTTP(writer, request.WithContext(context))
+	})
+}
+
+func validCSRF(request *http.Request, session Session) bool {
+	cookie, err := request.Cookie(csrfCookieName)
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	header := request.Header.Get("X-CSRF-Token")
+	if len(header) != len(cookie.Value) || subtle.ConstantTimeCompare([]byte(header), []byte(cookie.Value)) != 1 {
+		return false
+	}
+	hash := sha256.Sum256([]byte(header))
+	return subtle.ConstantTimeCompare(hash[:], session.csrfHash[:]) == 1
+}
+
+func requestSession(request *http.Request) Session {
+	session, _ := request.Context().Value(sessionContextKey{}).(Session)
+	return session
+}
+
+func (api *API) setSessionCookies(writer http.ResponseWriter, credentials SessionCredentials) {
+	maxAge := int(time.Until(credentials.Session.ExpiresAt).Seconds())
+	http.SetCookie(writer, &http.Cookie{Name: sessionCookieName, Value: credentials.Token, Path: "/", Expires: credentials.Session.ExpiresAt,
+		MaxAge: maxAge, HttpOnly: true, Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(writer, &http.Cookie{Name: csrfCookieName, Value: credentials.CSRFToken, Path: "/", Expires: credentials.Session.ExpiresAt,
+		MaxAge: maxAge, HttpOnly: false, Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
+}
+
+func (api *API) clearSessionCookies(writer http.ResponseWriter) {
+	for _, name := range []string{sessionCookieName, csrfCookieName} {
+		http.SetCookie(writer, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: name == sessionCookieName,
+			Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
 	}
 }
 

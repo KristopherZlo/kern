@@ -71,6 +71,8 @@ export type OutgoingInput = {
 type Envelope<T> = { data: T }
 type ErrorEnvelope = { error?: { message?: string } }
 
+let developmentSession: Promise<void> | null = null
+
 export class MailApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
@@ -78,16 +80,51 @@ export class MailApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+const cookieValue = (name: string) => document.cookie
+  .split('; ')
+  .find(cookie => cookie.startsWith(`${name}=`))
+  ?.slice(name.length + 1)
+
+async function ensureDevelopmentSession() {
+  if (!developmentSession) {
+    developmentSession = fetch('/api/v1/auth/development', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Development browser' }),
+    }).then(response => {
+      if (!response.ok) throw new MailApiError('The development session is unavailable.', response.status)
+    })
+  }
+  try {
+    await developmentSession
+  } catch (error) {
+    developmentSession = null
+    throw error
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit, canCreateDevelopmentSession = true): Promise<T> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 8_000)
   try {
+    const headers = new Headers(init?.headers)
+    headers.set('Accept', 'application/json')
+    if (init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method)) {
+      const token = cookieValue('kern_csrf')
+      if (token) headers.set('X-CSRF-Token', token)
+    }
     const response = await fetch(path, {
       ...init,
       credentials: 'include',
-      headers: { Accept: 'application/json', ...init?.headers },
+      headers,
       signal: controller.signal,
     })
+    if (response.status === 401 && import.meta.env.DEV && canCreateDevelopmentSession) {
+      await ensureDevelopmentSession()
+      return request<T>(path, init, false)
+    }
+    if (response.status === 401 && import.meta.env.DEV) developmentSession = null
     const payload = await response.json().catch(() => null) as Envelope<T> | ErrorEnvelope | null
     if (!response.ok) {
       const message = payload && 'error' in payload ? payload.error?.message : undefined
