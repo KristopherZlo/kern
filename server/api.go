@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -17,6 +18,7 @@ import (
 type API struct {
 	store    Store
 	sessions *SessionManager
+	google   *GoogleOAuth
 	options  APIOptions
 	logger   *slog.Logger
 }
@@ -24,8 +26,9 @@ type API struct {
 const developmentUserID = "00000000-0000-0000-0000-000000000001"
 
 const (
-	sessionCookieName = "kern_session"
-	csrfCookieName    = "kern_csrf"
+	sessionCookieName      = "kern_session"
+	csrfCookieName         = "kern_csrf"
+	oauthBindingCookieName = "kern_oauth_binding"
 )
 
 type APIOptions struct {
@@ -35,17 +38,20 @@ type APIOptions struct {
 
 type sessionContextKey struct{}
 
-func NewAPI(store Store, sessions *SessionManager, options APIOptions, logger *slog.Logger) http.Handler {
-	api := &API{store: store, sessions: sessions, options: options, logger: logger}
+func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options APIOptions, logger *slog.Logger) http.Handler {
+	api := &API{store: store, sessions: sessions, google: google, options: options, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
 	mux.HandleFunc("POST /api/v1/auth/development", api.developmentLogin)
+	mux.HandleFunc("GET /api/v1/auth/google/start", api.googleLoginStart)
+	mux.HandleFunc("GET /api/v1/auth/google/callback", api.googleCallback)
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /api/v1/auth/session", api.sessionInfo)
 	protected.HandleFunc("POST /api/v1/auth/logout", api.logout)
 	protected.HandleFunc("GET /api/v1/sessions", api.listSessions)
 	protected.HandleFunc("DELETE /api/v1/sessions/{id}", api.revokeSession)
 	protected.HandleFunc("GET /api/v1/accounts", api.accounts)
+	protected.HandleFunc("POST /api/v1/accounts/google/start", api.googleAccountStart)
 	protected.HandleFunc("GET /api/v1/folders", api.folders)
 	protected.HandleFunc("POST /api/v1/folders", api.createFolder)
 	protected.HandleFunc("GET /api/v1/conversations", api.conversations)
@@ -57,6 +63,93 @@ func NewAPI(store Store, sessions *SessionManager, options APIOptions, logger *s
 	protected.HandleFunc("GET /api/v1/events", api.events)
 	mux.Handle("/api/v1/", api.requireSession(protected))
 	return api.securityHeaders(api.recoverPanics(mux))
+}
+
+func (api *API) googleLoginStart(writer http.ResponseWriter, request *http.Request) {
+	if api.google == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Google sign-in is not configured.")
+		return
+	}
+	start, err := api.google.Start(request.Context(), "login", "")
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	api.setOAuthBindingCookie(writer, start.Binding)
+	http.Redirect(writer, request, start.AuthorizationURL, http.StatusSeeOther)
+}
+
+func (api *API) googleAccountStart(writer http.ResponseWriter, request *http.Request) {
+	if api.google == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Google account connection is not configured.")
+		return
+	}
+	start, err := api.google.Start(request.Context(), "add_account", requestSession(request).UserID)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	api.setOAuthBindingCookie(writer, start.Binding)
+	writeData(writer, http.StatusOK, map[string]string{"authorizationUrl": start.AuthorizationURL})
+}
+
+func (api *API) googleCallback(writer http.ResponseWriter, request *http.Request) {
+	if api.google == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Google sign-in is not configured.")
+		return
+	}
+	if request.URL.Query().Get("error") != "" {
+		api.clearOAuthBindingCookie(writer)
+		api.redirectOAuthResult(writer, request, "denied")
+		return
+	}
+	binding, err := request.Cookie(oauthBindingCookieName)
+	if err != nil {
+		api.redirectOAuthResult(writer, request, "invalid_state")
+		return
+	}
+	result, err := api.google.Complete(request.Context(), request.URL.Query().Get("state"), binding.Value, request.URL.Query().Get("code"))
+	api.clearOAuthBindingCookie(writer)
+	if err != nil {
+		if !errors.Is(err, errOAuthInvalidState) && !errors.Is(err, errOAuthProvider) && !errors.Is(err, errOAuthIdentity) {
+			api.logger.Error("Google OAuth callback failed", "error", err)
+		}
+		api.redirectOAuthResult(writer, request, oauthErrorReason(err))
+		return
+	}
+	if result.Intent == "login" {
+		credentials, err := api.sessions.Create(request.Context(), result.UserID, "Web browser")
+		if err != nil {
+			api.logger.Error("Google session creation failed", "error", err)
+			api.redirectOAuthResult(writer, request, "session_failed")
+			return
+		}
+		api.setSessionCookies(writer, credentials)
+	}
+	api.redirectOAuthResult(writer, request, "connected")
+}
+
+func oauthErrorReason(err error) string {
+	switch {
+	case errors.Is(err, errOAuthInvalidState):
+		return "invalid_state"
+	case errors.Is(err, errOAuthIdentity):
+		return "invalid_identity"
+	default:
+		return "provider_failed"
+	}
+}
+
+func (api *API) redirectOAuthResult(writer http.ResponseWriter, request *http.Request, result string) {
+	target, err := url.Parse(api.google.config.AppURL)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "internal_error", "The sign-in result cannot be opened.")
+		return
+	}
+	query := target.Query()
+	query.Set("oauth", result)
+	target.RawQuery = query.Encode()
+	http.Redirect(writer, request, target.String(), http.StatusSeeOther)
 }
 
 func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
@@ -337,6 +430,16 @@ func (api *API) clearSessionCookies(writer http.ResponseWriter) {
 		http.SetCookie(writer, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: name == sessionCookieName,
 			Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
 	}
+}
+
+func (api *API) setOAuthBindingCookie(writer http.ResponseWriter, binding string) {
+	http.SetCookie(writer, &http.Cookie{Name: oauthBindingCookieName, Value: binding, Path: "/api/v1/auth/google/callback",
+		MaxAge: int(oauthStateLifetime.Seconds()), HttpOnly: true, Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
+}
+
+func (api *API) clearOAuthBindingCookie(writer http.ResponseWriter) {
+	http.SetCookie(writer, &http.Cookie{Name: oauthBindingCookieName, Value: "", Path: "/api/v1/auth/google/callback",
+		MaxAge: -1, HttpOnly: true, Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
 }
 
 func (api *API) writeStoreError(writer http.ResponseWriter, err error) {

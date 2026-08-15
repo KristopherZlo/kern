@@ -25,7 +25,11 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 }
 
 func (s *PostgresStore) EnsureUser(ctx context.Context, userID, email string) error {
-	transaction, err := s.pool.Begin(ctx)
+	return ensurePostgresUser(ctx, s.pool, userID, email)
+}
+
+func ensurePostgresUser(ctx context.Context, pool *pgxpool.Pool, userID, email string) error {
+	transaction, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("start user setup: %w", err)
 	}

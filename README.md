@@ -2,9 +2,9 @@
 
 Kern is an email client that groups email by person and topic.
 
-The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and an outbox contract.
+The current build contains the first working vertical slice. It has a responsive PWA client, a Go API, device sessions, Google OAuth, live update events, synchronized draft state, explicit message read states, folders, archive, spam, search, and an outbox contract.
 
-Google OAuth and Gmail synchronization are not connected yet. The API uses PostgreSQL when `DATABASE_URL` is set. Without this variable, the development API uses memory and resets its data when it stops.
+Gmail synchronization is not connected yet. The API uses PostgreSQL when `DATABASE_URL` is set. Development can use memory, but Google OAuth requires PostgreSQL.
 
 ## Requirements
 
@@ -55,6 +55,26 @@ KERN_ENV=development
 ```
 
 The API applies pending migrations during startup. It creates the development user and the system folders when they do not exist. Development mode enables the local sign-in endpoint and permits cookies over local HTTP. Do not use development mode in a deployed environment.
+
+## Configure Google OAuth
+
+Create a Web application OAuth client in Google Cloud. Enable the Gmail API. Add this development redirect URI:
+
+```text
+http://127.0.0.1:8080/api/v1/auth/google/callback
+```
+
+Set these ignored environment values:
+
+```text
+GOOGLE_OAUTH_CLIENT_ID=<client-id>
+GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
+GOOGLE_OAUTH_REDIRECT_URL=http://127.0.0.1:8080/api/v1/auth/google/callback
+KERN_APP_URL=http://127.0.0.1:5173/
+KERN_CREDENTIAL_KEY=<base64-encoded-32-byte-key>
+```
+
+The server requests offline access and the Gmail modify scope. It encrypts provider tokens with AES-GCM before it stores them. Production requires Google OAuth configuration, HTTPS, and secure cookies.
 
 ## Check the code
 

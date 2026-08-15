@@ -232,6 +232,10 @@ const seedConversations: Conversation[] = [
   },
 ]
 
+const emptyConversation: Conversation = {
+  id: '', name: '', address: '', initials: '', color: '#5f6f78', preview: '', time: '', account: '', folders: [], messages: [],
+}
+
 function Avatar({ conversation, size = 'normal' }: { conversation: Conversation; size?: 'normal' | 'small' }) {
   return <span className={`avatar ${size}`} style={{ backgroundColor: conversation.color }}>{conversation.initials}</span>
 }
@@ -380,7 +384,7 @@ export default function App() {
   const conversationQuery = useQuery({
     queryKey: ['conversation', activeId],
     queryFn: () => mailApi.loadConversation(activeId),
-    enabled: mailboxQuery.isSuccess,
+    enabled: mailboxQuery.isSuccess && Boolean(activeId),
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -399,7 +403,10 @@ export default function App() {
 
   useEffect(() => {
     if (!mailboxQuery.data) return
-    if (mailboxQuery.data.accounts.length > 0) setAccounts(mailboxQuery.data.accounts.map(mapAccount))
+    const nextAccounts = mailboxQuery.data.accounts.map(mapAccount)
+    setAccounts(nextAccounts)
+    setAccountFilter(current => current === 'all' || nextAccounts.some(account => account.id === current) ? current : 'all')
+    setComposerAccount(current => nextAccounts.some(account => account.id === current) ? current : nextAccounts[0]?.id ?? '')
     const nextConversations = mailboxQuery.data.conversations.map(mapApiConversation)
     if (nextConversations.length > 0) {
       const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
@@ -413,6 +420,9 @@ export default function App() {
       setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
         ? topic
         : selected.messages.at(-1)?.topic ?? 'all')
+    } else {
+      setConversations([])
+      setActiveId('')
     }
     setCustomFolders(mailboxQuery.data.folders.filter(folder => !folder.system).map(folder => ({
       id: folder.id,
@@ -441,7 +451,7 @@ export default function App() {
     })
   }, [activeId, mailboxQuery.isSuccess])
 
-  const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0]
+  const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
   const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
   const recipientSuggestions = useMemo(() => {
@@ -792,6 +802,12 @@ export default function App() {
     if (conversation) updateConversation(conversationId, { spam: !conversation.spam })
   }
 
+  const connectGoogleAccount = () => {
+    void mailApi.startGoogleAccount()
+      .then(result => window.location.assign(result.authorizationUrl))
+      .catch(error => setSyncError(apiErrorMessage(error)))
+  }
+
   const markVisibleRead = () => {
     const visibleIds = new Set(visibleMessages.filter(message => message.sender === 'them').map(message => message.id))
     setConversations(items => items.map(item => item.id === activeConversation.id
@@ -807,6 +823,33 @@ export default function App() {
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
   const pendingConversation = pendingSend ? conversations.find(conversation => conversation.id === pendingSend.conversationId) : null
 
+  if (mailboxQuery.error instanceof MailApiError && mailboxQuery.error.status === 401) {
+    return (
+      <main className="sign-in-view">
+        <section className="sign-in-panel">
+          <span className="brand-mark">K</span>
+          <strong>Kern Mail</strong>
+          <p>Sign in to read and send email.</p>
+          <a href="/api/v1/auth/google/start">Continue with Google</a>
+        </section>
+      </main>
+    )
+  }
+
+  if (mailboxQuery.isSuccess && accounts.length === 0) {
+    return (
+      <main className="sign-in-view">
+        <section className="sign-in-panel">
+          <span className="brand-mark">K</span>
+          <strong>Add an email account</strong>
+          <p>Connect Google to receive and send email.</p>
+          <button type="button" onClick={connectGoogleAccount}>Connect Google</button>
+          {syncError && <span className="form-error">{syncError}</span>}
+        </section>
+      </main>
+    )
+  }
+
   return (
     <main className={`app-shell pane-${mobilePane}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
       {sidebarOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
@@ -818,15 +861,18 @@ export default function App() {
           <IconButton className="sidebar-collapse" label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => { if (!sidebarCollapsed) setShowAllFolders(false); setSidebarCollapsed(!sidebarCollapsed) }}>{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</IconButton>
         </div>
 
-        <label className="account-switcher">
-          <span className="account-stack">{accounts.slice(0, 2).map(item => <i className="account-dot" style={{ backgroundColor: item.color }} key={item.id}>{item.letter}</i>)}</span>
-          <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? `${accounts.length} accounts connected` : accounts.find(item => item.id === accountFilter)?.address}</small></span>
-          <ChevronDown size={16} />
-          <select value={accountFilter} onChange={event => setAccountFilter(event.target.value as 'all' | AccountId)} aria-label="Account">
-            <option value="all">All accounts</option>
-            {accounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </label>
+        <div className="account-control">
+          <label className="account-switcher">
+            <span className="account-stack">{accounts.slice(0, 2).map(item => <i className="account-dot" style={{ backgroundColor: item.color }} key={item.id}>{item.letter}</i>)}</span>
+            <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? `${accounts.length} accounts connected` : accounts.find(item => item.id === accountFilter)?.address}</small></span>
+            <ChevronDown size={16} />
+            <select value={accountFilter} onChange={event => setAccountFilter(event.target.value as 'all' | AccountId)} aria-label="Account">
+              <option value="all">All accounts</option>
+              {accounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <IconButton className="account-add" label="Add Google account" onClick={connectGoogleAccount}><Plus size={18} /></IconButton>
+        </div>
 
         <nav className="folder-nav" aria-label="Mail folders">
           {allFolderItems.filter(item => item.id.startsWith('custom-') || showAllFolders || !['services', 'newsletters', 'receipts'].includes(item.id)).map(item => {

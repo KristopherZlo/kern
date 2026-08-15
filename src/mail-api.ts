@@ -164,6 +164,10 @@ export const mailApi = {
     return request<ApiFolder>('/api/v1/folders', jsonRequest('POST', { name, icon, rules: [] }))
   },
 
+  startGoogleAccount() {
+    return request<{ authorizationUrl: string }>('/api/v1/accounts/google/start', jsonRequest('POST', {}))
+  },
+
   patchConversation(id: string, patch: { pinned?: boolean; muted?: boolean; archived?: boolean; spam?: boolean; folderIds?: string[] }) {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
   },

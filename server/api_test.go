@@ -19,7 +19,7 @@ func newTestAPI(t *testing.T) (http.Handler, *SessionManager, SessionCredentials
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewAPI(NewMemoryStore(), sessions, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return handler, sessions, credentials
 }
 
@@ -304,7 +304,7 @@ func TestSessionEndpointRevokesAnotherDevice(t *testing.T) {
 
 func TestDevelopmentLoginSetsSessionCookies(t *testing.T) {
 	sessions := NewMemorySessionManager()
-	server := NewAPI(NewMemoryStore(), sessions, APIOptions{AllowDevelopmentAuth: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{AllowDevelopmentAuth: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/development", bytes.NewBufferString(`{}`))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -314,5 +314,15 @@ func TestDevelopmentLoginSetsSessionCookies(t *testing.T) {
 	cookies := response.Result().Cookies()
 	if len(cookies) != 2 || !cookies[0].HttpOnly || cookies[1].HttpOnly {
 		t.Fatalf("session cookies are %#v", cookies)
+	}
+}
+
+func TestGoogleLoginReportsMissingConfiguration(t *testing.T) {
+	server, _, _ := newTestAPI(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/google/start", nil)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status is %d", response.Code)
 	}
 }
