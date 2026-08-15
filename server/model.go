@@ -11,10 +11,11 @@ type Account struct {
 }
 
 type Attachment struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Size int64  `json:"size"`
-	Type string `json:"type"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	Type   string `json:"type"`
+	Inline bool   `json:"inline,omitempty"`
 }
 
 type AttachmentDownload struct {
@@ -44,23 +45,24 @@ type Message struct {
 }
 
 type Conversation struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Address   string    `json:"address"`
-	Initials  string    `json:"initials"`
-	Color     string    `json:"color"`
-	Preview   string    `json:"preview"`
-	Updated   time.Time `json:"updatedAt"`
-	Unread    int       `json:"unreadCount"`
-	Pinned    bool      `json:"pinned,omitempty"`
-	Muted     bool      `json:"muted,omitempty"`
-	Draft     string    `json:"draft,omitempty"`
-	DraftHTML string    `json:"draftHtml,omitempty"`
-	Account   string    `json:"accountId"`
-	Folders   []string  `json:"folderIds"`
-	Archived  bool      `json:"archived,omitempty"`
-	Spam      bool      `json:"spam,omitempty"`
-	Messages  []Message `json:"messages"`
+	ID               string       `json:"id"`
+	Name             string       `json:"name"`
+	Address          string       `json:"address"`
+	Initials         string       `json:"initials"`
+	Color            string       `json:"color"`
+	Preview          string       `json:"preview"`
+	Updated          time.Time    `json:"updatedAt"`
+	Unread           int          `json:"unreadCount"`
+	Pinned           bool         `json:"pinned,omitempty"`
+	Muted            bool         `json:"muted,omitempty"`
+	Draft            string       `json:"draft,omitempty"`
+	DraftHTML        string       `json:"draftHtml,omitempty"`
+	DraftAttachments []Attachment `json:"draftAttachments,omitempty"`
+	Account          string       `json:"accountId"`
+	Folders          []string     `json:"folderIds"`
+	Archived         bool         `json:"archived,omitempty"`
+	Spam             bool         `json:"spam,omitempty"`
+	Messages         []Message    `json:"messages"`
 }
 
 type Folder struct {
@@ -92,6 +94,7 @@ type Draft struct {
 	Subject        string      `json:"subject"`
 	Body           string      `json:"body"`
 	HTML           string      `json:"html,omitempty"`
+	AttachmentIDs  []string    `json:"attachmentIds,omitempty"`
 	UpdatedAt      time.Time   `json:"updatedAt"`
 }
 
@@ -106,6 +109,7 @@ type OutgoingMessage struct {
 	Subject        string      `json:"subject"`
 	Body           string      `json:"body"`
 	HTML           string      `json:"html,omitempty"`
+	AttachmentIDs  []string    `json:"attachmentIds,omitempty"`
 }
 
 type OutgoingResult struct {

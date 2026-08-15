@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"net/mail"
 	"sort"
 	"strings"
@@ -20,6 +21,11 @@ var (
 
 const outboxUndoWindow = 10 * time.Second
 
+const (
+	maxOutgoingAttachments    = 10
+	maxOutgoingAttachmentSize = 18 << 20
+)
+
 type Store interface {
 	Accounts(context.Context, string) ([]Account, error)
 	Folders(context.Context, string) ([]Folder, error)
@@ -28,6 +34,7 @@ type Store interface {
 	Conversation(context.Context, string, string) (Conversation, error)
 	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
 	SetReadState(context.Context, string, string, string) (Message, error)
+	CreateAttachmentUpload(context.Context, string, string, string, []byte) (Attachment, error)
 	SaveDraft(context.Context, string, string, Draft) (Draft, error)
 	CreateOutgoing(context.Context, string, OutgoingMessage) (OutgoingResult, error)
 	CancelOutgoing(context.Context, string, string) error
@@ -40,6 +47,7 @@ type MemoryStore struct {
 	folders       []Folder
 	conversations []Conversation
 	drafts        map[string]Draft
+	uploads       map[string]memoryAttachmentUpload
 	outbox        map[string]memoryOutbox
 	subscribers   map[chan Event]string
 }
@@ -84,6 +92,7 @@ func NewMemoryStore() *MemoryStore {
 			},
 		},
 		drafts:      make(map[string]Draft),
+		uploads:     make(map[string]memoryAttachmentUpload),
 		outbox:      make(map[string]memoryOutbox),
 		subscribers: make(map[chan Event]string),
 	}
@@ -94,6 +103,53 @@ type memoryOutbox struct {
 	ConversationID string
 	MessageID      string
 	SendAt         time.Time
+}
+
+type memoryAttachmentUpload struct {
+	UserID     string
+	Attachment Attachment
+	Data       []byte
+	ExpiresAt  time.Time
+}
+
+func (s *MemoryStore) CreateAttachmentUpload(_ context.Context, userID, name, contentType string, data []byte) (Attachment, error) {
+	name = strings.TrimSpace(name)
+	contentType = strings.TrimSpace(contentType)
+	if userID == "" || !validAttachmentUpload(name, contentType, data) {
+		return Attachment{}, errInvalid
+	}
+	attachment := Attachment{ID: newID("upload"), Name: name, Size: int64(len(data)), Type: contentType}
+	s.mu.Lock()
+	s.uploads[attachment.ID] = memoryAttachmentUpload{UserID: userID, Attachment: attachment,
+		Data: append([]byte(nil), data...), ExpiresAt: time.Now().UTC().Add(24 * time.Hour)}
+	s.mu.Unlock()
+	return attachment, nil
+}
+
+func (s *MemoryStore) attachmentMetadata(userID string, ids []string) ([]Attachment, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.attachmentMetadataForUserLocked(userID, ids)
+}
+
+func (s *MemoryStore) attachmentMetadataForUserLocked(userID string, ids []string) ([]Attachment, error) {
+	if !validAttachmentIDs(ids) {
+		return nil, errInvalid
+	}
+	attachments := make([]Attachment, 0, len(ids))
+	var total int64
+	for _, id := range ids {
+		upload, ok := s.uploads[id]
+		if !ok || upload.UserID != userID || !time.Now().UTC().Before(upload.ExpiresAt) {
+			return nil, errInvalid
+		}
+		total += upload.Attachment.Size
+		if total > maxOutgoingAttachmentSize {
+			return nil, errInvalid
+		}
+		attachments = append(attachments, upload.Attachment)
+	}
+	return attachments, nil
 }
 
 func (s *MemoryStore) Accounts(_ context.Context, _ string) ([]Account, error) {
@@ -143,7 +199,7 @@ func validFolderRule(rule FolderRule) bool {
 	return allowed[rule.Field] && strings.TrimSpace(rule.Value) != ""
 }
 
-func (s *MemoryStore) Conversations(_ context.Context, _ string, folderID, accountID, query string) ([]Conversation, error) {
+func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, accountID, query string) ([]Conversation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query = strings.ToLower(strings.TrimSpace(query))
@@ -164,6 +220,7 @@ func (s *MemoryStore) Conversations(_ context.Context, _ string, folderID, accou
 		if draft, ok := s.drafts[conversation.ID]; ok {
 			clone.Draft = draft.Body
 			clone.DraftHTML = draft.HTML
+			clone.DraftAttachments, _ = s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
 		}
 		result = append(result, clone)
 	}
@@ -213,7 +270,7 @@ func conversationMatches(conversation Conversation, query string) bool {
 	return false
 }
 
-func (s *MemoryStore) Conversation(_ context.Context, _ string, id string) (Conversation, error) {
+func (s *MemoryStore) Conversation(_ context.Context, userID string, id string) (Conversation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, conversation := range s.conversations {
@@ -223,6 +280,7 @@ func (s *MemoryStore) Conversation(_ context.Context, _ string, id string) (Conv
 			if draft, ok := s.drafts[id]; ok {
 				clone.Draft = draft.Body
 				clone.DraftHTML = draft.HTML
+				clone.DraftAttachments, _ = s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
 			}
 			return clone, nil
 		}
@@ -333,6 +391,9 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 	if !s.hasAccount(draft.AccountID) || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || len(draft.HTML) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
 		return Draft{}, errInvalid
 	}
+	if _, err := s.attachmentMetadata(userID, draft.AttachmentIDs); err != nil {
+		return Draft{}, err
+	}
 	draft.UpdatedAt = time.Now().UTC()
 	s.mu.Lock()
 	s.drafts[conversationID] = draft
@@ -348,6 +409,10 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	if !s.hasAccount(outgoing.AccountID) || !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
+	attachments, err := s.attachmentMetadata(userID, outgoing.AttachmentIDs)
+	if err != nil {
+		return OutgoingResult{}, err
+	}
 	accountAddress := ""
 	for _, account := range s.accounts {
 		if account.ID == outgoing.AccountID {
@@ -362,7 +427,7 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",
 		Address: accountAddress, Recipients: recipientAddresses(outgoing.Recipients),
 		CC: recipientAddresses(outgoing.CC), BCC: recipientAddresses(outgoing.BCC), Topic: outgoing.Subject, SentAt: now,
-		Body: []string{outgoing.Body}, HTML: outgoing.HTML, Delivery: "waiting",
+		Body: []string{outgoing.Body}, HTML: outgoing.HTML, Attachments: attachments, Delivery: "waiting",
 	}
 	if message.ThreadID == "" {
 		message.ThreadID = newID("thread")
@@ -379,7 +444,8 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 			s.conversations[i].Updated = message.SentAt
 			s.drafts[outgoing.ConversationID] = Draft{ConversationID: outgoing.ConversationID, AccountID: outgoing.AccountID,
 				Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
-				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML, UpdatedAt: now}
+				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML,
+				AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
 			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
@@ -398,7 +464,8 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	s.conversations = append(s.conversations, conversation)
 	s.drafts[conversation.ID] = Draft{ConversationID: conversation.ID, AccountID: outgoing.AccountID,
 		Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
-		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML, UpdatedAt: now}
+		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: outgoing.Body, HTML: outgoing.HTML,
+		AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
 	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
 	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
@@ -485,6 +552,33 @@ func validEnvelope(recipients, cc, bcc []Recipient) bool {
 		seen[address] = true
 	}
 	return true
+}
+
+func validAttachmentIDs(ids []string) bool {
+	if len(ids) > maxOutgoingAttachments {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+func validAttachmentUpload(name, contentType string, data []byte) bool {
+	if name == "" || len(name) > 255 || len(contentType) > 255 || len(data) == 0 || len(data) > maxOutgoingAttachmentSize {
+		return false
+	}
+	for _, character := range name {
+		if character < 0x20 || character == 0x7f {
+			return false
+		}
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return err == nil && mediaType != ""
 }
 
 func validOptionalRecipients(recipients []Recipient) bool {

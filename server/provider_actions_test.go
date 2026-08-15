@@ -95,3 +95,28 @@ func TestProviderActionsDownloadOwnedAttachment(t *testing.T) {
 		t.Fatalf("status is %d, headers are %#v, body is %q", response.Code, response.Header(), response.Body.String())
 	}
 }
+
+func TestProviderActionsDownloadTemporaryOutgoingAttachment(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	provider := &recordingProvider{}
+	actions := NewProviderActions(fixture.store.pool, provider)
+	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft attachment"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := fixture.store.CreateOutgoing(t.Context(), fixture.userID, OutgoingMessage{
+		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, AccountID: fixture.accountID,
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Draft body",
+		AttachmentIDs: []string{upload.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued.Message.Attachments) != 1 {
+		t.Fatalf("queued attachments are %#v", queued.Message.Attachments)
+	}
+	download, err := actions.GetAttachment(t.Context(), fixture.userID, queued.Message.Attachments[0].ID)
+	if err != nil || download.Name != "draft.txt" || string(download.Data) != "draft attachment" || len(provider.attachmentCall) != 0 {
+		t.Fatalf("download is %#v, provider call is %#v, error is %v", download, provider.attachmentCall, err)
+	}
+}

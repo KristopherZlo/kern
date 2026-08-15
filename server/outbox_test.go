@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
@@ -99,6 +100,59 @@ func TestBuildRFCMessageIncludesRichAlternative(t *testing.T) {
 	}
 }
 
+func TestBuildRFCMessageIncludesAttachment(t *testing.T) {
+	attachmentData := []byte("attachment content")
+	job := outboxJob{
+		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner", FromAddress: "owner@example.com",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Message with file",
+		Body: "See the file", HTML: "<p>See the <strong>file</strong></p>",
+		Attachments: []outgoingAttachment{{Attachment: Attachment{ID: "upload-1", Name: "report.txt",
+			Size: int64(len(attachmentData)), Type: "text/plain; charset=utf-8"}, Data: attachmentData}},
+		CreatedAt: time.Date(2026, time.August, 15, 12, 30, 0, 0, time.UTC),
+	}
+	raw, _, err := buildRFCMessage(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaType, parameters, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/mixed" {
+		t.Fatalf("content type is %q, parameters are %#v, error is %v", mediaType, parameters, err)
+	}
+	reader := multipart.NewReader(message.Body, parameters["boundary"])
+	bodyPart, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyType, bodyParameters, err := mime.ParseMediaType(bodyPart.Header.Get("Content-Type"))
+	if err != nil || bodyType != "multipart/alternative" {
+		t.Fatalf("body type is %q, parameters are %#v, error is %v", bodyType, bodyParameters, err)
+	}
+	attachmentPart, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, attachmentPart))
+	if err != nil || !bytes.Equal(decoded, attachmentData) || attachmentPart.FileName() != "report.txt" {
+		t.Fatalf("attachment name is %q, body is %q, error is %v", attachmentPart.FileName(), decoded, err)
+	}
+}
+
+func TestBuildRFCMessageRejectsInvalidAttachment(t *testing.T) {
+	job := outboxJob{
+		ID: "1173f8f2-4c70-45b1-96d4-c1bfd61e44e0", FromName: "Owner", FromAddress: "owner@example.com",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Invalid file", Body: "Body",
+		Attachments: []outgoingAttachment{{Attachment: Attachment{Name: "report\r\n.txt", Size: 2, Type: "text/plain"}, Data: []byte("x")}},
+		CreatedAt:   time.Date(2026, time.August, 15, 12, 30, 0, 0, time.UTC),
+	}
+	if _, _, err := buildRFCMessage(job); !errors.Is(err, errInvalid) {
+		t.Fatalf("invalid attachment error is %v", err)
+	}
+}
+
 func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	ctx := t.Context()
@@ -106,8 +160,13 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 		reference_headers = ARRAY['<first@example.com>'] WHERE id = $1`, fixture.firstMessageID); err != nil {
 		t.Fatal(err)
 	}
+	upload, err := fixture.store.CreateAttachmentUpload(ctx, fixture.userID, "status.txt", "text/plain", []byte("status attachment"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
 		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Reply body", HTML: "<p>Reply <strong>body</strong></p>",
+		AttachmentIDs: []string{upload.ID},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +175,7 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 		AccountID: fixture.accountID, Recipients: []Recipient{{Name: "Alex Example", Address: "alex@example.com"}},
 		CC: []Recipient{{Name: "Lee", Address: "lee@example.org"}}, BCC: []Recipient{{Name: "Pat", Address: "pat@example.org"}},
 		Subject: "Project status", Body: "Reply body", HTML: "<p>Reply <strong>body</strong></p>",
+		AttachmentIDs: []string{upload.ID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +193,8 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 		!strings.Contains(string(provider.sentRaw), "In-Reply-To: <reply@example.com>") ||
 		!strings.Contains(string(provider.sentRaw), "Cc: \"Lee\" <lee@example.org>") ||
 		!strings.Contains(string(provider.sentRaw), "Bcc: \"Pat\" <pat@example.org>") ||
-		!strings.Contains(string(provider.sentRaw), "multipart/alternative") ||
+		!strings.Contains(string(provider.sentRaw), "multipart/mixed") ||
+		!strings.Contains(string(provider.sentRaw), "filename=status.txt") ||
 		!strings.Contains(string(provider.sentRaw), "<strong>body</strong>") {
 		t.Fatalf("provider call used account %q, thread %q, raw %q", provider.sentAccountID, provider.sentThreadID, provider.sentRaw)
 	}
@@ -201,5 +262,25 @@ func TestOutboxWorkerKeepsDraftAfterProviderFailure(t *testing.T) {
 	}
 	if outboxState != "failed" || unknownCode != "delivery_unknown" {
 		t.Fatalf("unknown delivery is state=%q code=%q", outboxState, unknownCode)
+	}
+}
+
+func TestOutboxWorkerRemovesExpiredAttachmentUploads(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "old.txt", "text/plain", []byte("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(t.Context(), `UPDATE attachment_uploads SET expires_at = now() - interval '1 second' WHERE id = $1`, upload.ID); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewOutboxWorker(fixture.store.pool, &fakeMailProvider{}, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	worker.cleanupExpiredAttachments(t.Context())
+	var count int
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT count(*) FROM attachment_uploads WHERE id = $1`, upload.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("expired upload count is %d", count)
 	}
 }

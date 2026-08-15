@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -62,6 +63,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
+	protected.HandleFunc("POST /api/v1/attachments", api.uploadAttachment)
 	protected.HandleFunc("GET /api/v1/attachments/{id}", api.downloadAttachment)
 	protected.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
 	protected.HandleFunc("POST /api/v1/outbox", api.createOutgoing)
@@ -332,6 +334,79 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	writeData(writer, http.StatusOK, message)
+}
+
+func (api *API) uploadAttachment(writer http.ResponseWriter, request *http.Request) {
+	request.Body = http.MaxBytesReader(writer, request.Body, maxOutgoingAttachmentSize+(64<<10))
+	reader, err := request.MultipartReader()
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Upload one file as multipart form data.")
+		return
+	}
+	var name string
+	var data []byte
+	fileFound := false
+	for {
+		part, partErr := reader.NextPart()
+		if errors.Is(partErr, io.EOF) {
+			break
+		}
+		if partErr != nil {
+			writeAttachmentReadError(writer, partErr)
+			return
+		}
+		if part.FormName() != "file" || part.FileName() == "" || fileFound {
+			_ = part.Close()
+			writeError(writer, http.StatusBadRequest, "invalid_request", "Upload one file in the file field.")
+			return
+		}
+		fileFound = true
+		name = cleanAttachmentName(part.FileName())
+		data, err = io.ReadAll(io.LimitReader(part, maxOutgoingAttachmentSize+1))
+		_ = part.Close()
+		if err != nil {
+			writeAttachmentReadError(writer, err)
+			return
+		}
+		if len(data) > maxOutgoingAttachmentSize {
+			writeError(writer, http.StatusRequestEntityTooLarge, "attachment_too_large", "The attachment is too large.")
+			return
+		}
+	}
+	if !fileFound || name == "" || len(name) > 255 || len(data) == 0 {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Select a non-empty file with a valid name.")
+		return
+	}
+	attachment, err := api.store.CreateAttachmentUpload(request.Context(), requestSession(request).UserID,
+		name, http.DetectContentType(data), data)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusCreated, attachment)
+}
+
+func cleanAttachmentName(name string) string {
+	name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.TrimSpace(strings.Map(func(character rune) rune {
+		if character < 0x20 || character == 0x7f {
+			return -1
+		}
+		return character
+	}, name))
+	if name == "." || name == "/" {
+		return ""
+	}
+	return name
+}
+
+func writeAttachmentReadError(writer http.ResponseWriter, err error) {
+	var maxBytesError *http.MaxBytesError
+	if errors.As(err, &maxBytesError) {
+		writeError(writer, http.StatusRequestEntityTooLarge, "attachment_too_large", "The attachment is too large.")
+		return
+	}
+	writeError(writer, http.StatusBadRequest, "invalid_request", "The attachment could not be read.")
 }
 
 func (api *API) downloadAttachment(writer http.ResponseWriter, request *http.Request) {

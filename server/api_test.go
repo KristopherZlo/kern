@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -293,6 +294,80 @@ func TestCreateFolderEndpoint(t *testing.T) {
 	}
 	if body.Data.Name != "Projects" || body.Data.System {
 		t.Fatalf("folder is %#v", body.Data)
+	}
+}
+
+func TestAttachmentUploadEndpoint(t *testing.T) {
+	store := NewMemoryStore()
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(t.Context(), developmentUserID, "Attachment browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewAPI(store, sessions, nil, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var requestBody bytes.Buffer
+	multipartWriter := multipart.NewWriter(&requestBody)
+	part, err := multipartWriter.CreateFormFile("file", `C:\fakepath\report.txt`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("attachment content")); err != nil {
+		t.Fatal(err)
+	}
+	if err := multipartWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", &requestBody)
+	request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Data Attachment `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Data.ID == "" || body.Data.Name != "report.txt" || body.Data.Size != int64(len("attachment content")) ||
+		!strings.HasPrefix(body.Data.Type, "text/plain") {
+		t.Fatalf("attachment is %#v", body.Data)
+	}
+	if _, err := store.SaveDraft(t.Context(), developmentUserID, "antti", Draft{AccountID: "gmail",
+		Recipients: []Recipient{{Address: "antti@example.fi"}}, Subject: "Status", Body: "Draft",
+		AttachmentIDs: []string{body.Data.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	conversation := testConversation(t, store, "antti")
+	if len(conversation.DraftAttachments) != 1 || conversation.DraftAttachments[0].ID != body.Data.ID {
+		t.Fatalf("draft attachments are %#v", conversation.DraftAttachments)
+	}
+	if _, err := store.SaveDraft(t.Context(), "another-user", "antti", Draft{AccountID: "gmail",
+		Recipients: []Recipient{{Address: "antti@example.fi"}}, Subject: "Status", Body: "Draft",
+		AttachmentIDs: []string{body.Data.ID}}); !errors.Is(err, errInvalid) {
+		t.Fatalf("cross-user draft error is %v", err)
+	}
+}
+
+func TestAttachmentUploadRejectsMissingFile(t *testing.T) {
+	server, _, credentials := newTestAPI(t)
+	var requestBody bytes.Buffer
+	multipartWriter := multipart.NewWriter(&requestBody)
+	if err := multipartWriter.WriteField("note", "not a file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := multipartWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", &requestBody)
+	request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status is %d: %s", response.Code, response.Body.String())
 	}
 }
 

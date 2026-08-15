@@ -178,6 +178,10 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 	c.updated_at, c.pinned, c.muted, c.archived, c.spam, COALESCE(c.primary_mail_account_id::text, ''),
 	COALESCE((SELECT d.text_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
 	COALESCE((SELECT d.html_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
+	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id::text, 'name', u.file_name, 'size', u.byte_size, 'type', u.content_type)
+		ORDER BY array_position(d.attachment_upload_ids, u.id)) FROM drafts d
+		JOIN attachment_uploads u ON u.id = ANY(d.attachment_upload_ids) AND u.expires_at > now()
+		WHERE d.user_id = c.user_id AND d.conversation_id = c.id), '[]'::jsonb),
 	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folder_conversations fc
 		JOIN folders f ON f.id = fc.folder_id WHERE fc.conversation_id = c.id AND fc.assignment = 'include' ORDER BY f.position),
 	(SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
@@ -185,12 +189,16 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 
 func scanConversation(row pgx.Row) (Conversation, error) {
 	var conversation Conversation
+	var draftAttachments []byte
 	if err := row.Scan(
 		&conversation.ID, &conversation.Name, &conversation.Address, &conversation.Initials, &conversation.Color,
 		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
-		&conversation.Spam, &conversation.Account, &conversation.Draft, &conversation.DraftHTML, &conversation.Folders, &conversation.Unread,
+		&conversation.Spam, &conversation.Account, &conversation.Draft, &conversation.DraftHTML, &draftAttachments, &conversation.Folders, &conversation.Unread,
 	); err != nil {
 		return Conversation{}, err
+	}
+	if err := json.Unmarshal(draftAttachments, &conversation.DraftAttachments); err != nil {
+		return Conversation{}, fmt.Errorf("decode draft attachments: %w", err)
 	}
 	return conversation, nil
 }
@@ -439,12 +447,83 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 	return message, nil
 }
 
+func (s *PostgresStore) CreateAttachmentUpload(ctx context.Context, userID, name, contentType string, data []byte) (Attachment, error) {
+	name = strings.TrimSpace(name)
+	contentType = strings.TrimSpace(contentType)
+	if userID == "" || !validAttachmentUpload(name, contentType, data) {
+		return Attachment{}, errInvalid
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM attachment_uploads WHERE id IN (
+		SELECT id FROM attachment_uploads WHERE expires_at <= now() ORDER BY expires_at LIMIT 100
+	)`); err != nil {
+		return Attachment{}, fmt.Errorf("remove expired attachment uploads: %w", err)
+	}
+	var attachment Attachment
+	err := s.pool.QueryRow(ctx, `INSERT INTO attachment_uploads (user_id, file_name, content_type, byte_size, content)
+		SELECT id, $2, $3, $4, $5 FROM users WHERE id::text = $1
+		RETURNING id::text, file_name, byte_size, content_type`, userID, name, contentType, len(data), data).Scan(
+		&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Attachment{}, errInvalid
+	}
+	if err != nil {
+		return Attachment{}, fmt.Errorf("store attachment upload: %w", err)
+	}
+	return attachment, nil
+}
+
+type attachmentQueryer interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func loadAttachmentMetadata(ctx context.Context, queryer attachmentQueryer, userID string, ids []string) ([]Attachment, error) {
+	if !validAttachmentIDs(ids) {
+		return nil, errInvalid
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := queryer.Query(ctx, `SELECT id::text, file_name, byte_size, content_type FROM attachment_uploads
+		WHERE user_id::text = $1 AND id::text = ANY($2) AND expires_at > now()`, userID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load attachment uploads: %w", err)
+	}
+	defer rows.Close()
+	byID := make(map[string]Attachment, len(ids))
+	var total int64
+	for rows.Next() {
+		var attachment Attachment
+		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type); err != nil {
+			return nil, fmt.Errorf("scan attachment upload: %w", err)
+		}
+		total += attachment.Size
+		byID[attachment.ID] = attachment
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load attachment uploads: %w", err)
+	}
+	if len(byID) != len(ids) || total > maxOutgoingAttachmentSize {
+		return nil, errInvalid
+	}
+	attachments := make([]Attachment, 0, len(ids))
+	for _, id := range ids {
+		attachments = append(attachments, byID[id])
+	}
+	return attachments, nil
+}
+
 func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID string, draft Draft) (Draft, error) {
 	draft.Subject = strings.TrimSpace(draft.Subject)
 	draft.Body = strings.TrimSpace(draft.Body)
 	draft.HTML = sanitizeEmailHTML(draft.HTML)
+	if draft.AttachmentIDs == nil {
+		draft.AttachmentIDs = make([]string, 0)
+	}
 	if conversationID == "" || len(draft.Subject) > 998 || len(draft.Body) > 1_000_000 || len(draft.HTML) > 1_000_000 || !validEnvelope(draft.Recipients, draft.CC, draft.BCC) {
 		return Draft{}, errInvalid
+	}
+	if _, err := loadAttachmentMetadata(ctx, s.pool, userID, draft.AttachmentIDs); err != nil {
+		return Draft{}, err
 	}
 	addresses := make([]string, 0, len(draft.Recipients))
 	for _, recipient := range draft.Recipients {
@@ -453,14 +532,16 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 	ccAddresses := recipientAddresses(draft.CC)
 	bccAddresses := recipientAddresses(draft.BCC)
 	var savedAt time.Time
-	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body)
-		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8, $9 FROM mail_accounts a, conversations c
+	err := s.pool.QueryRow(ctx, `INSERT INTO drafts (user_id, mail_account_id, conversation_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids)
+		SELECT $1, a.id, c.id, $4, $5, $6, $7, $8, $9, $10 FROM mail_accounts a, conversations c
 		WHERE a.user_id = $1 AND a.id::text = $2 AND c.user_id = $1 AND c.id::text = $3
 		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
 			mail_account_id = EXCLUDED.mail_account_id, recipient_addresses = EXCLUDED.recipient_addresses,
 			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
-			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body, updated_at = now()
-		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses, draft.Subject, draft.Body, draft.HTML).Scan(&savedAt)
+			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
+			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now()
+		RETURNING updated_at`, userID, draft.AccountID, conversationID, addresses, ccAddresses, bccAddresses,
+		draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs).Scan(&savedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, errInvalid
 	}
@@ -477,6 +558,9 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
 	outgoing.HTML = sanitizeEmailHTML(outgoing.HTML)
+	if outgoing.AttachmentIDs == nil {
+		outgoing.AttachmentIDs = make([]string, 0)
+	}
 	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
@@ -485,6 +569,10 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		return OutgoingResult{}, fmt.Errorf("start outgoing message: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	attachments, err := loadAttachmentMetadata(ctx, transaction, userID, outgoing.AttachmentIDs)
+	if err != nil {
+		return OutgoingResult{}, err
+	}
 	var accountAddress string
 	if err := transaction.QueryRow(ctx, `SELECT address FROM mail_accounts WHERE user_id = $1 AND id::text = $2`, userID, outgoing.AccountID).Scan(&accountAddress); errors.Is(err, pgx.ErrNoRows) {
 		return OutgoingResult{}, errInvalid
@@ -556,6 +644,17 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		threadID, outgoing.AccountID, accountAddress, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, outgoing.HTML, now).Scan(&messageID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("create outgoing message: %w", err)
 	}
+	messageAttachments := make([]Attachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		stored := attachment
+		if err := transaction.QueryRow(ctx, `INSERT INTO attachments (
+			message_id, provider_attachment_id, upload_id, file_name, content_type, byte_size
+		) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`, messageID, "upload:"+attachment.ID,
+			attachment.ID, attachment.Name, attachment.Type, attachment.Size).Scan(&stored.ID); err != nil {
+			return OutgoingResult{}, fmt.Errorf("attach outgoing file: %w", err)
+		}
+		messageAttachments = append(messageAttachments, stored)
+	}
 	recipientJSON, err := json.Marshal(outgoing.Recipients)
 	if err != nil {
 		return OutgoingResult{}, fmt.Errorf("encode outgoing recipients: %w", err)
@@ -571,20 +670,23 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	var outboxID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO outbox (
 		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients, cc_recipients, bcc_recipients,
-		subject, text_body, html_body, send_at, idempotency_key, message_id
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
-		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, outgoing.HTML, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
+		subject, text_body, html_body, attachment_upload_ids, send_at, idempotency_key, message_id
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
+		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, outgoing.HTML,
+		outgoing.AttachmentIDs, sendAt, newID("outbox"), messageID).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `INSERT INTO drafts (
-		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
 		mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id,
 		recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
 		bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
-		text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
-		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, outgoing.HTML, now); err != nil {
+		text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
+		attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
+		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, outgoing.Body, outgoing.HTML,
+		outgoing.AttachmentIDs, now); err != nil {
 		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
@@ -596,7 +698,8 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	}
 	message := Message{ID: messageID, ThreadID: threadID, Sender: "you", Author: "You", Address: accountAddress,
 		Recipients: addresses, CC: ccAddresses, BCC: bccAddresses,
-		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), HTML: outgoing.HTML, Delivery: "waiting"}
+		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), HTML: outgoing.HTML,
+		Attachments: messageAttachments, Delivery: "waiting"}
 	s.publish(userID, Event{Type: "outbox.created", ID: messageID})
 	return OutgoingResult{ConversationID: conversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
 }

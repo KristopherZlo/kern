@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,9 +42,16 @@ type outboxJob struct {
 	Subject          string
 	Body             string
 	HTML             string
+	AttachmentIDs    []string
+	Attachments      []outgoingAttachment
 	ReplyMessageID   string
 	References       []string
 	CreatedAt        time.Time
+}
+
+type outgoingAttachment struct {
+	Attachment
+	Data []byte
 }
 
 type OutboxWorker struct {
@@ -80,6 +88,7 @@ func (worker *OutboxWorker) Run(ctx context.Context) {
 		case <-timer.C:
 		}
 		worker.failUnknownDeliveries(ctx)
+		worker.cleanupExpiredAttachments(ctx)
 		for {
 			processed, err := worker.SendNext(ctx)
 			if err != nil && !errors.Is(err, context.Canceled) {
@@ -90,6 +99,14 @@ func (worker *OutboxWorker) Run(ctx context.Context) {
 			}
 		}
 		timer.Reset(worker.nextDelay(ctx))
+	}
+}
+
+func (worker *OutboxWorker) cleanupExpiredAttachments(ctx context.Context) {
+	if _, err := worker.pool.Exec(ctx, `DELETE FROM attachment_uploads WHERE id IN (
+		SELECT id FROM attachment_uploads WHERE expires_at <= now() ORDER BY expires_at LIMIT 100
+	)`); err != nil && !errors.Is(err, context.Canceled) {
+		worker.logger.Warn("Expired attachment uploads could not be removed", "error", err)
 	}
 }
 
@@ -124,6 +141,13 @@ func (worker *OutboxWorker) SendNext(ctx context.Context) (bool, error) {
 	job, found, err := worker.claim(ctx)
 	if err != nil || !found {
 		return found, err
+	}
+	job.Attachments, err = worker.loadAttachments(ctx, job)
+	if err != nil {
+		if failErr := worker.fail(ctx, job, "attachment_unavailable"); failErr != nil {
+			return true, errors.Join(err, failErr)
+		}
+		return true, err
 	}
 	raw, messageIDHeader, err := buildRFCMessage(job)
 	if err != nil {
@@ -166,6 +190,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	SELECT o.id::text, o.user_id::text, o.mail_account_id::text, o.conversation_id::text,
 		o.thread_id::text, o.message_id::text, COALESCE(t.provider_thread_id, ''),
 		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.cc_recipients, o.bcc_recipients, o.subject, o.text_body, o.html_body,
+		o.attachment_upload_ids::text[],
 		COALESCE(reply.message_id_header, ''), COALESCE(reply.reference_headers, '{}'::text[]), o.created_at
 	FROM claimed o
 	JOIN mail_accounts a ON a.id = o.mail_account_id
@@ -173,7 +198,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	JOIN messages m ON m.id = o.message_id
 	LEFT JOIN messages reply ON reply.id = o.reply_to_message_id`).Scan(
 		&job.ID, &job.UserID, &job.AccountID, &job.ConversationID, &job.ThreadID, &job.MessageID,
-		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body, &job.HTML,
+		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body, &job.HTML, &job.AttachmentIDs,
 		&job.ReplyMessageID, &job.References, &job.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outboxJob{}, false, nil
@@ -196,9 +221,51 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	return job, true, nil
 }
 
+func (worker *OutboxWorker) loadAttachments(ctx context.Context, job outboxJob) ([]outgoingAttachment, error) {
+	if !validAttachmentIDs(job.AttachmentIDs) {
+		return nil, errInvalid
+	}
+	if len(job.AttachmentIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := worker.pool.Query(ctx, `SELECT id::text, file_name, byte_size, content_type, content
+		FROM attachment_uploads WHERE user_id::text = $1 AND id::text = ANY($2) AND expires_at > now()`, job.UserID, job.AttachmentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load outgoing attachments: %w", err)
+	}
+	defer rows.Close()
+	byID := make(map[string]outgoingAttachment, len(job.AttachmentIDs))
+	var total int64
+	for rows.Next() {
+		var attachment outgoingAttachment
+		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type, &attachment.Data); err != nil {
+			return nil, fmt.Errorf("scan outgoing attachment: %w", err)
+		}
+		if int64(len(attachment.Data)) != attachment.Size {
+			return nil, errInvalid
+		}
+		total += attachment.Size
+		byID[attachment.ID] = attachment
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load outgoing attachments: %w", err)
+	}
+	if len(byID) != len(job.AttachmentIDs) || total > maxOutgoingAttachmentSize {
+		return nil, errInvalid
+	}
+	attachments := make([]outgoingAttachment, 0, len(job.AttachmentIDs))
+	for _, id := range job.AttachmentIDs {
+		attachments = append(attachments, byID[id])
+	}
+	return attachments, nil
+}
+
 func buildRFCMessage(job outboxJob) ([]byte, string, error) {
 	if !validHeaderValue(job.Subject) || !validMailbox(job.FromAddress) || !validDisplayName(job.FromName) || !validEnvelope(job.Recipients, job.CC, job.BCC) {
 		return nil, "", errInvalid
+	}
+	if err := validateOutgoingAttachments(job.Attachments); err != nil {
+		return nil, "", err
 	}
 	messageID := "<" + job.ID + "@kern.email>"
 	from := (&mail.Address{Name: job.FromName, Address: job.FromAddress}).String()
@@ -222,6 +289,49 @@ func buildRFCMessage(job outboxJob) ([]byte, string, error) {
 		}
 	}
 	writeMailHeader(&message, "MIME-Version", "1.0")
+	if len(job.Attachments) > 0 {
+		writer := multipart.NewWriter(&message)
+		if err := writer.SetBoundary("kern-mixed-" + strings.ReplaceAll(job.ID, "-", "")); err != nil {
+			return nil, "", fmt.Errorf("set outgoing MIME boundary: %w", err)
+		}
+		writeMailHeader(&message, "Content-Type", `multipart/mixed; boundary="`+writer.Boundary()+`"`)
+		message.WriteString("\r\n")
+		if job.HTML == "" {
+			if err := writeMIMEPart(writer, `text/plain; charset="UTF-8"`, job.Body); err != nil {
+				return nil, "", err
+			}
+		} else {
+			boundary := "kern-alternative-" + strings.ReplaceAll(job.ID, "-", "")
+			header := make(textproto.MIMEHeader)
+			header.Set("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
+			part, err := writer.CreatePart(header)
+			if err != nil {
+				return nil, "", fmt.Errorf("create outgoing alternative: %w", err)
+			}
+			alternative := multipart.NewWriter(part)
+			if err := alternative.SetBoundary(boundary); err != nil {
+				return nil, "", fmt.Errorf("set outgoing alternative boundary: %w", err)
+			}
+			if err := writeMIMEPart(alternative, `text/plain; charset="UTF-8"`, job.Body); err != nil {
+				return nil, "", err
+			}
+			if err := writeMIMEPart(alternative, `text/html; charset="UTF-8"`, job.HTML); err != nil {
+				return nil, "", err
+			}
+			if err := alternative.Close(); err != nil {
+				return nil, "", fmt.Errorf("finish outgoing alternative: %w", err)
+			}
+		}
+		for _, attachment := range job.Attachments {
+			if err := writeAttachmentPart(writer, attachment); err != nil {
+				return nil, "", err
+			}
+		}
+		if err := writer.Close(); err != nil {
+			return nil, "", fmt.Errorf("finish outgoing MIME message: %w", err)
+		}
+		return message.Bytes(), messageID, nil
+	}
 	if job.HTML != "" {
 		writer := multipart.NewWriter(&message)
 		if err := writer.SetBoundary("kern-" + strings.ReplaceAll(job.ID, "-", "")); err != nil {
@@ -247,6 +357,52 @@ func buildRFCMessage(job outboxJob) ([]byte, string, error) {
 		return nil, "", err
 	}
 	return message.Bytes(), messageID, nil
+}
+
+func validateOutgoingAttachments(attachments []outgoingAttachment) error {
+	if len(attachments) > maxOutgoingAttachments {
+		return errInvalid
+	}
+	var total int64
+	for _, attachment := range attachments {
+		if !validAttachmentUpload(attachment.Name, attachment.Type, attachment.Data) || int64(len(attachment.Data)) != attachment.Size {
+			return errInvalid
+		}
+		total += attachment.Size
+		if total > maxOutgoingAttachmentSize {
+			return errInvalid
+		}
+	}
+	return nil
+}
+
+func writeAttachmentPart(writer *multipart.Writer, attachment outgoingAttachment) error {
+	mediaType, parameters, err := mime.ParseMediaType(attachment.Type)
+	if err != nil {
+		return errInvalid
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Type", mime.FormatMediaType(mediaType, parameters))
+	header.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachment.Name}))
+	header.Set("Content-Transfer-Encoding", "base64")
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return fmt.Errorf("create outgoing attachment: %w", err)
+	}
+	for len(attachment.Data) > 0 {
+		chunkSize := min(len(attachment.Data), 57)
+		var encoded [76]byte
+		encodedSize := base64.StdEncoding.EncodedLen(chunkSize)
+		base64.StdEncoding.Encode(encoded[:encodedSize], attachment.Data[:chunkSize])
+		if _, err := part.Write(encoded[:encodedSize]); err != nil {
+			return fmt.Errorf("encode outgoing attachment: %w", err)
+		}
+		if _, err := io.WriteString(part, "\r\n"); err != nil {
+			return fmt.Errorf("encode outgoing attachment: %w", err)
+		}
+		attachment.Data = attachment.Data[chunkSize:]
+	}
+	return nil
 }
 
 func writeMIMEPart(writer *multipart.Writer, contentType, body string) error {
