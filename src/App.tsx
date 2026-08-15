@@ -2187,6 +2187,7 @@ export default function App() {
                 {rowMenuId === conversation.id && <div className="row-menu">
                   <button type="button" onClick={() => { togglePinned(conversation.id); setRowMenuId(null) }}>{conversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{conversation.pinned ? 'Unpin' : 'Pin'}</span></button>
                   <button type="button" onClick={() => { updateConversation(conversation.id, { archived: !conversation.archived }); setRowMenuId(null) }}>{conversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{conversation.archived ? 'Unarchive' : 'Archive'}</span></button>
+                  <button type="button" onClick={() => { updateConversation(conversation.id, { muted: !conversation.muted }); setRowMenuId(null) }}>{conversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{conversation.muted ? 'Unmute' : 'Mute notifications'}</span></button>
                   <button type="button" onClick={() => { toggleSpam(conversation.id); setRowMenuId(null) }}><ShieldAlert size={16} /><span>{conversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
                 </div>}
               </div>
@@ -2211,6 +2212,7 @@ export default function App() {
               <button type="button" onClick={openFolderManager}><Folder size={16} /><span>Manage folders</span></button>
               <button type="button" onClick={() => { togglePinned(activeConversation.id); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
+              <button type="button" onClick={() => { updateConversation(activeConversation.id, { muted: !activeConversation.muted }); setConversationMenuOpen(false) }}>{activeConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{activeConversation.muted ? 'Unmute notifications' : 'Mute notifications'}</span></button>
               <button type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
             </div>}
           </div>
