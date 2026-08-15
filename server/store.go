@@ -80,7 +80,7 @@ func NewMemoryStore() *MemoryStore {
 		conversations: []Conversation{
 			{
 				ID: "antti", Name: "Antti Virtanen", Address: "antti.virtanen@edu.vamk.fi", Initials: "AV", Color: "#8d5d49",
-				Preview: "Yes. B201. See you tomorrow.", Updated: now.Add(-40 * time.Minute), Pinned: true, Account: "school", Folders: []string{"people", "school", "important"},
+				Preview: "Yes. B201. See you tomorrow.", Updated: now.Add(-40 * time.Minute), Pinned: true, PinnedFolders: []string{"all"}, Account: "school", Folders: []string{"people", "school", "important"},
 				Messages: []Message{
 					{ID: "a1", ProviderID: "gmail-a1", ProviderThreadID: "gmail-thread-tcp", ThreadID: "thread-tcp", Sender: "them", Author: "Antti Virtanen", Address: "antti.virtanen@edu.vamk.fi", Topic: "TCP/IP Course", SentAt: now.Add(-72 * time.Hour), Body: []string{"The first lesson starts at 10:00 tomorrow.", "Room B201. The schedule for the first module is attached."}, ReadState: "read"},
 					{ID: "a2", ProviderID: "gmail-a2", ProviderThreadID: "gmail-thread-tcp", ThreadID: "thread-tcp", Sender: "you", Author: "You", Address: "e2200123@edu.vamk.fi", Topic: "TCP/IP Course", SentAt: now.Add(-71 * time.Hour), Body: []string{"Thank you. Is room B201 in the main building?"}, Delivery: "sent"},
@@ -89,7 +89,7 @@ func NewMemoryStore() *MemoryStore {
 			},
 			{
 				ID: "kela", Name: "Kela", Address: "no-reply@kela.fi", Initials: "K", Color: "#526754",
-				Preview: "A new decision is available in OmaKela", Updated: now.Add(-8 * time.Hour), Account: "gmail", Folders: []string{"services", "important"},
+				Preview: "A new decision is available in OmaKela", Updated: now.Add(-8 * time.Hour), Pinned: true, PinnedFolders: []string{"all"}, Account: "gmail", Folders: []string{"services", "important"},
 				Messages: []Message{
 					{ID: "k1", ProviderID: "gmail-k1", ProviderThreadID: "gmail-thread-decision", ThreadID: "thread-decision", Sender: "them", Author: "Kela", Address: "no-reply@kela.fi", Topic: "Decision available in OmaKela", SentAt: now.Add(-8 * time.Hour), Body: []string{"A new decision is available in OmaKela.", "Sign in to OmaKela to read the decision."}, ReadState: "unread"},
 					{ID: "k2", ProviderID: "gmail-k2", ProviderThreadID: "gmail-thread-application", ThreadID: "thread-application", Sender: "them", Author: "Kela", Address: "no-reply@kela.fi", Topic: "Application received", SentAt: now.Add(-7 * time.Hour), Body: []string{"We have received your application."}, ReadState: "keep"},
@@ -277,6 +277,10 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query = strings.ToLower(strings.TrimSpace(query))
+	pinFolder := folderID
+	if pinFolder == "" || pinFolder == "everything" {
+		pinFolder = "all"
+	}
 	result := make([]Conversation, 0, len(s.conversations))
 	for _, conversation := range s.conversations {
 		if accountID != "" && accountID != "all" && conversation.Account != accountID {
@@ -289,6 +293,7 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 			continue
 		}
 		clone := cloneConversation(conversation)
+		clone.Pinned = contains(clone.PinnedFolders, pinFolder)
 		clone.Unread = unreadMessageCount(clone.Messages)
 		clone.Messages = nil
 		if draft, ok := s.drafts[conversation.ID]; ok {
@@ -374,6 +379,7 @@ func unreadMessageCount(messages []Message) int {
 
 type ConversationPatch struct {
 	Pinned    *bool     `json:"pinned"`
+	PinFolder string    `json:"pinFolderId"`
 	Muted     *bool     `json:"muted"`
 	Archived  *bool     `json:"archived"`
 	Spam      *bool     `json:"spam"`
@@ -397,7 +403,18 @@ func (s *MemoryStore) PatchConversation(_ context.Context, userID, id string, pa
 			continue
 		}
 		if patch.Pinned != nil {
-			conversation.Pinned = *patch.Pinned
+			pinFolder := patch.PinFolder
+			if pinFolder == "" {
+				pinFolder = "all"
+			}
+			if !s.hasFolderLocked(pinFolder) {
+				return Conversation{}, errInvalid
+			}
+			conversation.PinnedFolders = slices.DeleteFunc(conversation.PinnedFolders, func(folder string) bool { return folder == pinFolder })
+			if *patch.Pinned {
+				conversation.PinnedFolders = append(conversation.PinnedFolders, pinFolder)
+			}
+			conversation.Pinned = len(conversation.PinnedFolders) > 0
 		}
 		if patch.Muted != nil {
 			conversation.Muted = *patch.Muted
@@ -418,6 +435,15 @@ func (s *MemoryStore) PatchConversation(_ context.Context, userID, id string, pa
 		return cloneConversation(*conversation), nil
 	}
 	return Conversation{}, errNotFound
+}
+
+func (s *MemoryStore) hasFolderLocked(folderID string) bool {
+	for _, folder := range s.folders {
+		if folder.ID == folderID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *MemoryStore) validConversationFoldersLocked(folderIDs []string) ([]string, bool) {
@@ -735,6 +761,7 @@ func contains(values []string, target string) bool {
 func cloneConversation(source Conversation) Conversation {
 	clone := source
 	clone.Folders = append([]string(nil), source.Folders...)
+	clone.PinnedFolders = append([]string(nil), source.PinnedFolders...)
 	clone.Messages = append([]Message(nil), source.Messages...)
 	for index := range clone.Messages {
 		clone.Messages[index].Body = append([]string(nil), source.Messages[index].Body...)

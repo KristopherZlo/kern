@@ -275,6 +275,8 @@ func (s *PostgresStore) CreateFolder(ctx context.Context, userID, name, icon str
 
 const conversationColumns = `c.id::text, c.display_name, c.display_address, c.initials, c.color, c.preview,
 	c.updated_at, c.pinned, c.muted, c.archived, c.spam, COALESCE(c.primary_mail_account_id::text, ''),
+	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM pinned_conversations pc JOIN folders f ON f.id = pc.folder_id
+		WHERE pc.conversation_id = c.id ORDER BY f.position),
 	COALESCE((SELECT d.text_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
 	COALESCE((SELECT d.html_body FROM drafts d WHERE d.user_id = c.user_id AND d.conversation_id = c.id), ''),
 	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id::text, 'name', u.file_name, 'size', u.byte_size, 'type', u.content_type,
@@ -304,7 +306,7 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 	if err := row.Scan(
 		&conversation.ID, &conversation.Name, &conversation.Address, &conversation.Initials, &conversation.Color,
 		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
-		&conversation.Spam, &conversation.Account, &conversation.Draft, &conversation.DraftHTML, &draftAttachments, &conversation.Folders, &conversation.Unread,
+		&conversation.Spam, &conversation.Account, &conversation.PinnedFolders, &conversation.Draft, &conversation.DraftHTML, &draftAttachments, &conversation.Folders, &conversation.Unread,
 	); err != nil {
 		return Conversation{}, err
 	}
@@ -352,7 +354,9 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 		AND ($4 = '' OR lower(c.display_name || ' ' || c.display_address || ' ' || c.preview) LIKE '%' || lower($4) || '%'
 			OR EXISTS (SELECT 1 FROM messages sm JOIN threads st ON st.id = sm.thread_id
 				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND sm.search_document @@ plainto_tsquery('simple', $4)))
-		ORDER BY c.pinned DESC, c.updated_at DESC`, userID, folderID, accountID, query)
+		ORDER BY EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
+			WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END) DESC,
+			c.updated_at DESC`, userID, folderID, accountID, query)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
@@ -447,15 +451,44 @@ func (s *PostgresStore) PatchConversation(ctx context.Context, userID, id string
 		return Conversation{}, errNotFound
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET
-		pinned = CASE WHEN $3 THEN $4 ELSE pinned END,
-		muted = CASE WHEN $5 THEN $6 ELSE muted END,
-		archived = CASE WHEN $7 THEN $8 ELSE archived END,
-		spam = CASE WHEN $9 THEN $10 ELSE spam END,
+		muted = CASE WHEN $3 THEN $4 ELSE muted END,
+		archived = CASE WHEN $5 THEN $6 ELSE archived END,
+		spam = CASE WHEN $7 THEN $8 ELSE spam END,
 		updated_at = updated_at
 		WHERE user_id = $1 AND id::text = $2`,
-		userID, id, patch.Pinned != nil, boolValue(patch.Pinned), patch.Muted != nil, boolValue(patch.Muted),
-		patch.Archived != nil, boolValue(patch.Archived), patch.Spam != nil, boolValue(patch.Spam)); err != nil {
+		userID, id, patch.Muted != nil, boolValue(patch.Muted), patch.Archived != nil, boolValue(patch.Archived),
+		patch.Spam != nil, boolValue(patch.Spam)); err != nil {
 		return Conversation{}, fmt.Errorf("update conversation: %w", err)
+	}
+	if patch.Pinned != nil {
+		pinFolder := patch.PinFolder
+		if pinFolder == "" {
+			pinFolder = "all"
+		}
+		var folderDatabaseID string
+		err := transaction.QueryRow(ctx, `SELECT id::text FROM folders
+			WHERE user_id = $1 AND COALESCE(slug, id::text) = $2 FOR UPDATE`, userID, pinFolder).Scan(&folderDatabaseID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Conversation{}, errInvalid
+		}
+		if err != nil {
+			return Conversation{}, fmt.Errorf("resolve pin folder: %w", err)
+		}
+		if *patch.Pinned {
+			if _, err := transaction.Exec(ctx, `INSERT INTO pinned_conversations (folder_id, conversation_id, position)
+				SELECT $1, $2, COALESCE(max(position), -1) + 1 FROM pinned_conversations WHERE folder_id = $1
+				ON CONFLICT (folder_id, conversation_id) DO NOTHING`, folderDatabaseID, id); err != nil {
+				return Conversation{}, fmt.Errorf("pin conversation: %w", err)
+			}
+		} else if _, err := transaction.Exec(ctx, `DELETE FROM pinned_conversations
+			WHERE folder_id = $1 AND conversation_id = $2`, folderDatabaseID, id); err != nil {
+			return Conversation{}, fmt.Errorf("unpin conversation: %w", err)
+		}
+		if _, err := transaction.Exec(ctx, `UPDATE conversations SET pinned = EXISTS (
+			SELECT 1 FROM pinned_conversations WHERE conversation_id = conversations.id
+		) WHERE user_id = $1 AND id::text = $2`, userID, id); err != nil {
+			return Conversation{}, fmt.Errorf("refresh conversation pin: %w", err)
+		}
 	}
 	if patch.Spam != nil && *patch.Spam {
 		if _, err := transaction.Exec(ctx, `UPDATE conversations SET archived = false WHERE user_id = $1 AND id::text = $2`, userID, id); err != nil {

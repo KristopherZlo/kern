@@ -60,6 +60,7 @@ type Conversation struct {
 	Updated          time.Time    `json:"updatedAt"`
 	Unread           int          `json:"unreadCount"`
 	Pinned           bool         `json:"pinned,omitempty"`
+	PinnedFolders    []string     `json:"pinnedFolderIds,omitempty"`
 	Muted            bool         `json:"muted,omitempty"`
 	Draft            string       `json:"draft,omitempty"`
 	DraftHTML        string       `json:"draftHtml,omitempty"`

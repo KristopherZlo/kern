@@ -127,8 +127,21 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	pinned := true
 	folderIDs := []string{"people", custom.ID, excluded.ID}
 	updated, err := fixture.store.PatchConversation(ctx, fixture.userID, fixture.conversationID, ConversationPatch{Pinned: &pinned, FolderIDs: &folderIDs})
-	if err != nil || !updated.Pinned || !contains(updated.Folders, custom.ID) {
+	if err != nil || !updated.Pinned || !contains(updated.PinnedFolders, "all") || !contains(updated.Folders, custom.ID) {
 		t.Fatalf("updated conversation is %#v, error is %v", updated, err)
+	}
+	updated, err = fixture.store.PatchConversation(ctx, fixture.userID, fixture.conversationID, ConversationPatch{Pinned: &pinned, PinFolder: custom.ID})
+	if err != nil || !contains(updated.PinnedFolders, custom.ID) {
+		t.Fatalf("custom folder pins are %#v, error is %v", updated.PinnedFolders, err)
+	}
+	unpinned := false
+	updated, err = fixture.store.PatchConversation(ctx, fixture.userID, fixture.conversationID, ConversationPatch{Pinned: &unpinned, PinFolder: "all"})
+	if err != nil || !updated.Pinned || contains(updated.PinnedFolders, "all") || !contains(updated.PinnedFolders, custom.ID) {
+		t.Fatalf("remaining folder pins are %#v, error is %v", updated.PinnedFolders, err)
+	}
+	customMatches, err := fixture.store.Conversations(ctx, fixture.userID, custom.ID, "all", "")
+	if err != nil || len(customMatches) != 1 || !customMatches[0].Pinned {
+		t.Fatalf("custom pinned conversations are %#v, error is %v", customMatches, err)
 	}
 	manualMatches, err := fixture.store.Conversations(ctx, fixture.userID, excluded.ID, "all", "")
 	if err != nil || len(manualMatches) != 1 {

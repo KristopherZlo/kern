@@ -153,6 +153,33 @@ func TestConversationCanUseCustomFolder(t *testing.T) {
 	}
 }
 
+func TestConversationPinsStayInTheirFolder(t *testing.T) {
+	store := NewMemoryStore()
+	pinned, unpinned := true, false
+	if _, err := store.PatchConversation(t.Context(), developmentUserID, "antti", ConversationPatch{Pinned: &pinned, PinFolder: "school"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PatchConversation(t.Context(), developmentUserID, "antti", ConversationPatch{Pinned: &unpinned, PinFolder: "all"}); err != nil {
+		t.Fatal(err)
+	}
+	all := testConversations(t, store, "all", "all", "")
+	school := testConversations(t, store, "school", "all", "")
+	var allPinned, schoolPinned bool
+	for _, conversation := range all {
+		if conversation.ID == "antti" {
+			allPinned = conversation.Pinned
+		}
+	}
+	for _, conversation := range school {
+		if conversation.ID == "antti" {
+			schoolPinned = conversation.Pinned
+		}
+	}
+	if allPinned || !schoolPinned {
+		t.Fatalf("all pins are %#v and school pins are %#v", all, school)
+	}
+}
+
 func TestSavedDraftAppearsInConversation(t *testing.T) {
 	store := NewMemoryStore()
 	_, err := store.SaveDraft(context.Background(), developmentUserID, "antti", Draft{
