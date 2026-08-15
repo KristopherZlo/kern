@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -46,6 +47,34 @@ func TestReadStateChangesOneMessage(t *testing.T) {
 	}
 	if conversation.Messages[1].ReadState != "keep" {
 		t.Fatalf("second message state changed to %q", conversation.Messages[1].ReadState)
+	}
+}
+
+func TestConversationCanUseCustomFolder(t *testing.T) {
+	store := NewMemoryStore()
+	folder, err := store.CreateFolder("Projects", "folder", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderIDs := []string{"people", folder.ID}
+	conversation, err := store.PatchConversation("antti", ConversationPatch{FolderIDs: &folderIDs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(conversation.Folders, folder.ID) {
+		t.Fatalf("conversation folders are %#v", conversation.Folders)
+	}
+	unknown := []string{"missing"}
+	unpinned := false
+	if _, err := store.PatchConversation("antti", ConversationPatch{Pinned: &unpinned, FolderIDs: &unknown}); !errors.Is(err, errInvalid) {
+		t.Fatalf("unknown folder error is %v", err)
+	}
+	unchanged, err := store.Conversation("antti")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unchanged.Pinned {
+		t.Fatal("invalid patch changed another conversation field")
 	}
 }
 

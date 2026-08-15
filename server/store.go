@@ -190,15 +190,24 @@ func (s *MemoryStore) Conversation(id string) (Conversation, error) {
 }
 
 type ConversationPatch struct {
-	Pinned   *bool `json:"pinned"`
-	Muted    *bool `json:"muted"`
-	Archived *bool `json:"archived"`
-	Spam     *bool `json:"spam"`
+	Pinned    *bool     `json:"pinned"`
+	Muted     *bool     `json:"muted"`
+	Archived  *bool     `json:"archived"`
+	Spam      *bool     `json:"spam"`
+	FolderIDs *[]string `json:"folderIds"`
 }
 
 func (s *MemoryStore) PatchConversation(id string, patch ConversationPatch) (Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var folderIDs []string
+	if patch.FolderIDs != nil {
+		var ok bool
+		folderIDs, ok = s.validConversationFoldersLocked(*patch.FolderIDs)
+		if !ok {
+			return Conversation{}, errInvalid
+		}
+	}
 	for i := range s.conversations {
 		conversation := &s.conversations[i]
 		if conversation.ID != id {
@@ -219,10 +228,30 @@ func (s *MemoryStore) PatchConversation(id string, patch ConversationPatch) (Con
 				conversation.Archived = false
 			}
 		}
+		if patch.FolderIDs != nil {
+			conversation.Folders = folderIDs
+		}
 		s.publishLocked(Event{Type: "conversation.updated", ID: id})
 		return cloneConversation(*conversation), nil
 	}
 	return Conversation{}, errNotFound
+}
+
+func (s *MemoryStore) validConversationFoldersLocked(folderIDs []string) ([]string, bool) {
+	known := make(map[string]bool, len(s.folders))
+	for _, folder := range s.folders {
+		known[folder.ID] = folder.ID != "all" && folder.ID != "unread" && folder.ID != "archive" && folder.ID != "spam"
+	}
+	result := make([]string, 0, len(folderIDs))
+	seen := make(map[string]bool, len(folderIDs))
+	for _, folderID := range folderIDs {
+		if !known[folderID] || seen[folderID] {
+			return nil, false
+		}
+		seen[folderID] = true
+		result = append(result, folderID)
+	}
+	return result, true
 }
 
 func (s *MemoryStore) SetReadState(messageID, state string) (Message, error) {

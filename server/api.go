@@ -82,7 +82,7 @@ func (api *API) patchConversation(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if patch.Pinned == nil && patch.Muted == nil && patch.Archived == nil && patch.Spam == nil {
+	if patch.Pinned == nil && patch.Muted == nil && patch.Archived == nil && patch.Spam == nil && patch.FolderIDs == nil {
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide one conversation state.")
 		return
 	}
