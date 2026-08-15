@@ -215,7 +215,14 @@ func TestOutgoingMessageSupportsTwoRecipients(t *testing.T) {
 }
 
 func TestOutboxEndpointCancelsWaitingMessage(t *testing.T) {
-	server, _, credentials := newTestAPI(t)
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(context.Background(), developmentUserID, "Test browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggered := false
+	server := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{TriggerOutbox: func() { triggered = true }},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	create := httptest.NewRequest(http.MethodPost, "/api/v1/outbox", bytes.NewBufferString(
 		`{"accountId":"gmail","recipients":[{"address":"alex@example.com"}],"subject":"Status","body":"Draft body"}`))
 	authenticateTestRequest(create, credentials, true)
@@ -223,6 +230,9 @@ func TestOutboxEndpointCancelsWaitingMessage(t *testing.T) {
 	server.ServeHTTP(created, create)
 	if created.Code != http.StatusAccepted {
 		t.Fatalf("create status is %d: %s", created.Code, created.Body.String())
+	}
+	if !triggered {
+		t.Fatal("outbox worker was not triggered")
 	}
 	var body struct {
 		Data OutgoingResult `json:"data"`

@@ -35,6 +35,7 @@ func main() {
 			AllowDevelopmentAuth: os.Getenv("KERN_ENV") == "development",
 			SecureCookies:        os.Getenv("KERN_ENV") == "production",
 			TriggerAccountSync:   services.triggerSync,
+			TriggerOutbox:        services.triggerOutbox,
 			ProviderActions:      services.providerActions,
 		}, logger),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -44,6 +45,9 @@ func main() {
 	}
 	if services.gmailSyncer != nil {
 		go services.gmailSyncer.Run(shutdownContext, syncInterval())
+	}
+	if services.outboxWorker != nil {
+		go services.outboxWorker.Run(shutdownContext)
 	}
 	go func() {
 		<-shutdownContext.Done()
@@ -65,8 +69,10 @@ type applicationServices struct {
 	sessions        *SessionManager
 	google          *GoogleOAuth
 	gmailSyncer     *GmailSyncer
+	outboxWorker    *OutboxWorker
 	providerActions *ProviderActions
 	triggerSync     func(string)
+	triggerOutbox   func()
 	close           func()
 	persistence     string
 }
@@ -121,8 +127,10 @@ func configuredServices(ctx context.Context, logger *slog.Logger) (applicationSe
 	services := applicationServices{store: store, sessions: NewPostgresSessionManager(pool), google: google, close: closePool, persistence: "postgresql"}
 	if gmail != nil {
 		services.gmailSyncer = NewGmailSyncer(pool, gmail, store, logger, syncMessageLimit())
+		services.outboxWorker = NewOutboxWorker(pool, gmail, store, logger)
 		services.providerActions = NewProviderActions(pool, gmail)
 		services.triggerSync = services.gmailSyncer.Trigger
+		services.triggerOutbox = services.outboxWorker.Trigger
 	}
 	return services, nil
 }

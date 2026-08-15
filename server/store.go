@@ -447,7 +447,7 @@ func validRecipients(recipients []Recipient) bool {
 	for _, recipient := range recipients {
 		address := strings.ToLower(strings.TrimSpace(recipient.Address))
 		parsed, err := mail.ParseAddress(address)
-		if err != nil || !strings.EqualFold(parsed.Address, address) || seen[address] {
+		if err != nil || !strings.EqualFold(parsed.Address, address) || !validDisplayName(recipient.Name) || seen[address] {
 			return false
 		}
 		seen[address] = true

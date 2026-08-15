@@ -10,10 +10,15 @@ import (
 )
 
 type fakeMailProvider struct {
-	profile  ProviderProfile
-	list     []ProviderMessageRef
-	messages map[string]ProviderMessage
-	history  map[string]ProviderHistoryPage
+	profile       ProviderProfile
+	list          []ProviderMessageRef
+	messages      map[string]ProviderMessage
+	history       map[string]ProviderHistoryPage
+	sendResult    ProviderSentMessage
+	sendErr       error
+	sentAccountID string
+	sentThreadID  string
+	sentRaw       []byte
 }
 
 func (provider *fakeMailProvider) Profile(context.Context, string) (ProviderProfile, error) {
@@ -44,8 +49,11 @@ func (*fakeMailProvider) ModifyMessages(context.Context, string, []string, []str
 	return nil
 }
 
-func (*fakeMailProvider) SendMessage(context.Context, string, string, []byte) (ProviderSentMessage, error) {
-	return ProviderSentMessage{}, nil
+func (provider *fakeMailProvider) SendMessage(_ context.Context, accountID, threadID string, raw []byte) (ProviderSentMessage, error) {
+	provider.sentAccountID = accountID
+	provider.sentThreadID = threadID
+	provider.sentRaw = append([]byte(nil), raw...)
+	return provider.sendResult, provider.sendErr
 }
 
 func (*fakeMailProvider) GetAttachment(context.Context, string, string, string) ([]byte, error) {

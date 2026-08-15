@@ -35,6 +35,7 @@ type APIOptions struct {
 	AllowDevelopmentAuth bool
 	SecureCookies        bool
 	TriggerAccountSync   func(string)
+	TriggerOutbox        func()
 	ProviderActions      *ProviderActions
 }
 
@@ -355,6 +356,9 @@ func (api *API) createOutgoing(writer http.ResponseWriter, request *http.Request
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
+	}
+	if api.options.TriggerOutbox != nil {
+		api.options.TriggerOutbox()
 	}
 	writeData(writer, http.StatusAccepted, result)
 }
