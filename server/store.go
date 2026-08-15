@@ -356,7 +356,8 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	outboxID := newID("outbox")
 	message := Message{
 		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",
-		Address: accountAddress, Topic: outgoing.Subject, SentAt: now,
+		Address: accountAddress, Recipients: recipientAddresses(outgoing.Recipients),
+		CC: recipientAddresses(outgoing.CC), BCC: recipientAddresses(outgoing.BCC), Topic: outgoing.Subject, SentAt: now,
 		Body: []string{outgoing.Body}, Delivery: "waiting",
 	}
 	if message.ThreadID == "" {

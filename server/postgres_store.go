@@ -258,7 +258,8 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 		return Conversation{}, fmt.Errorf("get conversation: %w", err)
 	}
 	rows, err := s.pool.Query(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
-		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.subject, m.sent_at, m.text_body, m.read_state,
+		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
+		m.subject, m.sent_at, m.text_body, m.read_state,
 		COALESCE(m.delivery_state, '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id
 		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL ORDER BY m.sent_at, m.id`, conversation.ID)
@@ -271,7 +272,8 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 		var message Message
 		var body string
 		if err := rows.Scan(&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
-			&message.Author, &message.Address, &message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery); err != nil {
+			&message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
+			&message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery); err != nil {
 			return Conversation{}, fmt.Errorf("scan message: %w", err)
 		}
 		message.Body = strings.Split(body, "\n")
@@ -414,12 +416,14 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 	var message Message
 	var body string
 	err := s.pool.QueryRow(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
-		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.subject, m.sent_at, m.text_body,
+		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
+		m.subject, m.sent_at, m.text_body,
 		m.read_state, COALESCE(m.delivery_state, '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		WHERE c.user_id = $1 AND m.id::text = $2`, userID, messageID).Scan(
 		&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
-		&message.Author, &message.Address, &message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery,
+		&message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
+		&message.Topic, &message.SentAt, &body, &message.ReadState, &message.Delivery,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, errNotFound
@@ -588,6 +592,7 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 		return OutgoingResult{}, fmt.Errorf("commit outgoing message: %w", err)
 	}
 	message := Message{ID: messageID, ThreadID: threadID, Sender: "you", Author: "You", Address: accountAddress,
+		Recipients: addresses, CC: ccAddresses, BCC: bccAddresses,
 		Topic: outgoing.Subject, SentAt: now, Body: strings.Split(outgoing.Body, "\n"), Delivery: "waiting"}
 	s.publish(userID, Event{Type: "outbox.created", ID: messageID})
 	return OutgoingResult{ConversationID: conversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil

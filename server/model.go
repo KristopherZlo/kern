@@ -25,6 +25,9 @@ type Message struct {
 	Sender           string       `json:"sender"`
 	Author           string       `json:"author"`
 	Address          string       `json:"address"`
+	Recipients       []string     `json:"recipients,omitempty"`
+	CC               []string     `json:"cc,omitempty"`
+	BCC              []string     `json:"bcc,omitempty"`
 	Topic            string       `json:"topic"`
 	SentAt           time.Time    `json:"sentAt"`
 	Body             []string     `json:"body"`

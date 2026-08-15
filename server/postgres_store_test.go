@@ -178,6 +178,9 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || group.ConversationID == "" || group.Message.Delivery != "waiting" {
 		t.Fatalf("group message is %#v, error is %v", group, err)
 	}
+	if len(group.Message.Recipients) != 1 || len(group.Message.CC) != 1 || len(group.Message.BCC) != 1 {
+		t.Fatalf("group message envelope is %#v", group.Message)
+	}
 	var groupDraftCount int
 	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM drafts WHERE user_id = $1 AND conversation_id = $2
 		AND text_body = 'Group body'`, fixture.userID, group.ConversationID).Scan(&groupDraftCount); err != nil {
@@ -192,6 +195,11 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	}
 	if participantCount != 3 {
 		t.Fatalf("group has %d participants", participantCount)
+	}
+	loadedGroup, err := fixture.store.Conversation(ctx, fixture.userID, group.ConversationID)
+	if err != nil || len(loadedGroup.Messages) != 1 || len(loadedGroup.Messages[0].Recipients) != 1 ||
+		len(loadedGroup.Messages[0].CC) != 1 || len(loadedGroup.Messages[0].BCC) != 1 {
+		t.Fatalf("loaded group is %#v, error is %v", loadedGroup, err)
 	}
 	sessionManager := NewPostgresSessionManager(fixture.store.pool)
 	credentials, err := sessionManager.Create(ctx, fixture.userID, "Integration browser")
