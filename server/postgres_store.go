@@ -261,8 +261,19 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 		ORDER BY array_position(d.attachment_upload_ids, u.id)) FROM drafts d
 		JOIN attachment_uploads u ON u.id = ANY(d.attachment_upload_ids)
 		WHERE d.user_id = c.user_id AND d.conversation_id = c.id), '[]'::jsonb),
-	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folder_conversations fc
-		JOIN folders f ON f.id = fc.folder_id WHERE fc.conversation_id = c.id AND fc.assignment = 'include' ORDER BY f.position),
+	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folders f WHERE f.user_id = c.user_id
+		AND COALESCE(f.slug, '') NOT IN ('all', 'unread', 'archive', 'spam') AND (
+			EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id AND fc.conversation_id = c.id
+				AND fc.assignment = 'include' AND fc.source = 'manual')
+			OR (NOT EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id AND fc.conversation_id = c.id
+				AND fc.assignment = 'exclude' AND fc.source = 'manual') AND (
+				EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id AND fc.conversation_id = c.id
+					AND fc.assignment = 'include' AND fc.source = 'automatic')
+				OR (EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND NOT r.exclude
+					AND folder_rule_matches(c.id, r.field, r.value))
+					AND NOT EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND r.exclude
+						AND folder_rule_matches(c.id, r.field, r.value)))
+			))) ORDER BY f.position),
 	(SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
 		WHERE t.conversation_id = c.id AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL)`
 
@@ -435,14 +446,16 @@ func (s *PostgresStore) PatchConversation(ctx context.Context, userID, id string
 		if err != nil {
 			return Conversation{}, err
 		}
-		if _, err := transaction.Exec(ctx, `DELETE FROM folder_conversations WHERE conversation_id = $1`, id); err != nil {
-			return Conversation{}, fmt.Errorf("clear conversation folders: %w", err)
+		if _, err := transaction.Exec(ctx, `DELETE FROM folder_conversations
+			WHERE conversation_id = $1 AND source = 'manual'`, id); err != nil {
+			return Conversation{}, fmt.Errorf("clear manual conversation folders: %w", err)
 		}
-		for _, folderDatabaseID := range folderDatabaseIDs {
-			if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment)
-				VALUES ($1, $2, 'include')`, folderDatabaseID, id); err != nil {
-				return Conversation{}, fmt.Errorf("assign conversation folder: %w", err)
-			}
+		if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment, source)
+			SELECT f.id, $2, CASE WHEN f.id::text = ANY($3) THEN 'include' ELSE 'exclude' END, 'manual'
+			FROM folders f WHERE f.user_id = $1 AND COALESCE(f.slug, '') NOT IN ('all', 'unread', 'archive', 'spam')
+			ON CONFLICT (folder_id, conversation_id) DO UPDATE SET assignment = excluded.assignment, source = 'manual'`,
+			userID, id, folderDatabaseIDs); err != nil {
+			return Conversation{}, fmt.Errorf("assign conversation folders: %w", err)
 		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
@@ -457,21 +470,35 @@ func (s *PostgresStore) PatchConversation(ctx context.Context, userID, id string
 }
 
 func resolveFolderIDs(ctx context.Context, transaction pgx.Tx, userID string, folderIDs []string) ([]string, error) {
-	result := make([]string, 0, len(folderIDs))
 	seen := make(map[string]bool, len(folderIDs))
 	for _, folderID := range folderIDs {
 		if seen[folderID] || folderID == "" || folderID == "all" || folderID == "unread" || folderID == "archive" || folderID == "spam" {
 			return nil, errInvalid
 		}
 		seen[folderID] = true
+	}
+	if len(folderIDs) == 0 {
+		return []string{}, nil
+	}
+	rows, err := transaction.Query(ctx, `SELECT id::text FROM folders
+		WHERE user_id = $1 AND COALESCE(slug, id::text) = ANY($2)`, userID, folderIDs)
+	if err != nil {
+		return nil, fmt.Errorf("check conversation folders: %w", err)
+	}
+	defer rows.Close()
+	result := make([]string, 0, len(folderIDs))
+	for rows.Next() {
 		var databaseID string
-		if err := transaction.QueryRow(ctx, `SELECT id::text FROM folders
-			WHERE user_id = $1 AND COALESCE(slug, id::text) = $2`, userID, folderID).Scan(&databaseID); errors.Is(err, pgx.ErrNoRows) {
-			return nil, errInvalid
-		} else if err != nil {
-			return nil, fmt.Errorf("check conversation folder: %w", err)
+		if err := rows.Scan(&databaseID); err != nil {
+			return nil, fmt.Errorf("scan conversation folder: %w", err)
 		}
 		result = append(result, databaseID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("check conversation folders: %w", err)
+	}
+	if len(result) != len(folderIDs) {
+		return nil, errInvalid
 	}
 	return result, nil
 }

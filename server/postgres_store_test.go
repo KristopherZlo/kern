@@ -133,6 +133,21 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || len(manualMatches) != 1 {
 		t.Fatalf("manual folder matches are %#v, error is %v", manualMatches, err)
 	}
+	folderIDs = []string{"people"}
+	updated, err = fixture.store.PatchConversation(ctx, fixture.userID, fixture.conversationID, ConversationPatch{FolderIDs: &folderIDs})
+	if err != nil || contains(updated.Folders, custom.ID) || contains(updated.Folders, excluded.ID) {
+		t.Fatalf("removed conversation folders are %#v, error is %v", updated.Folders, err)
+	}
+	manualMatches, err = fixture.store.Conversations(ctx, fixture.userID, custom.ID, "all", "")
+	if err != nil || len(manualMatches) != 0 {
+		t.Fatalf("manual folder exclusion matches are %#v, error is %v", manualMatches, err)
+	}
+	var assignment, source string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT fc.assignment, fc.source FROM folder_conversations fc
+		JOIN folders f ON f.id = fc.folder_id WHERE f.id::text = $1 AND fc.conversation_id = $2`,
+		custom.ID, fixture.conversationID).Scan(&assignment, &source); err != nil || assignment != "exclude" || source != "manual" {
+		t.Fatalf("manual folder override is %q/%q, error is %v", assignment, source, err)
+	}
 	message, err := fixture.store.SetReadState(ctx, fixture.userID, fixture.firstMessageID, "read")
 	if err != nil || message.ReadState != "read" {
 		t.Fatalf("message is %#v, error is %v", message, err)
