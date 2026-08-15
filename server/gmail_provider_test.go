@@ -53,6 +53,10 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 			}
 			writeTestJSON(writer, map[string]any{"messages": []map[string]string{{"id": "m1", "threadId": "t1"}}, "nextPageToken": "next"})
 		case "/gmail/v1/users/me/messages/m1":
+			if request.URL.Query().Get("format") == "RAW" {
+				writeTestJSON(writer, map[string]string{"raw": base64.RawURLEncoding.EncodeToString([]byte("From: Alex <alex@example.com>\r\nSubject: Test\r\n\r\nBody"))})
+				return
+			}
 			if request.URL.Query().Get("format") != "FULL" {
 				t.Error("message format is invalid")
 			}
@@ -116,6 +120,10 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	message, err := provider.GetMessage(t.Context(), fixture.accountID, "m1")
 	if err != nil || message.ID != "m1" || message.ReceivedAt().IsZero() {
 		t.Fatalf("message is %#v, error is %v", message, err)
+	}
+	original, err := provider.GetOriginal(t.Context(), fixture.accountID, "m1")
+	if err != nil || string(original) != "From: Alex <alex@example.com>\r\nSubject: Test\r\n\r\nBody" {
+		t.Fatalf("original is %q, error is %v", original, err)
 	}
 	history, err := provider.ListHistory(t.Context(), fixture.accountID, "100", "")
 	if err != nil || !containsString(history.ChangedIDs, "m1") || !containsString(history.ChangedIDs, "m2") || !containsString(history.DeletedIDs, "m3") {

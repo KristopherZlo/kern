@@ -37,6 +37,10 @@ func (provider *fakeMailProvider) GetMessage(_ context.Context, _, messageID str
 	return message, nil
 }
 
+func (*fakeMailProvider) GetOriginal(context.Context, string, string) ([]byte, error) {
+	return nil, nil
+}
+
 func (provider *fakeMailProvider) ListHistory(_ context.Context, _, cursor, _ string) (ProviderHistoryPage, error) {
 	history, ok := provider.history[cursor]
 	if !ok {

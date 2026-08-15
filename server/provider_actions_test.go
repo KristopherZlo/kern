@@ -22,6 +22,8 @@ type recordingProvider struct {
 	modifications  []providerModification
 	attachmentData []byte
 	attachmentCall []string
+	originalData   []byte
+	originalCall   []string
 }
 
 func (provider *recordingProvider) ModifyMessages(_ context.Context, accountID string, messages, add, remove []string) error {
@@ -33,6 +35,11 @@ func (provider *recordingProvider) ModifyMessages(_ context.Context, accountID s
 func (provider *recordingProvider) GetAttachment(_ context.Context, accountID, messageID, attachmentID string) ([]byte, error) {
 	provider.attachmentCall = []string{accountID, messageID, attachmentID}
 	return append([]byte(nil), provider.attachmentData...), nil
+}
+
+func (provider *recordingProvider) GetOriginal(_ context.Context, accountID, messageID string) ([]byte, error) {
+	provider.originalCall = []string{accountID, messageID}
+	return append([]byte(nil), provider.originalData...), nil
 }
 
 func TestProviderActionsUpdateGmailLabels(t *testing.T) {
@@ -92,6 +99,36 @@ func TestProviderActionsDownloadOwnedAttachment(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || response.Body.String() != "test attachment" ||
 		response.Header().Get("Content-Disposition") != `attachment; filename=report.txt` || response.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("status is %d, headers are %#v, body is %q", response.Code, response.Header(), response.Body.String())
+	}
+}
+
+func TestProviderActionsLoadOwnedOriginal(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	provider := &recordingProvider{originalData: []byte("From: Alex <alex@example.com>\r\n\r\nBody")}
+	actions := NewProviderActions(fixture.store.pool, provider)
+
+	source, err := actions.GetOriginal(t.Context(), fixture.userID, fixture.firstMessageID)
+	if err != nil || string(source) != string(provider.originalData) ||
+		strings.Join(provider.originalCall, ",") != fixture.accountID+",provider-message-1" {
+		t.Fatalf("source is %q, call is %#v, error is %v", source, provider.originalCall, err)
+	}
+	if _, err := actions.GetOriginal(t.Context(), developmentUserID, fixture.firstMessageID); err != errNotFound {
+		t.Fatalf("cross-user error is %v", err)
+	}
+
+	sessions := NewPostgresSessionManager(fixture.store.pool)
+	credentials, err := sessions.Create(t.Context(), fixture.userID, "Original browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(fixture.store, sessions, nil, APIOptions{ProviderActions: actions}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+fixture.firstMessageID+"/original", nil)
+	authenticateTestRequest(request, credentials, false)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "private, no-store" ||
+		!strings.Contains(response.Body.String(), `"source":"From: Alex`) {
 		t.Fatalf("status is %d, headers are %#v, body is %q", response.Code, response.Header(), response.Body.String())
 	}
 }

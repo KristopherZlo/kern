@@ -112,6 +112,27 @@ func (provider *GmailProvider) GetMessage(ctx context.Context, accountID, messag
 	return message, nil
 }
 
+func (provider *GmailProvider) GetOriginal(ctx context.Context, accountID, messageID string) ([]byte, error) {
+	if strings.TrimSpace(messageID) == "" {
+		return nil, errInvalid
+	}
+	var response struct {
+		Raw string `json:"raw"`
+	}
+	path := "/users/me/messages/" + url.PathEscape(messageID)
+	if err := provider.doJSON(ctx, accountID, http.MethodGet, path, url.Values{"format": {"RAW"}}, nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Raw == "" || len(response.Raw) > base64.RawURLEncoding.EncodedLen(maxStoredBodyBytes) {
+		return nil, errors.New("Gmail original message is unavailable or too large")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(response.Raw)
+	if err != nil || len(raw) > maxStoredBodyBytes {
+		return nil, errors.New("Gmail returned an invalid original message")
+	}
+	return raw, nil
+}
+
 func (provider *GmailProvider) ListHistory(ctx context.Context, accountID, cursor, pageToken string) (ProviderHistoryPage, error) {
 	if strings.TrimSpace(cursor) == "" {
 		return ProviderHistoryPage{}, errInvalid

@@ -66,6 +66,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
+	protected.HandleFunc("GET /api/v1/messages/{id}/original", api.originalMessage)
 	protected.HandleFunc("POST /api/v1/attachments", api.uploadAttachment)
 	protected.HandleFunc("GET /api/v1/attachments/{id}", api.downloadAttachment)
 	protected.HandleFunc("PUT /api/v1/drafts/{conversationID}", api.saveDraft)
@@ -391,6 +392,20 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	writeData(writer, http.StatusOK, message)
+}
+
+func (api *API) originalMessage(writer http.ResponseWriter, request *http.Request) {
+	if api.options.ProviderActions == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "The original message is not available.")
+		return
+	}
+	source, err := api.options.ProviderActions.GetOriginal(request.Context(), requestSession(request).UserID, request.PathValue("id"))
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writer.Header().Set("Cache-Control", "private, no-store")
+	writeData(writer, http.StatusOK, map[string]string{"source": string(source)})
 }
 
 func (api *API) uploadAttachment(writer http.ResponseWriter, request *http.Request) {

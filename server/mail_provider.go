@@ -74,6 +74,7 @@ type MailProvider interface {
 	Profile(context.Context, string) (ProviderProfile, error)
 	ListMessages(context.Context, string, string, int) (ProviderMessagePage, error)
 	GetMessage(context.Context, string, string) (ProviderMessage, error)
+	GetOriginal(context.Context, string, string) ([]byte, error)
 	ListHistory(context.Context, string, string, string) (ProviderHistoryPage, error)
 	ModifyMessages(context.Context, string, []string, []string, []string) error
 	SendMessage(context.Context, string, string, []byte) (ProviderSentMessage, error)

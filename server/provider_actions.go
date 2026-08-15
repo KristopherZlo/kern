@@ -18,6 +18,25 @@ func NewProviderActions(pool *pgxpool.Pool, provider MailProvider) *ProviderActi
 	return &ProviderActions{pool: pool, provider: provider}
 }
 
+func (actions *ProviderActions) GetOriginal(ctx context.Context, userID, messageID string) ([]byte, error) {
+	var accountID, providerMessageID, providerName string
+	err := actions.pool.QueryRow(ctx, `SELECT m.mail_account_id::text, COALESCE(m.provider_message_id, ''), a.provider
+		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
+		JOIN mail_accounts a ON a.id = m.mail_account_id
+		WHERE c.user_id = $1 AND m.id::text = $2 AND m.deleted_at IS NULL`, userID, messageID).Scan(
+		&accountID, &providerMessageID, &providerName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load original message source: %w", err)
+	}
+	if providerName != "google" || providerMessageID == "" {
+		return nil, errInvalid
+	}
+	return actions.provider.GetOriginal(ctx, accountID, providerMessageID)
+}
+
 func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attachmentID string) (AttachmentDownload, error) {
 	var result AttachmentDownload
 	var accountID, providerMessageID, providerAttachmentID, providerName string
