@@ -1,0 +1,936 @@
+import { FormEvent, useEffect, useMemo, useState } from 'react'
+import {
+  Archive,
+  ArchiveRestore,
+  AtSign,
+  BellOff,
+  Bold,
+  BriefcaseBusiness,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  Circle,
+  CircleCheck,
+  Clock3,
+  Download,
+  Ellipsis,
+  FileText,
+  Folder,
+  FolderPlus,
+  GraduationCap,
+  GripHorizontal,
+  Image as ImageIcon,
+  Inbox,
+  Info,
+  Italic,
+  Link,
+  Mail,
+  MailCheck,
+  Menu,
+  Newspaper,
+  Paperclip,
+  Pencil,
+  Pin,
+  PinOff,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  ReceiptText,
+  Reply,
+  ReplyAll,
+  RotateCcw,
+  Search,
+  Send,
+  Settings,
+  ShieldAlert,
+  Star,
+  UserRound,
+  X,
+} from 'lucide-react'
+
+type AccountId = 'gmail' | 'school'
+type FolderId = 'all' | 'unread' | 'important' | 'people' | 'work' | 'school' | 'services' | 'newsletters' | 'receipts' | 'archive' | 'spam' | `custom-${string}`
+
+type Attachment = {
+  name: string
+  size: string
+  type: 'pdf' | 'image' | 'document'
+}
+
+type MailMessage = {
+  id: string
+  sender: 'them' | 'you'
+  author: string
+  address: string
+  topic: string
+  date: string
+  time: string
+  body: string[]
+  attachments?: Attachment[]
+  readState?: 'unread' | 'read' | 'keep'
+  delivery?: 'waiting' | 'sent'
+}
+
+type Conversation = {
+  id: string
+  name: string
+  address: string
+  initials: string
+  color: string
+  preview: string
+  time: string
+  pinned?: boolean
+  muted?: boolean
+  draft?: string
+  account: AccountId
+  folders: FolderId[]
+  archived?: boolean
+  spam?: boolean
+  messages: MailMessage[]
+}
+
+type SendReview = {
+  source: 'composer' | 'new-mail'
+  conversationId: string
+  conversationTemplate?: Conversation
+  message: MailMessage
+  draft: string
+  wasNewTopic: boolean
+  subjectDraft: string
+  previousTopic: string
+  recipients?: MailRecipient[]
+}
+
+type PendingSend = SendReview & {
+  deadline: number
+  previousPreview: string
+  previousTime: string
+}
+
+type MailRecipient = {
+  address: string
+  name: string
+}
+
+type NewMailDraft = {
+  recipients: MailRecipient[]
+  recipientQuery: string
+  subject: string
+  body: string
+  account: AccountId
+}
+
+type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
+type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
+
+const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', subject: '', body: '', account: 'gmail' }
+
+const accounts = [
+  { id: 'gmail' as const, name: 'Personal Gmail', address: 'emma.laine@gmail.com', letter: 'G', color: '#a74e35' },
+  { id: 'school' as const, name: 'VAMK School', address: 'e2200123@edu.vamk.fi', letter: 'V', color: '#417164' },
+]
+
+const folderItems: { id: FolderId; label: string; icon: typeof Inbox }[] = [
+  { id: 'all', label: 'All mail', icon: Inbox },
+  { id: 'unread', label: 'Unread', icon: Mail },
+  { id: 'important', label: 'Important', icon: Star },
+  { id: 'people', label: 'People', icon: UserRound },
+  { id: 'work', label: 'Work', icon: BriefcaseBusiness },
+  { id: 'school', label: 'School', icon: GraduationCap },
+  { id: 'services', label: 'Services', icon: AtSign },
+  { id: 'newsletters', label: 'Newsletters', icon: Newspaper },
+  { id: 'receipts', label: 'Receipts', icon: ReceiptText },
+]
+
+const folderIconOptions: { id: FolderIconId; label: string; icon: typeof Inbox }[] = [
+  { id: 'folder', label: 'Folder', icon: Folder },
+  { id: 'work', label: 'Work', icon: BriefcaseBusiness },
+  { id: 'school', label: 'School', icon: GraduationCap },
+  { id: 'important', label: 'Important', icon: Star },
+  { id: 'receipts', label: 'Receipts', icon: ReceiptText },
+]
+
+const folderIconMap = Object.fromEntries(folderIconOptions.map(item => [item.id, item.icon])) as Record<FolderIconId, typeof Inbox>
+
+const seedConversations: Conversation[] = [
+  {
+    id: 'antti', name: 'Antti Virtanen', address: 'antti.virtanen@edu.vamk.fi', initials: 'AV', color: '#8d5d49',
+    preview: 'Yes. B201. See you tomorrow.', time: '08:31', pinned: true, account: 'school',
+    folders: ['people', 'school', 'important'],
+    messages: [
+      { id: 'a1', sender: 'them', author: 'Antti Virtanen', address: 'antti.virtanen@edu.vamk.fi', topic: 'TCP/IP Course', date: '12 Aug', time: '10:42', body: ['The first lesson starts at 10:00 tomorrow.', 'Room B201. The schedule for the first module is attached.'], attachments: [{ name: 'course-schedule.pdf', size: '284 KB', type: 'pdf' }], readState: 'read' },
+      { id: 'a2', sender: 'you', author: 'You', address: 'e2200123@edu.vamk.fi', topic: 'TCP/IP Course', date: '12 Aug', time: '11:03', body: ['Thank you. Is the room B201 in the main building?'] },
+      { id: 'a3', sender: 'them', author: 'Antti Virtanen', address: 'antti.virtanen@edu.vamk.fi', topic: 'Assignment deadline', date: '14 Aug', time: '15:18', body: ['I moved the first assignment deadline to Friday, 22 August.', 'Please submit one PDF in Moodle before 16:00.'], readState: 'read' },
+      { id: 'a4', sender: 'you', author: 'You', address: 'e2200123@edu.vamk.fi', topic: 'Assignment deadline', date: '14 Aug', time: '15:46', body: ['That works for me. Thank you for the update.'] },
+      { id: 'a5', sender: 'them', author: 'Antti Virtanen', address: 'antti.virtanen@edu.vamk.fi', topic: 'TCP/IP Course', date: 'Today', time: '08:31', body: ['Yes. B201. See you tomorrow.'], readState: 'read' },
+    ],
+  },
+  {
+    id: 'kela', name: 'Kela', address: 'no-reply@kela.fi', initials: 'K', color: '#526754',
+    preview: 'A new decision is available in OmaKela', time: 'Yesterday', pinned: true, account: 'gmail',
+    folders: ['services', 'important'],
+    messages: [
+      { id: 'k1', sender: 'them', author: 'Kela', address: 'no-reply@kela.fi', topic: 'Decision available in OmaKela', date: 'Yesterday', time: '14:06', body: ['A new decision is available in OmaKela.', 'Sign in to OmaKela to read the decision. For privacy, the decision is not attached to this email.'], readState: 'unread' },
+      { id: 'k2', sender: 'them', author: 'Kela', address: 'no-reply@kela.fi', topic: 'Application received', date: 'Yesterday', time: '14:08', body: ['We have received your application. You can follow its status in OmaKela.'], readState: 'keep' },
+    ],
+  },
+  {
+    id: 'github', name: 'GitHub', address: 'notifications@github.com', initials: 'GH', color: '#45484b',
+    preview: 'Mira requested changes on your pull request', time: 'Monday', muted: true, draft: 'I can reproduce this issue…', account: 'gmail',
+    folders: ['work', 'services'],
+    messages: [
+      { id: 'g1', sender: 'them', author: 'GitHub', address: 'notifications@github.com', topic: '[kern/web] Improve thread grouping (#184)', date: 'Monday', time: '17:22', body: ['Mira Salonen requested changes on your pull request.', 'The subject normalization handles Re:, but not localized prefixes. Could you add one case for VS:?'], attachments: [{ name: 'review-notes.txt', size: '3 KB', type: 'document' }], readState: 'read' },
+    ],
+  },
+  {
+    id: 'maya', name: 'Maya Salonen', address: 'maya@northline.fi', initials: 'MS', color: '#78566f',
+    preview: 'The revised plan is attached. Let me know…', time: 'Monday', account: 'gmail',
+    folders: ['people', 'work', 'important'],
+    messages: [
+      { id: 'm1', sender: 'you', author: 'You', address: 'emma.laine@gmail.com', topic: 'Q3 project plan', date: '8 Aug', time: '09:12', body: ['Hi Maya,', 'I added the delivery milestones we agreed on. Could you check the September dates?'] },
+      { id: 'm2', sender: 'them', author: 'Maya Salonen', address: 'maya@northline.fi', topic: 'Q3 project plan', date: 'Monday', time: '10:04', body: ['The revised plan is attached. Let me know if the new review date works for you.'], attachments: [{ name: 'Q3-project-plan.docx', size: '86 KB', type: 'document' }], readState: 'read' },
+    ],
+  },
+  {
+    id: 'nordea', name: 'Nordea', address: 'info@nordea.fi', initials: 'N', color: '#5a636b',
+    preview: 'Your monthly statement is ready', time: '11 Aug', account: 'gmail',
+    folders: ['services', 'receipts'],
+    messages: [
+      { id: 'n1', sender: 'them', author: 'Nordea', address: 'info@nordea.fi', topic: 'Monthly statement', date: '11 Aug', time: '07:45', body: ['Your monthly statement is ready in Nordea Netbank.', 'For your security, we never include a direct sign-in link in these messages.'], readState: 'read' },
+    ],
+  },
+  {
+    id: 'mikko', name: 'Mikko Lehto', address: 'mikko.lehto@gmail.com', initials: 'ML', color: '#7b6648',
+    preview: 'Here are the photos from Saturday', time: '9 Aug', account: 'gmail',
+    folders: ['people'],
+    messages: [
+      { id: 'mi1', sender: 'them', author: 'Mikko Lehto', address: 'mikko.lehto@gmail.com', topic: 'Photos from Saturday', date: '9 Aug', time: '19:20', body: ['Here are the photos from Saturday. The originals are in the shared folder.'], attachments: [{ name: 'harbour-01.jpg', size: '2.1 MB', type: 'image' }, { name: 'harbour-02.jpg', size: '1.8 MB', type: 'image' }], readState: 'read' },
+    ],
+  },
+  {
+    id: 'notion', name: 'Notion', address: 'team@makenotion.com', initials: 'N', color: '#494846',
+    preview: 'Five changes in Product planning', time: '8 Aug', muted: true, account: 'gmail',
+    folders: ['services', 'newsletters'],
+    messages: [
+      { id: 'no1', sender: 'them', author: 'Notion', address: 'team@makenotion.com', topic: 'Product planning updates', date: '8 Aug', time: '16:10', body: ['There were five changes in Product planning this week.', 'Open Notion to review the updated tasks and decisions.'], readState: 'keep' },
+    ],
+  },
+  {
+    id: 'library', name: 'VAMK Library', address: 'library@vamk.fi', initials: 'VL', color: '#47706b',
+    preview: 'Your reserved book is ready for collection', time: '7 Aug', account: 'school',
+    folders: ['school', 'services'], archived: true,
+    messages: [
+      { id: 'l1', sender: 'them', author: 'VAMK Library', address: 'library@vamk.fi', topic: 'Reservation available', date: '7 Aug', time: '11:30', body: ['Your reserved book is ready for collection.', 'Please collect it from the main library by 21 August.'], readState: 'read' },
+    ],
+  },
+]
+
+function Avatar({ conversation, size = 'normal' }: { conversation: Conversation; size?: 'normal' | 'small' }) {
+  return <span className={`avatar ${size}`} style={{ backgroundColor: conversation.color }}>{conversation.initials}</span>
+}
+
+function IconButton({ label, children, onClick, active = false, className = '' }: { label: string; children: React.ReactNode; onClick?: () => void; active?: boolean; className?: string }) {
+  return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick}>{children}</button>
+}
+
+function ResizableTextarea({ value, onChange, placeholder, label, initialHeight, maxHeight }: {
+  value: string
+  onChange: React.ChangeEventHandler<HTMLTextAreaElement>
+  placeholder: string
+  label: string
+  initialHeight: number
+  maxHeight: number
+}) {
+  const [height, setHeight] = useState(initialHeight)
+  const startResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    const startY = event.clientY
+    const startHeight = height
+    const move = (moveEvent: PointerEvent) => setHeight(Math.min(maxHeight, Math.max(64, startHeight + startY - moveEvent.clientY)))
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+  }
+  return <div className="resizable-textarea" style={{ height }}>
+    <textarea value={value} onChange={onChange} placeholder={placeholder} aria-label={label} />
+    <button type="button" className="textarea-resize" aria-label="Resize message editor" title="Drag up to expand" onPointerDown={startResize} onDoubleClick={() => setHeight(initialHeight)}><GripHorizontal size={16} /></button>
+  </div>
+}
+
+const unreadCount = (conversation: Conversation) => conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
+
+export default function App() {
+  const [conversations, setConversations] = useState(seedConversations)
+  const [activeFolder, setActiveFolder] = useState<FolderId>('all')
+  const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
+  const [activeId, setActiveId] = useState('antti')
+  const [activeTopic, setActiveTopic] = useState('TCP/IP Course')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [composerText, setComposerText] = useState('')
+  const [newTopic, setNewTopic] = useState(false)
+  const [newSubject, setNewSubject] = useState('')
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [mobilePane, setMobilePane] = useState<'list' | 'conversation'>('list')
+  const [metadataId, setMetadataId] = useState<string | null>(null)
+  const [statusMenuId, setStatusMenuId] = useState<string | null>(null)
+  const [showCopies, setShowCopies] = useState(false)
+  const [sendReview, setSendReview] = useState<SendReview | null>(null)
+  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null)
+  const [pendingSeconds, setPendingSeconds] = useState(0)
+  const [newMailOpen, setNewMailOpen] = useState(false)
+  const [newMail, setNewMail] = useState<NewMailDraft>(emptyNewMail)
+  const [recipientMenuOpen, setRecipientMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [showAllFolders, setShowAllFolders] = useState(false)
+  const [rowMenuId, setRowMenuId] = useState<string | null>(null)
+  const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
+  const [composerDetailsOpen, setComposerDetailsOpen] = useState(false)
+  const [formattingOpen, setFormattingOpen] = useState(false)
+  const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
+  const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean }>({ name: '', iconId: 'folder', addCurrent: true })
+
+  const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0]
+  const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
+  const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
+  const recipientSuggestions = useMemo(() => {
+    const query = newMail.recipientQuery.trim().toLowerCase()
+    if (!query) return []
+    return conversations.filter(conversation => !conversation.spam
+      && !newMail.recipients.some(recipient => recipient.address.toLowerCase() === conversation.address.toLowerCase())
+      && `${conversation.name} ${conversation.address}`.toLowerCase().includes(query)).slice(0, 5)
+  }, [conversations, newMail.recipientQuery, newMail.recipients])
+  const recipientQueryIsValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newMail.recipientQuery.trim())
+
+  const filteredConversations = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase()
+    return conversations
+      .filter(conversation => accountFilter === 'all' || conversation.account === accountFilter)
+      .filter(conversation => activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam)
+      .filter(conversation => {
+        if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
+        if (activeFolder === 'unread') return unreadCount(conversation) > 0
+        return conversation.folders.includes(activeFolder)
+      })
+      .filter(conversation => !normalizedQuery || [conversation.name, conversation.address, conversation.preview, ...conversation.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(normalizedQuery))
+      .sort((a, b) => {
+        const score = (conversation: Conversation) => Number(Boolean(conversation.pinned)) * 100
+          + Number(conversation.folders.includes('important')) * 20
+          + Number(unreadCount(conversation) > 0 && !conversation.muted) * 10
+          - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
+        return score(b) - score(a)
+      })
+  }, [accountFilter, activeFolder, conversations, searchQuery])
+
+  const visibleMessages = activeTopic === 'all'
+    ? activeConversation.messages
+    : activeConversation.messages.filter(message => message.topic === activeTopic)
+
+  const attachments = activeConversation.messages.flatMap(message => (message.attachments ?? []).map(attachment => ({ ...attachment, message })))
+
+  const selectConversation = (id: string) => {
+    const conversation = conversations.find(item => item.id === id)
+    if (!conversation) return
+    setActiveId(id)
+    setActiveTopic(conversation.messages.at(-1)?.topic ?? 'all')
+    setComposerText(conversation.draft ?? '')
+    setNewTopic(false)
+    setFilesOpen(false)
+    setComposerDetailsOpen(false)
+    setFormattingOpen(false)
+    setConversationMenuOpen(false)
+    setRowMenuId(null)
+    setMobilePane('conversation')
+  }
+
+  const updateConversation = (id: string, change: Partial<Conversation>) => {
+    setConversations(items => items.map(item => item.id === id ? { ...item, ...change } : item))
+  }
+
+  const chooseFolder = (folder: FolderId) => {
+    setActiveFolder(folder)
+    setSidebarOpen(false)
+    setRowMenuId(null)
+    setMobilePane('list')
+  }
+
+  const folderCount = (folder: FolderId) => conversations.filter(conversation => {
+    if (conversation.archived || conversation.spam) return false
+    if (accountFilter !== 'all' && conversation.account !== accountFilter) return false
+    if (folder === 'all') return true
+    if (folder === 'unread') return unreadCount(conversation) > 0
+    return conversation.folders.includes(folder) && unreadCount(conversation) > 0
+  }).reduce((sum, conversation) => sum + unreadCount(conversation), 0)
+
+  const changeDraft = (value: string) => {
+    setComposerText(value)
+    updateConversation(activeConversation.id, { draft: value.trim() || undefined })
+  }
+
+  const openNewMail = () => {
+    setNewMail(emptyNewMail)
+    setRecipientMenuOpen(false)
+    setNewMailOpen(true)
+  }
+
+  const selectNewRecipient = (conversation: Conversation) => {
+    setNewMail(draft => ({
+      ...draft,
+      recipients: draft.recipients.some(recipient => recipient.address.toLowerCase() === conversation.address.toLowerCase())
+        ? draft.recipients
+        : [...draft.recipients, { address: conversation.address, name: conversation.name }],
+      recipientQuery: '',
+      account: draft.recipients.length === 0 ? conversation.account : draft.account,
+    }))
+    setRecipientMenuOpen(false)
+  }
+
+  const addTypedRecipient = () => {
+    if (!recipientQueryIsValid) return
+    const address = newMail.recipientQuery.trim().toLowerCase()
+    const existing = conversations.find(conversation => conversation.address.toLowerCase() === address)
+    const fallbackName = address.split('@')[0].split(/[._-]/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join(' ')
+    setNewMail(draft => ({
+      ...draft,
+      recipients: draft.recipients.some(recipient => recipient.address.toLowerCase() === address)
+        ? draft.recipients
+        : [...draft.recipients, { address, name: existing?.name ?? fallbackName }],
+      recipientQuery: '',
+    }))
+    setRecipientMenuOpen(false)
+  }
+
+  const removeRecipient = (address: string) => setNewMail(draft => ({ ...draft, recipients: draft.recipients.filter(recipient => recipient.address !== address) }))
+
+  const openNewFolder = () => {
+    setFolderDraft({ name: '', iconId: 'folder', addCurrent: true })
+    setNewFolderOpen(true)
+  }
+
+  const createFolder = (event: FormEvent) => {
+    event.preventDefault()
+    if (!folderDraft.name.trim()) return
+    const id = `custom-${Date.now()}` as FolderId
+    setCustomFolders(items => [...items, { id, label: folderDraft.name.trim(), iconId: folderDraft.iconId }])
+    if (folderDraft.addCurrent) {
+      setConversations(items => items.map(item => item.id === activeConversation.id ? { ...item, folders: [...item.folders, id] } : item))
+    }
+    setActiveFolder(id)
+    setMobilePane('list')
+    setNewFolderOpen(false)
+  }
+
+  const requestNewMail = (event: FormEvent) => {
+    event.preventDefault()
+    if (newMail.recipients.length === 0 || !newMail.subject.trim() || !newMail.body.trim() || pendingSend) return
+    const address = newMail.recipients.map(recipient => recipient.address).join(', ')
+    const existing = newMail.recipients.length === 1 ? conversations.find(conversation => conversation.address.toLowerCase() === address.toLowerCase()) : undefined
+    const name = existing?.name ?? newMail.recipients.map(recipient => recipient.name).join(', ')
+    const conversationId = existing?.id ?? `contact-${Date.now()}`
+    const template: Conversation = existing ?? {
+      id: conversationId,
+      name,
+      address,
+      initials: name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase(),
+      color: '#655f56',
+      preview: '',
+      time: 'Now',
+      account: newMail.account,
+      folders: ['people'],
+      messages: [],
+    }
+    const message: MailMessage = {
+      id: `local-${Date.now()}`,
+      sender: 'you',
+      author: 'You',
+      address: accounts.find(account => account.id === newMail.account)?.address ?? '',
+      topic: newMail.subject.trim(),
+      date: 'Today',
+      time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
+      body: newMail.body.trim().split('\n').filter(Boolean),
+      delivery: 'waiting',
+    }
+    setSendReview({ source: 'new-mail', conversationId, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients })
+    setNewMailOpen(false)
+  }
+
+  const requestSend = (event: FormEvent) => {
+    event.preventDefault()
+    if (pendingSend || !composerText.trim() || (newTopic && !newSubject.trim())) return
+    const topic = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? 'No subject' : activeTopic
+    const newMessage: MailMessage = {
+      id: `local-${Date.now()}`,
+      sender: 'you',
+      author: 'You',
+      address: accounts.find(account => account.id === activeConversation.account)?.address ?? '',
+      topic,
+      date: 'Today',
+      time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
+      body: composerText.trim().split('\n').filter(Boolean),
+      delivery: 'waiting',
+    }
+    setSendReview({ source: 'composer', conversationId: activeConversation.id, message: newMessage, draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic })
+  }
+
+  const confirmSend = () => {
+    if (!sendReview) return
+    const source = conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate
+    if (!source) return
+    setConversations(items => items.some(item => item.id === sendReview.conversationId)
+      ? items.map(item => item.id === sendReview.conversationId
+        ? { ...item, messages: [...item.messages, sendReview.message], preview: sendReview.draft.trim(), time: 'Now', draft: undefined }
+        : item)
+      : [{ ...source, messages: [sendReview.message], preview: sendReview.draft.trim(), time: 'Now', draft: undefined }, ...items])
+    setPendingSend({ ...sendReview, deadline: Date.now() + 10_000, previousPreview: source.preview, previousTime: source.time })
+    setPendingSeconds(10)
+    setActiveTopic(sendReview.message.topic)
+    setActiveId(sendReview.conversationId)
+    setMobilePane('conversation')
+    setComposerText('')
+    setNewSubject('')
+    setNewTopic(false)
+    setComposerDetailsOpen(false)
+    setFormattingOpen(false)
+    setNewMail(emptyNewMail)
+    setSendReview(null)
+  }
+
+  const undoSend = () => {
+    if (!pendingSend) return
+    setConversations(items => items.map(item => item.id === pendingSend.conversationId
+      ? { ...item, messages: item.messages.filter(message => message.id !== pendingSend.message.id), preview: pendingSend.previousPreview, time: pendingSend.previousTime, draft: pendingSend.draft }
+      : item))
+    if (activeId === pendingSend.conversationId) {
+      setComposerText(pendingSend.draft)
+      setNewTopic(pendingSend.wasNewTopic)
+      setNewSubject(pendingSend.subjectDraft)
+      setActiveTopic(pendingSend.previousTopic)
+      setComposerDetailsOpen(pendingSend.wasNewTopic)
+    }
+    setPendingSend(null)
+  }
+
+  useEffect(() => {
+    if (!pendingSend) {
+      setPendingSeconds(0)
+      return
+    }
+    const tick = () => {
+      const seconds = Math.max(0, Math.ceil((pendingSend.deadline - Date.now()) / 1000))
+      setPendingSeconds(seconds)
+      if (seconds === 0) {
+        setConversations(items => items.map(item => item.id === pendingSend.conversationId
+          ? { ...item, messages: item.messages.map(message => message.id === pendingSend.message.id ? { ...message, delivery: 'sent' } : message) }
+          : item))
+        setPendingSend(null)
+      }
+    }
+    tick()
+    const timer = window.setInterval(tick, 250)
+    return () => window.clearInterval(timer)
+  }, [pendingSend])
+
+  const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) => {
+    setConversations(items => items.map(item => item.id === conversationId
+      ? { ...item, messages: item.messages.map(message => message.id === messageId ? { ...message, readState } : message) }
+      : item))
+    setStatusMenuId(null)
+  }
+
+  const closeSendReview = () => {
+    if (sendReview?.source === 'new-mail') setNewMailOpen(true)
+    setSendReview(null)
+  }
+
+  const toggleSpam = (conversationId: string) => {
+    setConversations(items => items.map(item => item.id === conversationId ? { ...item, spam: !item.spam } : item))
+  }
+
+  const markVisibleRead = () => {
+    const visibleIds = new Set(visibleMessages.filter(message => message.sender === 'them').map(message => message.id))
+    setConversations(items => items.map(item => item.id === activeConversation.id
+      ? { ...item, messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }
+      : item))
+  }
+
+  const account = accounts.find(item => item.id === activeConversation.account)!
+  const activeFolderName = activeFolder === 'archive' ? 'Archive' : activeFolder === 'spam' ? 'Spam' : allFolderItems.find(item => item.id === activeFolder)?.label ?? 'All mail'
+  const visibleUnreadCount = visibleMessages.filter(message => message.sender === 'them' && message.readState !== 'read').length
+  const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
+  const pendingConversation = pendingSend ? conversations.find(conversation => conversation.id === pendingSend.conversationId) : null
+
+  return (
+    <main className={`app-shell pane-${mobilePane}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+      {sidebarOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
+      <aside className={`sidebar${sidebarOpen ? ' open' : ''}${sidebarCollapsed ? ' collapsed' : ''}`}>
+        <div className="brand-row">
+          <span className="brand-mark">K</span>
+          <span className="brand-name">Kern</span>
+          <IconButton label="New message" onClick={openNewMail}><Pencil size={18} /></IconButton>
+          <IconButton className="sidebar-collapse" label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => { if (!sidebarCollapsed) setShowAllFolders(false); setSidebarCollapsed(!sidebarCollapsed) }}>{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</IconButton>
+        </div>
+
+        <label className="account-switcher">
+          <span className="account-stack"><i className="account-dot gmail">G</i><i className="account-dot school">V</i></span>
+          <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? '2 accounts connected' : accounts.find(item => item.id === accountFilter)?.address}</small></span>
+          <ChevronDown size={16} />
+          <select value={accountFilter} onChange={event => setAccountFilter(event.target.value as 'all' | AccountId)} aria-label="Account">
+            <option value="all">All accounts</option>
+            {accounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>
+
+        <nav className="folder-nav" aria-label="Mail folders">
+          {allFolderItems.filter(item => item.id.startsWith('custom-') || showAllFolders || !['services', 'newsletters', 'receipts'].includes(item.id)).map(item => {
+            const Icon = item.icon
+            const count = folderCount(item.id)
+            return (
+              <button key={item.id} title={item.label} className={activeFolder === item.id ? 'selected' : ''} type="button" onClick={() => chooseFolder(item.id)}>
+                <Icon size={18} /><span>{item.label}</span>{count > 0 && <b>{count}</b>}
+              </button>
+            )
+          })}
+          <button className="folder-more" type="button" onClick={() => setShowAllFolders(value => !value)}><Ellipsis size={18} /><span>{showAllFolders ? 'Fewer folders' : 'More folders'}</span><ChevronDown className={showAllFolders ? 'expanded' : ''} size={15} /></button>
+        </nav>
+
+        <div className="sidebar-rule" />
+        <button title="Archive" className={`archive-link${activeFolder === 'archive' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('archive')}>
+          <Archive size={18} /><span>Archive</span>
+        </button>
+        <button title="Spam" className={`spam-link${activeFolder === 'spam' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('spam')}>
+          <ShieldAlert size={18} /><span>Spam</span>
+        </button>
+        {showAllFolders && <button className="add-folder" type="button" onClick={openNewFolder}><FolderPlus size={17} /><span>New folder</span></button>}
+
+        <div className="profile-row">
+          <span className="profile-avatar">EL</span>
+          <span><strong>Emma Laine</strong><small>Settings and accounts</small></span>
+          <Settings size={17} />
+        </div>
+      </aside>
+
+      <section className="conversation-list">
+        <header className="list-header">
+          <div className="list-title-row">
+            <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
+            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length} conversations</span></div>
+          </div>
+          <label className="search-field">
+            <Search size={17} />
+            <input value={searchQuery} onChange={event => setSearchQuery(event.target.value)} placeholder="Search mail" aria-label="Search mail" />
+            {searchQuery && <button type="button" aria-label="Clear search" onClick={() => setSearchQuery('')}><X size={15} /></button>}
+          </label>
+        </header>
+
+        <div className="folder-tabs" aria-label="Quick folders">
+          {(['all', 'important', 'work', 'school'] as FolderId[]).map(id => (
+            <button key={id} type="button" className={activeFolder === id ? 'selected' : ''} onClick={() => chooseFolder(id)}>{allFolderItems.find(item => item.id === id)?.label}</button>
+          ))}
+        </div>
+
+        <div className="conversation-rows">
+          {filteredConversations.length === 0 && (
+            <div className="empty-state"><Search size={22} /><strong>No conversations found</strong><span>Try a different folder or search.</span></div>
+          )}
+          {filteredConversations.map(conversation => {
+            const unread = unreadCount(conversation)
+            const keptForLater = conversation.messages.some(message => message.readState === 'keep')
+            const quiet = Boolean(conversation.muted) || conversation.folders.includes('newsletters')
+            return <article key={conversation.id} className={`conversation-row${activeId === conversation.id ? ' selected' : ''}${unread ? ' unread' : ''}${quiet ? ' quiet' : ''}`} onClick={() => selectConversation(conversation.id)}>
+              <Avatar conversation={conversation} />
+              <div className="conversation-copy">
+                <div className="conversation-name"><strong>{conversation.name}</strong><span>{conversation.time}</span></div>
+                <div className="conversation-preview">
+                  <p>{conversation.draft ? <><b>Draft:</b> {conversation.draft}</> : conversation.preview}</p>
+                  <span className="row-states">
+                    {conversation.muted && <BellOff size={14} />}
+                    {keptForLater && <Clock3 className="keep-state" size={14} aria-label="Kept for later" />}
+                    {conversation.pinned && <Pin size={14} />}
+                    {unread > 0 && <b>{unread}</b>}
+                  </span>
+                </div>
+                {accountFilter === 'all' && <span className={`account-label ${conversation.account}`}>{conversation.account === 'gmail' ? 'Personal' : 'School'}</span>}
+              </div>
+              <div className={`row-actions${rowMenuId === conversation.id ? ' open' : ''}`} onClick={event => event.stopPropagation()}>
+                <IconButton label="Conversation actions" active={rowMenuId === conversation.id} onClick={() => setRowMenuId(rowMenuId === conversation.id ? null : conversation.id)}><Ellipsis size={17} /></IconButton>
+                {rowMenuId === conversation.id && <div className="row-menu">
+                  <button type="button" onClick={() => { updateConversation(conversation.id, { pinned: !conversation.pinned }); setRowMenuId(null) }}>{conversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{conversation.pinned ? 'Unpin' : 'Pin'}</span></button>
+                  <button type="button" onClick={() => { updateConversation(conversation.id, { archived: !conversation.archived }); setRowMenuId(null) }}>{conversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{conversation.archived ? 'Unarchive' : 'Archive'}</span></button>
+                  <button type="button" onClick={() => { toggleSpam(conversation.id); setRowMenuId(null) }}><ShieldAlert size={16} /><span>{conversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+                </div>}
+              </div>
+            </article>
+          })}
+        </div>
+
+        <button className="mobile-compose" type="button" aria-label="New message" onClick={openNewMail}><Pencil size={20} /></button>
+      </section>
+
+      <section className="message-panel">
+        <header className="message-header">
+          <IconButton label="Back to conversations" onClick={() => setMobilePane('list')}><ChevronLeft size={22} /></IconButton>
+          <Avatar conversation={activeConversation} size="small" />
+          <div className="message-person"><strong>{activeConversation.name}</strong><span>{activeConversation.address}</span></div>
+          <div className="message-actions">
+            {visibleUnreadCount > 0 && <button className="mark-topic-read" type="button" onClick={markVisibleRead}><MailCheck size={17} /><span>Mark {visibleUnreadCount} as read</span></button>}
+            <IconButton label="Search this conversation"><Search size={19} /></IconButton>
+            <IconButton label="More actions" active={conversationMenuOpen} onClick={() => setConversationMenuOpen(value => !value)}><Ellipsis size={20} /></IconButton>
+            {conversationMenuOpen && <div className="conversation-menu">
+              <button type="button" onClick={() => { setFilesOpen(value => !value); setConversationMenuOpen(false) }}><Paperclip size={16} /><span>Shared files</span></button>
+              <button type="button" onClick={() => { updateConversation(activeConversation.id, { pinned: !activeConversation.pinned }); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
+              <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
+              <button type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+            </div>}
+          </div>
+        </header>
+
+        <div className="topic-bar">
+          {topics.length > 1 ? <div className="topic-scroll">
+              <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => setActiveTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
+              {topics.map(topic => <button key={topic} className={activeTopic === topic ? 'selected' : ''} type="button" onClick={() => setActiveTopic(topic)}>{topic}</button>)}
+            </div> : <span className="single-topic-title">{topics[0] ?? 'New conversation'}</span>}
+          <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
+        </div>
+
+        <div className="conversation-stage">
+          <div className="message-history">
+            <div className="history-start"><span>{activeTopic === 'all' ? `${topics.length} email topics` : activeTopic}</span></div>
+            {visibleMessages.map((message, index) => {
+              const previous = visibleMessages[index - 1]
+              const showTopic = activeTopic === 'all' && previous?.topic !== message.topic
+              return (
+                <div key={message.id}>
+                  {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
+                  <article className={`message-block ${message.sender}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}`}>
+                    <div className="message-meta">
+                      <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
+                      <div><strong>{message.author}</strong><span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting to send' : ''}</span></div>
+                      <div className="message-inline-actions">
+                        {message.sender === 'them' && (
+                          <button className={`read-status ${message.readState ?? 'read'}`} type="button" onClick={() => setStatusMenuId(statusMenuId === message.id ? null : message.id)}>
+                            {message.readState === 'keep' ? <Clock3 size={14} /> : message.readState === 'unread' ? <Circle size={14} /> : <CircleCheck size={14} />}
+                            <span>{message.readState === 'keep' ? 'Keep for later' : message.readState === 'unread' ? 'Unread' : 'Read'}</span>
+                          </button>
+                        )}
+                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply"><Reply size={16} /></button>}
+                        <IconButton label="Message details" active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Ellipsis size={18} /></IconButton>
+                      </div>
+                    </div>
+                    {statusMenuId === message.id && (
+                      <div className="read-status-menu">
+                        <button type="button" onClick={() => setMessageReadState(activeConversation.id, message.id, 'read')}><CircleCheck size={16} /><span><strong>Read</strong><small>Remove it from unread mail</small></span></button>
+                        <button type="button" onClick={() => setMessageReadState(activeConversation.id, message.id, 'unread')}><Circle size={16} /><span><strong>Unread</strong><small>Leave it in the unread folder</small></span></button>
+                        <button type="button" onClick={() => setMessageReadState(activeConversation.id, message.id, 'keep')}><Clock3 size={16} /><span><strong>Keep for later</strong><small>Reviewed, but still needs attention</small></span></button>
+                      </div>
+                    )}
+                    <div className="message-body">
+                      {message.body.map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}
+                      {message.attachments?.map(attachment => (
+                        <button className="attachment-card" type="button" key={attachment.name}>
+                          <span className="file-icon">{attachment.type === 'image' ? <ImageIcon size={20} /> : <FileText size={20} />}</span>
+                          <span><strong>{attachment.name}</strong><small>{attachment.size} · {attachment.type === 'pdf' ? 'PDF document' : attachment.type}</small></span>
+                          <Download size={17} />
+                        </button>
+                      ))}
+                    </div>
+                    {metadataId === message.id && (
+                      <div className="metadata-panel">
+                        <div><span>From</span><strong>{message.author} &lt;{message.address}&gt;</strong></div>
+                        <div><span>To</span><strong>{message.sender === 'you' ? activeConversation.address : account.address}</strong></div>
+                        <div><span>Subject</span><strong>{message.topic}</strong></div>
+                        <div><span>Account</span><strong>{account.name} · Gmail API</strong></div>
+                        <button type="button"><Info size={15} /> Show original</button>
+                      </div>
+                    )}
+                  </article>
+                </div>
+              )
+            })}
+          </div>
+
+          {filesOpen && (
+            <aside className="files-panel">
+              <div className="files-header"><strong>Shared content</strong><IconButton label="Close files" onClick={() => setFilesOpen(false)}><X size={18} /></IconButton></div>
+              <div className="file-tabs"><button className="selected" type="button">Files</button><button type="button">Images</button><button type="button">Links</button></div>
+              <div className="file-list">
+                {attachments.length === 0 && <div className="files-empty"><Paperclip size={22} /><span>No files in this conversation</span></div>}
+                {attachments.map(item => (
+                  <button key={`${item.message.id}-${item.name}`} type="button">
+                    <span className="file-icon">{item.type === 'image' ? <ImageIcon size={19} /> : <FileText size={19} />}</span>
+                    <span><strong>{item.name}</strong><small>{item.size} · {item.message.date}</small><small>From {item.message.author}</small></span>
+                  </button>
+                ))}
+              </div>
+            </aside>
+          )}
+        </div>
+
+        <form className="composer" onSubmit={requestSend}>
+          <div className="composer-context">
+            <span><Reply size={14} /><strong>{newTopic ? 'New topic for' : 'Reply to'} {activeConversation.name}</strong><i>{newTopic ? newSubject || 'Add a subject' : activeTopic === 'all' ? topics.at(-1) : activeTopic}</i></span>
+            <button type="button" onClick={() => { setComposerDetailsOpen(value => !value); if (composerDetailsOpen) setShowCopies(false) }}>Details <ChevronDown className={composerDetailsOpen ? 'expanded' : ''} size={14} /></button>
+          </div>
+          {(composerDetailsOpen || newTopic || showCopies) && <div className="composer-envelope">
+            <div className="composer-recipient-row">
+              <span className="field-label">To</span>
+              <span className="recipient-mini" style={{ backgroundColor: activeConversation.color }}>{activeConversation.initials}</span>
+              <span className="recipient-value"><strong>{activeConversation.name}</strong><small>{activeConversation.address}</small></span>
+              <button className="copy-toggle" type="button" onClick={() => setShowCopies(value => !value)}>Cc / Bcc</button>
+            </div>
+            {showCopies && (
+              <div className="copy-fields">
+                <label><span>Cc</span><input placeholder="Add recipients" /></label>
+                <label><span>Bcc</span><input placeholder="Add recipients" /></label>
+              </div>
+            )}
+            <div className="composer-subject-row">
+              <span className="field-label">Subject</span>
+              {newTopic
+                ? <input autoFocus value={newSubject} onChange={event => setNewSubject(event.target.value)} placeholder="Enter a subject" aria-label="New subject" />
+                : <strong>{activeTopic === 'all' ? topics.at(-1) : activeTopic}</strong>}
+              <button type="button" onClick={() => { setNewTopic(value => !value); setNewSubject('') }}>{newTopic ? 'Use current topic' : 'New topic'}</button>
+            </div>
+            <div className="composer-options"><button className="reply-mode" type="button"><ReplyAll size={15} /><span>Reply all</span><ChevronDown size={14} /></button></div>
+          </div>}
+          {formattingOpen && <div className="composer-formatbar">
+            <div>
+              <IconButton label="Bold"><Bold size={17} /></IconButton>
+              <IconButton label="Italic"><Italic size={17} /></IconButton>
+              <IconButton label="Add link"><Link size={17} /></IconButton>
+            </div>
+          </div>}
+          <ResizableTextarea value={composerText} onChange={event => changeDraft(event.target.value)} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} />
+          <div className="composer-toolbar">
+            <div className="attachment-actions">
+              <button type="button"><Paperclip size={17} /><span>Attach file</span></button>
+              <button type="button" className={formattingOpen ? 'active' : ''} onClick={() => setFormattingOpen(value => !value)}><Bold size={16} /><span>Format</span></button>
+            </div>
+            <div className="send-controls">
+              <label className="sending-account">
+                <i style={{ backgroundColor: account.color }}>{account.letter}</i><span>{account.name}</span><ChevronDown size={14} />
+                <select aria-label="Sending account" defaultValue={account.id}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
+              </label>
+              <button className="send-button" type="submit" disabled={Boolean(pendingSend) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      {newFolderOpen && (
+        <div className="modal-backdrop" role="presentation">
+          <form className="new-folder-dialog" onSubmit={createFolder}>
+            <header><div><h2>New folder</h2><p>Create a filtered place for conversations.</p></div><IconButton label="Close new folder" onClick={() => setNewFolderOpen(false)}><X size={19} /></IconButton></header>
+            <label className="folder-name-field"><span>Name</span><input autoFocus value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
+            <fieldset className="folder-icon-picker">
+              <legend>Icon</legend>
+              {folderIconOptions.map(option => {
+                const Icon = option.icon
+                return <button key={option.id} className={folderDraft.iconId === option.id ? 'selected' : ''} type="button" title={option.label} aria-label={option.label} onClick={() => setFolderDraft(draft => ({ ...draft, iconId: option.id }))}><Icon size={19} /></button>
+              })}
+            </fieldset>
+            <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>
+            <footer><button className="secondary-button" type="button" onClick={() => setNewFolderOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraft.name.trim()}><FolderPlus size={16} /> Create folder</button></footer>
+          </form>
+        </div>
+      )}
+
+      {newMailOpen && (
+        <div className="modal-backdrop" role="presentation">
+          <form className="new-mail-dialog" onSubmit={requestNewMail}>
+            <header>
+              <div><h2>New email</h2><p>Add an address or select a recent contact.</p></div>
+              <IconButton label="Close new email" onClick={() => setNewMailOpen(false)}><X size={19} /></IconButton>
+            </header>
+            <div className="new-mail-fields">
+              <div className="new-recipient-field">
+                <label htmlFor="new-mail-recipient">To</label>
+                <div className="recipient-input-shell">
+                  <AtSign size={17} />
+                  <div className="recipient-entry">
+                    {newMail.recipients.map(recipient => <span className="recipient-chip" key={recipient.address}><strong>{recipient.name}</strong><small>{recipient.address}</small><button type="button" aria-label={`Remove ${recipient.name}`} onClick={() => removeRecipient(recipient.address)}><X size={13} /></button></span>)}
+                    <input
+                      id="new-mail-recipient"
+                      autoFocus
+                      value={newMail.recipientQuery}
+                      onChange={event => { const value = event.target.value; setNewMail(draft => ({ ...draft, recipientQuery: value })); setRecipientMenuOpen(Boolean(value.trim())) }}
+                      onBlur={() => window.setTimeout(() => setRecipientMenuOpen(false), 100)}
+                      onKeyDown={event => { if ((event.key === 'Enter' || event.key === ',') && recipientQueryIsValid) { event.preventDefault(); addTypedRecipient() } }}
+                      placeholder={newMail.recipients.length ? 'Add another recipient' : 'Name or email address'}
+                      aria-label="Recipient"
+                    />
+                  </div>
+                </div>
+                {recipientMenuOpen && Boolean(newMail.recipientQuery.trim()) && (
+                  <div className="recipient-suggestions">
+                    {recipientSuggestions.map(conversation => (
+                      <button key={conversation.id} type="button" onMouseDown={event => event.preventDefault()} onClick={() => selectNewRecipient(conversation)}>
+                        <Avatar conversation={conversation} size="small" />
+                        <span><strong>{conversation.name}</strong><small>{conversation.address}</small></span>
+                        <span className={`account-label ${conversation.account}`}>{conversation.account === 'gmail' ? 'Personal' : 'School'}</span>
+                      </button>
+                    ))}
+                    {recipientQueryIsValid
+                      ? <button className="address-check valid" type="button" onMouseDown={event => event.preventDefault()} onClick={addTypedRecipient}><Check size={16} /><span>Add {newMail.recipientQuery.trim()}</span></button>
+                      : recipientSuggestions.length === 0 && <div className="address-check"><Info size={16} /><span>Enter a complete email address.</span></div>}
+                  </div>
+                )}
+              </div>
+              <label className="new-subject-field"><span>Subject</span><input value={newMail.subject} onChange={event => setNewMail(draft => ({ ...draft, subject: event.target.value }))} placeholder="Email subject" /></label>
+            </div>
+            <div className="new-mail-formatbar">
+              <IconButton label="Bold"><Bold size={17} /></IconButton>
+              <IconButton label="Italic"><Italic size={17} /></IconButton>
+              <IconButton label="Add link"><Link size={17} /></IconButton>
+              <span />
+              <button type="button"><Paperclip size={16} /> Attach file</button>
+            </div>
+            <ResizableTextarea value={newMail.body} onChange={event => setNewMail(draft => ({ ...draft, body: event.target.value }))} placeholder="Write your email…" label="Email message" initialHeight={210} maxHeight={360} />
+            <footer>
+              <label className="sending-account">
+                <i style={{ backgroundColor: accounts.find(item => item.id === newMail.account)?.color }}>{accounts.find(item => item.id === newMail.account)?.letter}</i>
+                <span>{accounts.find(item => item.id === newMail.account)?.name}</span><ChevronDown size={14} />
+                <select aria-label="Sending account" value={newMail.account} onChange={event => setNewMail(draft => ({ ...draft, account: event.target.value as AccountId }))}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
+              </label>
+              <div><button className="secondary-button" type="button" onClick={() => setNewMailOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={newMail.recipients.length === 0 || !newMail.subject.trim() || !newMail.body.trim() || Boolean(pendingSend)}><Send size={16} /> Review email</button></div>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {sendReview && reviewConversation && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="send-review" role="dialog" aria-modal="true" aria-labelledby="send-review-title">
+            <header>
+              <div><h2 id="send-review-title">Review email</h2><p>Check the recipient and content before sending.</p></div>
+              <IconButton label="Close review" onClick={closeSendReview}><X size={19} /></IconButton>
+            </header>
+            <div className="review-addresses">
+              <div><span>From</span><strong>{sendReview.message.address}</strong></div>
+              <div><span>To</span><strong>{sendReview.recipients?.map(recipient => `${recipient.name} <${recipient.address}>`).join(', ') ?? `${reviewConversation.name} <${reviewConversation.address}>`}</strong></div>
+              <div><span>Subject</span><strong>{sendReview.message.topic}</strong></div>
+            </div>
+            <div className="review-message">
+              {sendReview.message.body.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+            </div>
+            <footer>
+              <span><RotateCcw size={15} /> You can undo for 10 seconds after sending.</span>
+              <div><button className="secondary-button" type="button" onClick={closeSendReview}>Continue editing</button><button className="confirm-send" type="button" onClick={confirmSend}><Send size={16} /> Send email</button></div>
+            </footer>
+          </section>
+        </div>
+      )}
+
+      {pendingSend && pendingConversation && (
+        <div className="undo-send" role="status">
+          <span className="undo-icon"><Clock3 size={18} /></span>
+          <span><strong>Sending to {pendingConversation.name} in {pendingSeconds}s</strong><small>{pendingSend.message.topic}</small></span>
+          <button type="button" onClick={undoSend}><RotateCcw size={16} /> Undo</button>
+        </div>
+      )}
+    </main>
+  )
+}
