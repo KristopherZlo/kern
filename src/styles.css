@@ -22,6 +22,8 @@
   --amber: #9a6a22;
   --amber-soft: #f5ecda;
   --danger: #9b342a;
+  --on-accent: #fff;
+  --scrim: rgb(27 31 28 / 46%);
 }
 
 * {
@@ -525,6 +527,20 @@ select:focus-visible {
   border-bottom: 1px solid #eeeae5;
   cursor: pointer;
   transition: background-color 120ms ease;
+}
+
+.app-shell.density-compact .conversation-row {
+  min-height: 70px;
+  padding-top: 9px;
+  padding-bottom: 8px;
+}
+
+.app-shell.hide-conversation-previews .conversation-preview p {
+  display: none;
+}
+
+.app-shell.hide-conversation-previews .conversation-row {
+  min-height: 61px;
 }
 
 .conversation-row:hover {
@@ -2019,7 +2035,7 @@ input[aria-invalid='true'] {
   display: grid;
   padding: 20px;
   place-items: center;
-  background: rgb(27 31 28 / 46%);
+  background: var(--scrim);
 }
 
 .new-folder-dialog {
@@ -2113,13 +2129,187 @@ input[aria-invalid='true'] {
 }
 
 .account-dialog {
-  width: min(660px, 100%);
+  width: min(780px, 100%);
   max-height: calc(100vh - 40px);
   overflow-y: auto;
   border: 1px solid #bfc3bc;
   border-radius: 10px;
   background: #fffefa;
   box-shadow: 0 7px 18px rgb(31 36 32 / 17%);
+}
+
+.settings-layout {
+  display: grid;
+  min-height: min(510px, calc(100vh - 170px));
+  grid-template-columns: 158px minmax(0, 1fr);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 9px;
+  border-right: 1px solid var(--line);
+  background: var(--surface-warm);
+}
+
+.settings-nav button {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-nav button:hover {
+  color: var(--ink);
+  background: var(--surface-warm);
+}
+
+.settings-nav button.selected {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.settings-content {
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 20px 24px;
+}
+
+.settings-section + .settings-section {
+  margin-top: 24px;
+  padding-top: 19px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-section > header {
+  margin-bottom: 14px;
+}
+
+.settings-section h3,
+.settings-section p {
+  margin: 0;
+}
+
+.settings-section h3 {
+  font-size: 14px;
+}
+
+.settings-section > header p {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.settings-preference {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(220px, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-preference > span {
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.settings-choice {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-warm);
+}
+
+.settings-choice button {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-choice button.selected {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(31 36 32 / 12%);
+}
+
+.settings-toggle,
+.settings-information {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-toggle strong,
+.settings-toggle small,
+.settings-information strong,
+.settings-information small {
+  display: block;
+}
+
+.settings-toggle strong,
+.settings-information strong {
+  font-size: 11.5px;
+}
+
+.settings-toggle small,
+.settings-information small {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.settings-toggle input {
+  width: 34px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.settings-information {
+  grid-template-columns: 22px minmax(0, 1fr);
+}
+
+.settings-information > svg {
+  color: var(--muted);
+}
+
+.settings-note {
+  margin-top: 12px !important;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  background: var(--surface-warm);
+}
+
+.account-settings-section .account-list {
+  padding: 0;
 }
 
 .original-dialog {
@@ -2231,6 +2421,12 @@ input[aria-invalid='true'] {
   border-top: 1px solid var(--line);
 }
 
+.settings-section .notification-setting {
+  margin: 0;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+}
+
 .notification-setting > span {
   display: grid;
   width: 32px;
@@ -2280,6 +2476,11 @@ input[aria-invalid='true'] {
 .session-settings {
   margin: 0 18px 12px;
   border-top: 1px solid var(--line);
+}
+
+.settings-section .session-settings {
+  margin: 0;
+  border-top: 0;
 }
 
 .session-settings summary {
@@ -3351,6 +3552,174 @@ input[aria-invalid='true'] {
   scrollbar-width: thin;
 }
 
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  color: #e6e9e4;
+  background: #151815;
+  --ink: #e6e9e4;
+  --muted: #abb2aa;
+  --faint: #818a82;
+  --line: #343b36;
+  --line-strong: #465049;
+  --canvas: #151815;
+  --surface: #1b1f1c;
+  --surface-warm: #181c19;
+  --sidebar: #101411;
+  --sidebar-muted: #9da69e;
+  --accent: #d4775a;
+  --accent-hover: #e08769;
+  --accent-soft: #3b2721;
+  --green: #75a696;
+  --green-soft: #22342d;
+  --amber: #d5a659;
+  --amber-soft: #392e1d;
+  --danger: #e08378;
+  --scrim: rgb(3 5 4 / 68%);
+}
+
+:root[data-theme='dark'] body,
+:root[data-theme='dark'] #root {
+  background: var(--canvas);
+}
+
+:root[data-theme='dark'] .message-header,
+:root[data-theme='dark'] .topic-bar,
+:root[data-theme='dark'] .composer,
+:root[data-theme='dark'] .files-panel,
+:root[data-theme='dark'] .row-actions,
+:root[data-theme='dark'] .row-menu,
+:root[data-theme='dark'] .conversation-menu,
+:root[data-theme='dark'] .metadata-panel .message-actions button,
+:root[data-theme='dark'] .rich-editor-input,
+:root[data-theme='dark'] .composer-subject-row input,
+:root[data-theme='dark'] .copy-fields input,
+:root[data-theme='dark'] .new-mail-dialog .rich-editor-input,
+:root[data-theme='dark'] .secondary-button,
+:root[data-theme='dark'] .notification-setting > button,
+:root[data-theme='dark'] .account-item-actions > button:not(.icon-button),
+:root[data-theme='dark'] .folder-name-field input,
+:root[data-theme='dark'] .folder-icon-picker button,
+:root[data-theme='dark'] .folder-rule-row select,
+:root[data-theme='dark'] .folder-rule-row input,
+:root[data-theme='dark'] .account-signature-editor textarea {
+  color: var(--ink);
+  background: var(--surface);
+}
+
+:root[data-theme='dark'] .new-folder-dialog,
+:root[data-theme='dark'] .folder-manager,
+:root[data-theme='dark'] .account-dialog,
+:root[data-theme='dark'] .original-dialog,
+:root[data-theme='dark'] .new-mail-dialog,
+:root[data-theme='dark'] .send-review {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 7px 18px rgb(0 0 0 / 32%);
+}
+
+:root[data-theme='dark'] .folder-manager > footer,
+:root[data-theme='dark'] .original-dialog > footer,
+:root[data-theme='dark'] .account-dialog > footer,
+:root[data-theme='dark'] .new-folder-dialog > footer,
+:root[data-theme='dark'] .new-mail-dialog > footer,
+:root[data-theme='dark'] .send-review > footer,
+:root[data-theme='dark'] .review-addresses,
+:root[data-theme='dark'] .composer-envelope {
+  background: var(--surface-warm);
+}
+
+:root[data-theme='dark'] .message-history {
+  background-color: #151815;
+  background-image: none;
+}
+
+:root[data-theme='dark'] .message-block.them {
+  border-color: var(--line);
+  background: #1f2420;
+}
+
+:root[data-theme='dark'] .message-block.you {
+  border-color: #463830;
+  background: #27211e;
+}
+
+:root[data-theme='dark'] .message-block.sending {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+
+:root[data-theme='dark'] .message-block.failed {
+  border-color: var(--danger);
+  background: #35211f;
+}
+
+:root[data-theme='dark'] .conversation-row,
+:root[data-theme='dark'] .conversation-row.quiet:not(.selected) {
+  border-bottom-color: var(--line);
+  background: transparent;
+}
+
+:root[data-theme='dark'] .conversation-row:hover,
+:root[data-theme='dark'] .folder-manager-list label:hover,
+:root[data-theme='dark'] .file-list-item:hover,
+:root[data-theme='dark'] .icon-button:hover,
+:root[data-theme='dark'] .rich-editor-toolbar > button:hover,
+:root[data-theme='dark'] .attachment-actions button:hover,
+:root[data-theme='dark'] .row-menu button:hover,
+:root[data-theme='dark'] .conversation-menu button:hover,
+:root[data-theme='dark'] .secondary-button:hover,
+:root[data-theme='dark'] .notification-setting > button:hover,
+:root[data-theme='dark'] .account-item-actions > button:not(.icon-button):hover {
+  background: #252b26;
+}
+
+:root[data-theme='dark'] .conversation-row.selected {
+  background: #30231f;
+}
+
+:root[data-theme='dark'] .search-field,
+:root[data-theme='dark'] .metadata-panel,
+:root[data-theme='dark'] .composer-attachments > span,
+:root[data-theme='dark'] .review-attachments > span,
+:root[data-theme='dark'] .folder-rule-empty,
+:root[data-theme='dark'] .settings-note,
+:root[data-theme='dark'] .original-dialog pre {
+  color: var(--ink);
+  background: #202420;
+}
+
+:root[data-theme='dark'] .account-label,
+:root[data-theme='dark'] .recipient-chip {
+  border-color: #43574d;
+  color: #9fc5b7;
+  background: #22342d;
+}
+
+:root[data-theme='dark'] .notification-setting > span {
+  background: #252b26;
+}
+
+:root[data-theme='dark'] .default-account,
+:root[data-theme='dark'] .account-notice {
+  border-color: #43574d;
+  background: var(--green-soft);
+}
+
+:root[data-theme='dark'] .account-guard {
+  color: #d6b980;
+  background: var(--amber-soft);
+}
+
+:root[data-theme='dark'] input,
+:root[data-theme='dark'] textarea,
+:root[data-theme='dark'] select {
+  color: var(--ink);
+}
+
+:root[data-theme='dark'] * {
+  scrollbar-color: #465049 transparent;
+}
+
 @media (min-width: 1181px) {
   .app-shell.sidebar-collapsed {
     grid-template-columns: 64px 348px minmax(470px, 1fr);
@@ -3646,6 +4015,37 @@ input[aria-invalid='true'] {
   .account-dialog {
     max-height: calc(100vh - 20px);
     overflow-y: auto;
+  }
+
+  .settings-dialog {
+    overflow: hidden;
+  }
+
+  .settings-layout {
+    min-height: 0;
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 7px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .settings-nav button {
+    flex: 0 0 auto;
+  }
+
+  .settings-content {
+    padding: 15px 14px 20px;
+  }
+
+  .settings-preference {
+    grid-template-columns: 1fr;
+    gap: 7px;
   }
 
   .original-dialog {

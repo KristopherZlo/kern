@@ -167,6 +167,26 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; letter: string; color: string }
 type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
+type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
+type ThemePreference = 'system' | 'light' | 'dark'
+type DensityPreference = 'compact' | 'comfortable'
+
+const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
+  try {
+    const value = window.localStorage.getItem(key) as T | null
+    return value && allowed.includes(value) ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+
+const storePreference = (key: string, value: string) => {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // The interface still works when browser storage is unavailable.
+  }
+}
 
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail', attachments: [] }
 
@@ -843,11 +863,14 @@ export default function App() {
   const [folderManagerOpen, setFolderManagerOpen] = useState(false)
   const [folderSelection, setFolderSelection] = useState<FolderId[]>([])
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => readPreference('kern-theme', ['system', 'light', 'dark'], 'system'))
+  const [densityPreference, setDensityPreference] = useState<DensityPreference>(() => readPreference('kern-density', ['compact', 'comfortable'], 'compact'))
+  const [showConversationPreviews, setShowConversationPreviews] = useState(() => readPreference('kern-previews', ['show', 'hide'], 'show') === 'show')
   const [accountAction, setAccountAction] = useState<string | null>(null)
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
   const [pushStatus, setPushStatus] = useState<PushStatus>('checking')
   const [pushAction, setPushAction] = useState(false)
-  const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false)
   const [sessionAction, setSessionAction] = useState<string | null>(null)
   const [signatureAccountId, setSignatureAccountId] = useState<AccountId | null>(null)
   const [signatureDraft, setSignatureDraft] = useState('')
@@ -901,10 +924,27 @@ export default function App() {
   const sessionsQuery = useQuery({
     queryKey: ['device-sessions'],
     queryFn: mailApi.sessions,
-    enabled: accountSettingsOpen && sessionSettingsOpen && !mailboxQuery.data?.offline,
+    enabled: accountSettingsOpen && settingsSection === 'security' && !mailboxQuery.data?.offline,
     retry: false,
     refetchOnWindowFocus: false,
   })
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const applyTheme = () => {
+      const theme = themePreference === 'system' ? media.matches ? 'dark' : 'light' : themePreference
+      document.documentElement.dataset.theme = theme
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#151815' : '#f3f1ec')
+    }
+    applyTheme()
+    if (themePreference !== 'system') return
+    media.addEventListener('change', applyTheme)
+    return () => media.removeEventListener('change', applyTheme)
+  }, [themePreference])
+
+  useEffect(() => storePreference('kern-theme', themePreference), [themePreference])
+  useEffect(() => storePreference('kern-density', densityPreference), [densityPreference])
+  useEffect(() => storePreference('kern-previews', showConversationPreviews ? 'show' : 'hide'), [showConversationPreviews])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
@@ -919,6 +959,7 @@ export default function App() {
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
     if (result === 'connected') {
       setAccountNotice('The Google account is connected. Synchronization has started.')
+      setSettingsSection('accounts')
       setAccountSettingsOpen(true)
       return
     }
@@ -2092,7 +2133,7 @@ export default function App() {
   }
 
   return (
-    <main className={`app-shell pane-${mobilePane}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+    <main className={`app-shell pane-${mobilePane}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${densityPreference === 'compact' ? ' density-compact' : ''}${showConversationPreviews ? '' : ' hide-conversation-previews'}`}>
       {sidebarOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar${sidebarOpen ? ' open' : ''}${sidebarCollapsed ? ' collapsed' : ''}`}>
         <div className="brand-row">
@@ -2419,59 +2460,105 @@ export default function App() {
 
       {accountSettingsOpen && (
         <div className="modal-backdrop" role="presentation">
-          <section className="account-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
+          <section className="account-dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
             <header>
-              <div><h2 id="account-dialog-title">Email accounts</h2><p>Manage synchronization and the sending account.</p></div>
-              <IconButton label="Close account settings" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}><X size={19} /></IconButton>
+              <div><h2 id="account-dialog-title">Settings</h2><p>Control the interface, accounts, notifications, and privacy.</p></div>
+              <IconButton label="Close settings" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}><X size={19} /></IconButton>
             </header>
-            <div className="account-list">
-              {accounts.map(account => (
-                <div className="account-entry" key={account.id}>
-                  <article className="account-item">
-                    <i style={{ backgroundColor: account.color }}>{account.letter}</i>
-                    <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : formatSyncTime(account.lastSyncAt)}</small></div>
-                    <div className="account-item-actions">
-                      {account.defaultSender
-                        ? <span className="default-account"><Check size={14} /> Default sender</span>
-                        : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
-                      <button type="button" disabled={Boolean(accountAction)} onClick={() => editAccountSignature(account)}><Pencil size={14} /> Signature</button>
-                      <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
-                      <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => void disconnectAccount(account)}><Trash2 size={17} /></IconButton>
+            <div className="settings-layout">
+              <nav className="settings-nav" aria-label="Settings sections">
+                <button className={settingsSection === 'appearance' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('appearance')}><Settings size={16} /> Appearance</button>
+                <button className={settingsSection === 'accounts' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('accounts')}><AtSign size={16} /> Accounts</button>
+                <button className={settingsSection === 'notifications' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('notifications')}><Bell size={16} /> Notifications</button>
+                <button className={settingsSection === 'security' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('security')}><ShieldAlert size={16} /> Privacy</button>
+              </nav>
+              <div className="settings-content">
+                {settingsSection === 'appearance' && <>
+                  <section className="settings-section">
+                    <header><h3>Appearance</h3><p>These preferences apply to this browser.</p></header>
+                    <div className="settings-preference"><span>Theme</span><div className="settings-choice" role="group" aria-label="Theme">
+                      {(['system', 'light', 'dark'] as ThemePreference[]).map(theme => <button className={themePreference === theme ? 'selected' : ''} type="button" aria-pressed={themePreference === theme} key={theme} onClick={() => setThemePreference(theme)}>{theme === 'system' ? 'System' : theme === 'light' ? 'Light' : 'Dark'}</button>)}
+                    </div></div>
+                    <div className="settings-preference"><span>Conversation density</span><div className="settings-choice" role="group" aria-label="Conversation density">
+                      {(['compact', 'comfortable'] as DensityPreference[]).map(density => <button className={densityPreference === density ? 'selected' : ''} type="button" aria-pressed={densityPreference === density} key={density} onClick={() => setDensityPreference(density)}>{density === 'compact' ? 'Compact' : 'Comfortable'}</button>)}
+                    </div></div>
+                    <label className="settings-toggle"><span><strong>Message previews</strong><small>Show the latest message under each conversation.</small></span><input type="checkbox" checked={showConversationPreviews} onChange={event => setShowConversationPreviews(event.target.checked)} /></label>
+                  </section>
+                  <section className="settings-section">
+                    <header><h3>Reading and sending</h3><p>Kern keeps important email actions explicit.</p></header>
+                    <div className="settings-information"><MailCheck size={17} /><span><strong>Manual read state</strong><small>Opening a conversation does not mark all messages as read.</small></span></div>
+                    <div className="settings-information"><RotateCcw size={17} /><span><strong>Safe sending</strong><small>Every email has a review step and a 10-second undo period.</small></span></div>
+                  </section>
+                </>}
+
+                {settingsSection === 'accounts' && <section className="settings-section account-settings-section">
+                  <header><h3>Email accounts</h3><p>Manage synchronization, signatures, and the default sender.</p></header>
+                  <div className="account-list">
+                    {accounts.map(account => (
+                      <div className="account-entry" key={account.id}>
+                        <article className="account-item">
+                          <i style={{ backgroundColor: account.color }}>{account.letter}</i>
+                          <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : formatSyncTime(account.lastSyncAt)}</small></div>
+                          <div className="account-item-actions">
+                            {account.defaultSender
+                              ? <span className="default-account"><Check size={14} /> Default sender</span>
+                              : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
+                            <button type="button" disabled={Boolean(accountAction)} onClick={() => editAccountSignature(account)}><Pencil size={14} /> Signature</button>
+                            <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
+                            <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => void disconnectAccount(account)}><Trash2 size={17} /></IconButton>
+                          </div>
+                        </article>
+                        {signatureAccountId === account.id && <div className="account-signature-editor">
+                          <label><span>Sending signature</span><textarea autoFocus maxLength={10_000} value={signatureDraft} onChange={event => setSignatureDraft(event.target.value)} placeholder="Name, role, and contact details" /></label>
+                          <small>The signature appears in the send review. Kern keeps it outside the draft.</small>
+                          <div><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => setSignatureAccountId(null)}>Cancel</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={() => void saveAccountSignature()}>Save signature</button></div>
+                        </div>}
+                      </div>
+                    ))}
+                  </div>
+                  {accounts.length === 1 && <p className="account-guard"><Info size={15} /> Keep this account connected so that you can sign in again.</p>}
+                  {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
+                </section>}
+
+                {settingsSection === 'notifications' && <section className="settings-section">
+                  <header><h3>Notifications</h3><p>Receive new mail alerts on this device.</p></header>
+                  <div className="notification-setting" aria-label="New mail notifications">
+                    <span>{pushStatus === 'enabled' ? <Bell size={17} /> : <BellOff size={17} />}</span>
+                    <div><strong>Browser notifications</strong><small>{pushStatusText[pushStatus]}</small></div>
+                    {pushStatus === 'enabled'
+                      ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void disablePushNotifications()}>{pushAction ? 'Saving…' : 'Turn off'}</button>
+                      : pushStatus === 'disabled'
+                        ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void enablePushNotifications()}>{pushAction ? 'Enabling…' : 'Enable'}</button>
+                        : null}
+                  </div>
+                  <div className="settings-information"><BellOff size={17} /><span><strong>Muted conversations</strong><small>Muted mail stays visible, but it does not create a new mail alert.</small></span></div>
+                  {pushStatus === 'unavailable' && <p className="settings-note">Notifications are not configured on this server. Mail still updates while Kern is open.</p>}
+                </section>}
+
+                {settingsSection === 'security' && <>
+                  <section className="settings-section">
+                    <header><h3>Privacy</h3><p>Control external content and signed-in devices.</p></header>
+                    <div className="settings-information"><ShieldAlert size={17} /><span><strong>Remote images</strong><small>Kern blocks remote email images until you choose to load them.</small></span></div>
+                  </section>
+                  <section className="settings-section">
+                    <header><h3>Active sessions</h3><p>Sign out a device that you no longer use.</p></header>
+                    <div className="session-settings">
+                      {mailboxQuery.data?.offline
+                        ? <p>Connect to manage signed-in devices.</p>
+                        : sessionsQuery.isLoading
+                          ? <p>Loading sessions…</p>
+                          : sessionsQuery.isError
+                            ? <p>Sessions are unavailable.</p>
+                            : sessionsQuery.data?.map(session => <div className="session-row" key={session.id}>
+                              <span><strong>{session.deviceName}</strong><small>{formatSessionTime(session.createdAt)}{session.current ? ' · This device' : ''}</small></span>
+                              <button type="button" disabled={Boolean(sessionAction)} onClick={() => void revokeDeviceSession(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
+                            </div>)}
                     </div>
-                  </article>
-                  {signatureAccountId === account.id && <div className="account-signature-editor">
-                    <label><span>Sending signature</span><textarea autoFocus maxLength={10_000} value={signatureDraft} onChange={event => setSignatureDraft(event.target.value)} placeholder="Name, role, and contact details" /></label>
-                    <small>The signature appears in the send review. Kern keeps it outside the draft.</small>
-                    <div><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => setSignatureAccountId(null)}>Cancel</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={() => void saveAccountSignature()}>Save signature</button></div>
-                  </div>}
-                </div>
-              ))}
+                  </section>
+                </>}
+              </div>
             </div>
-            <section className="notification-setting" aria-label="New mail notifications">
-              <span>{pushStatus === 'enabled' ? <Bell size={17} /> : <BellOff size={17} />}</span>
-              <div><strong>New mail notifications</strong><small>{pushStatusText[pushStatus]}</small></div>
-              {pushStatus === 'enabled'
-                ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void disablePushNotifications()}>{pushAction ? 'Saving…' : 'Turn off'}</button>
-                : pushStatus === 'disabled'
-                  ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void enablePushNotifications()}>{pushAction ? 'Enabling…' : 'Enable'}</button>
-                  : null}
-            </section>
-            <details className="session-settings" open={sessionSettingsOpen} onToggle={event => setSessionSettingsOpen(event.currentTarget.open)}>
-              <summary>Active sessions</summary>
-              {mailboxQuery.data?.offline
-                ? <p>Connect to manage signed-in devices.</p>
-                : sessionsQuery.isLoading
-                  ? <p>Loading sessions…</p>
-                  : sessionsQuery.isError
-                    ? <p>Sessions are unavailable.</p>
-                    : sessionsQuery.data?.map(session => <div className="session-row" key={session.id}>
-                      <span><strong>{session.deviceName}</strong><small>{formatSessionTime(session.createdAt)}{session.current ? ' · This device' : ''}</small></span>
-                      <button type="button" disabled={Boolean(sessionAction)} onClick={() => void revokeDeviceSession(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
-                    </div>)}
-            </details>
-            {accounts.length === 1 && <p className="account-guard"><Info size={15} /> Keep this account connected so that you can sign in again.</p>}
-            {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
-            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button></footer>
+            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button>{settingsSection === 'accounts' && <button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button>}</footer>
           </section>
         </div>
       )}
