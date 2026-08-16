@@ -162,7 +162,7 @@ type NewMailDraft = {
 
 type SharedLink = { href: string; label: string; message: MailMessage }
 
-type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts'
+type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts' | 'people' | 'services' | 'newsletters' | 'documents' | 'archive' | 'images' | 'mail'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; letter: string; color: string }
@@ -193,22 +193,38 @@ const folderIconOptions: { id: FolderIconId; label: string; icon: typeof Inbox }
   { id: 'school', label: 'School', icon: GraduationCap },
   { id: 'important', label: 'Important', icon: Star },
   { id: 'receipts', label: 'Receipts', icon: ReceiptText },
+  { id: 'people', label: 'People', icon: UserRound },
+  { id: 'services', label: 'Services', icon: AtSign },
+  { id: 'newsletters', label: 'Newsletters', icon: Newspaper },
+  { id: 'documents', label: 'Documents', icon: FileText },
+  { id: 'archive', label: 'Archive', icon: Archive },
+  { id: 'images', label: 'Images', icon: ImageIcon },
+  { id: 'mail', label: 'Mail', icon: Mail },
 ]
 
 const folderIconMap = Object.fromEntries(folderIconOptions.map(item => [item.id, item.icon])) as Record<FolderIconId, typeof Inbox>
 
 const folderRuleOptions = [
-  { field: 'account', label: 'Account is', placeholder: 'Account address' },
-  { field: 'sender', label: 'Sender is', placeholder: 'name@example.com' },
+  { field: 'account', label: 'Account', placeholder: 'Account address' },
+  { field: 'sender', label: 'Sender', placeholder: 'name@example.com' },
   { field: 'sender_domain', label: 'Sender domain', placeholder: 'example.com' },
-  { field: 'recipient', label: 'Recipient is', placeholder: 'name@example.com' },
-  { field: 'unread', label: 'Unread is', placeholder: 'true or false' },
-  { field: 'important', label: 'Important is', placeholder: 'true or false' },
-  { field: 'starred', label: 'Starred is', placeholder: 'true or false' },
+  { field: 'recipient', label: 'Recipient', placeholder: 'name@example.com' },
+  { field: 'unread', label: 'Unread', placeholder: 'true or false' },
+  { field: 'important', label: 'Important', placeholder: 'true or false' },
+  { field: 'starred', label: 'Starred', placeholder: 'true or false' },
   { field: 'has_attachment', label: 'Has attachment', placeholder: 'true or false' },
   { field: 'provider_label', label: 'Provider label', placeholder: 'Label name' },
   { field: 'message_category', label: 'Message category', placeholder: 'promotions' },
 ] as const
+
+const booleanFolderRuleFields = new Set(['unread', 'important', 'starred', 'has_attachment'])
+
+const defaultFolderRuleValue = (field: string, accounts: MailAccount[]) => {
+  if (booleanFolderRuleFields.has(field)) return 'true'
+  if (field === 'account') return accounts[0]?.id ?? ''
+  if (field === 'message_category') return 'promotions'
+  return ''
+}
 
 const seedConversations: Conversation[] = [
   {
@@ -2012,6 +2028,7 @@ export default function App() {
   const reviewConversation = sendReview ? conversations.find(conversation => conversation.id === sendReview.conversationId) ?? sendReview.conversationTemplate : null
   const reviewAccount = sendReview ? accounts.find(account => account.id === sendReview.accountId) : undefined
   const pendingConversation = pendingSend ? conversations.find(conversation => conversation.id === pendingSend.conversationId) : null
+  const folderDraftValid = Boolean(folderDraft.name.trim()) && folderDraft.rules.every(rule => rule.value.trim())
   const pushStatusText: Record<PushStatus, string> = {
     checking: 'Checking this browser…',
     enabled: 'Enabled on this device',
@@ -2466,31 +2483,45 @@ export default function App() {
             <label className="folder-name-field"><span>Name</span><input autoFocus required maxLength={60} value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
             <fieldset className="folder-icon-picker">
               <legend>Icon</legend>
-              {folderIconOptions.map(option => {
-                const Icon = option.icon
-                return <button key={option.id} className={folderDraft.iconId === option.id ? 'selected' : ''} type="button" title={option.label} aria-label={option.label} onClick={() => setFolderDraft(draft => ({ ...draft, iconId: option.id }))}><Icon size={19} /></button>
-              })}
+              <div className="folder-icon-grid">
+                {folderIconOptions.map(option => {
+                  const Icon = option.icon
+                  return <button key={option.id} className={folderDraft.iconId === option.id ? 'selected' : ''} type="button" title={option.label} aria-label={option.label} aria-pressed={folderDraft.iconId === option.id} onClick={() => setFolderDraft(draft => ({ ...draft, iconId: option.id }))}><Icon size={19} /></button>
+                })}
+              </div>
             </fieldset>
             <section className="folder-rules" aria-label="Folder rules">
-              <header><span>Rules <small>optional</small></span><button type="button" onClick={() => setFolderDraft(draft => ({ ...draft, rules: [...draft.rules, { id: `${Date.now()}-${draft.rules.length}`, field: 'sender_domain', value: '', exclude: false }] }))}><Plus size={14} /> Add rule</button></header>
+              <header><span>Automatic rules <small>optional</small></span><button type="button" onClick={() => setFolderDraft(draft => ({ ...draft, rules: [...draft.rules, { id: `${Date.now()}-${draft.rules.length}`, field: 'sender_domain', value: '', exclude: false }] }))}><Plus size={14} /> Add condition</button></header>
+              <p className="folder-rule-help">Include conditions add matching conversations. Exclude conditions remove matches. Manual folder choices always take priority.</p>
+              {folderDraft.rules.length === 0 && <div className="folder-rule-empty">No automatic rules. Add conversations to this folder yourself.</div>}
               {folderDraft.rules.map(rule => {
                 const option = folderRuleOptions.find(item => item.field === rule.field) ?? folderRuleOptions[0]
                 return (
                   <div className="folder-rule-row" key={rule.id}>
-                    <select aria-label="Rule field" value={rule.field} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, field: event.target.value } : item) }))}>
+                    <select aria-label="Rule result" value={rule.exclude ? 'exclude' : 'include'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, exclude: event.target.value === 'exclude' } : item) }))}>
+                      <option value="include">Include when</option><option value="exclude">Exclude when</option>
+                    </select>
+                    <select aria-label="Rule field" value={rule.field} onChange={event => {
+                      const field = event.target.value
+                      setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, field, value: defaultFolderRuleValue(field, accounts) } : item) }))
+                    }}>
                       {folderRuleOptions.map(item => <option value={item.field} key={item.field}>{item.label}</option>)}
                     </select>
-                    <input aria-label="Rule value" maxLength={320} value={rule.value} placeholder={option.placeholder} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))} />
-                    <select aria-label="Rule result" value={rule.exclude ? 'exclude' : 'include'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, exclude: event.target.value === 'exclude' } : item) }))}>
-                      <option value="include">Include</option><option value="exclude">Exclude</option>
-                    </select>
+                    {booleanFolderRuleFields.has(rule.field)
+                      ? <select aria-label="Rule value" value={rule.value || 'true'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))}><option value="true">Yes</option><option value="false">No</option></select>
+                      : rule.field === 'account'
+                        ? <select aria-label="Rule value" value={rule.value} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))}>{accounts.map(account => <option value={account.id} key={account.id}>{account.name} · {account.address}</option>)}</select>
+                        : rule.field === 'message_category'
+                          ? <select aria-label="Rule value" value={rule.value || 'promotions'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))}><option value="promotions">Promotions</option><option value="updates">Updates</option><option value="social">Social</option><option value="forums">Forums</option></select>
+                          : <input aria-label="Rule value" aria-invalid={!rule.value.trim()} maxLength={320} value={rule.value} placeholder={option.placeholder} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))} />}
                     <button className="folder-rule-remove" type="button" aria-label="Remove rule" onClick={() => setFolderDraft(draft => ({ ...draft, rules: draft.rules.filter(item => item.id !== rule.id) }))}><X size={15} /></button>
                   </div>
                 )
               })}
+              {folderDraft.rules.some(rule => !rule.value.trim()) && <small className="folder-rule-error">Enter a value for each condition.</small>}
             </section>
             {activeConversation.id && <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>}
-            <footer><button className="secondary-button" type="button" onClick={() => setNewFolderOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraft.name.trim()}><FolderPlus size={16} /> Create folder</button></footer>
+            <footer><button className="secondary-button" type="button" onClick={() => setNewFolderOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraftValid}><FolderPlus size={16} /> Create folder</button></footer>
           </form>
         </div>
       )}
