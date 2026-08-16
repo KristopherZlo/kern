@@ -1728,6 +1728,13 @@ select:focus-visible {
   color: #9b342a;
 }
 
+.copy-field-hint {
+  display: block;
+  margin: 5px 0 0 37px;
+  font-size: 10px;
+  color: var(--faint);
+}
+
 input[aria-invalid='true'] {
   border-color: #bd695f;
 }
@@ -3219,6 +3226,10 @@ input[aria-invalid='true'] {
 }
 
 .new-copy-fields .recipient-error {
+  margin-left: 41px;
+}
+
+.new-copy-fields .copy-field-hint {
   margin-left: 41px;
 }
 

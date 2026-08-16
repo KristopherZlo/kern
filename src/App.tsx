@@ -694,6 +694,7 @@ const splitAddresses = (value: string) => value
   .filter(Boolean)
 
 const validAddressField = (value: string) => splitAddresses(value).every(address => emailPattern.test(address))
+const normalizeAddressField = (value: string) => splitAddresses(value).join(', ')
 
 const recipientName = (address: string, conversations: Conversation[]) => conversations
   .find(conversation => conversation.address.toLowerCase() === address)?.name
@@ -1272,12 +1273,12 @@ export default function App() {
   const composerAttachmentKey = composerAttachments.map(attachment => attachment.id).filter(Boolean).join(',')
   const storedAttachmentKey = (activeConversation.draftAttachments ?? []).map(attachment => attachment.id).filter(Boolean).join(',')
   const composerEnvelopeError = !validAddressField(composerCc) || !validAddressField(composerBcc)
-    ? 'Enter complete CC and BCC addresses.'
+    ? 'Enter complete email addresses separated by commas.'
     : hasDuplicateEnvelopeAddress(composerDraftRecipients, composerCC, composerBCC) ? 'Each recipient can occur only once.' : ''
   const newMailCC = recipientsFromAddresses(splitAddresses(newMail.cc), conversations)
   const newMailBCC = recipientsFromAddresses(splitAddresses(newMail.bcc), conversations)
   const newMailEnvelopeError = !validAddressField(newMail.cc) || !validAddressField(newMail.bcc)
-    ? 'Enter complete CC and BCC addresses.'
+    ? 'Enter complete email addresses separated by commas.'
     : hasDuplicateEnvelopeAddress(newMail.recipients, newMailCC, newMailBCC) ? 'Each recipient can occur only once.' : ''
 
   const attachments = activeConversation.messages.flatMap(message => (message.attachments ?? []).map(attachment => ({ ...attachment, message })))
@@ -2481,8 +2482,9 @@ export default function App() {
             </div>
             {showCopies && (
               <div className="copy-fields">
-                <label><span>Cc</span><input value={composerCc} onChange={event => setComposerCc(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(composerEnvelopeError)} /></label>
-                <label><span>Bcc</span><input value={composerBcc} onChange={event => setComposerBcc(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(composerEnvelopeError)} /></label>
+                <label><span>Cc</span><input value={composerCc} onChange={event => setComposerCc(event.target.value)} onBlur={() => setComposerCc(normalizeAddressField(composerCc))} placeholder="first@example.com, second@example.com" aria-describedby="composer-copy-hint" aria-invalid={Boolean(composerEnvelopeError)} spellCheck={false} /></label>
+                <label><span>Bcc</span><input value={composerBcc} onChange={event => setComposerBcc(event.target.value)} onBlur={() => setComposerBcc(normalizeAddressField(composerBcc))} placeholder="first@example.com, second@example.com" aria-describedby="composer-copy-hint" aria-invalid={Boolean(composerEnvelopeError)} spellCheck={false} /></label>
+                <small className="copy-field-hint" id="composer-copy-hint">Separate multiple addresses with commas.</small>
                 {composerEnvelopeError && <small className="recipient-error">{composerEnvelopeError}</small>}
               </div>
             )}
@@ -2770,8 +2772,9 @@ export default function App() {
                 )}
               </div>
               {newMailCopiesOpen && <div className="new-copy-fields">
-                <label><span>Cc</span><input value={newMail.cc} onChange={event => setNewMail(draft => ({ ...draft, cc: event.target.value }))} placeholder="name@example.com" aria-invalid={Boolean(newMailEnvelopeError)} /></label>
-                <label><span>Bcc</span><input value={newMail.bcc} onChange={event => setNewMail(draft => ({ ...draft, bcc: event.target.value }))} placeholder="name@example.com" aria-invalid={Boolean(newMailEnvelopeError)} /></label>
+                <label><span>Cc</span><input value={newMail.cc} onChange={event => setNewMail(draft => ({ ...draft, cc: event.target.value }))} onBlur={() => setNewMail(draft => ({ ...draft, cc: normalizeAddressField(draft.cc) }))} placeholder="first@example.com, second@example.com" aria-describedby="new-mail-copy-hint" aria-invalid={Boolean(newMailEnvelopeError)} spellCheck={false} /></label>
+                <label><span>Bcc</span><input value={newMail.bcc} onChange={event => setNewMail(draft => ({ ...draft, bcc: event.target.value }))} onBlur={() => setNewMail(draft => ({ ...draft, bcc: normalizeAddressField(draft.bcc) }))} placeholder="first@example.com, second@example.com" aria-describedby="new-mail-copy-hint" aria-invalid={Boolean(newMailEnvelopeError)} spellCheck={false} /></label>
+                <small className="copy-field-hint" id="new-mail-copy-hint">Separate multiple addresses with commas.</small>
                 {newMailEnvelopeError && <small className="recipient-error">{newMailEnvelopeError}</small>}
               </div>}
               <label className="new-subject-field"><span>Subject</span><input maxLength={998} value={newMail.subject} onChange={event => setNewMail(draft => ({ ...draft, subject: event.target.value }))} placeholder="Email subject" /></label>
