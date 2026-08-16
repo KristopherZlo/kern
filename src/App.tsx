@@ -2169,7 +2169,7 @@ export default function App() {
     offline: 'Connect to change this setting',
   }
 
-  if (mailboxQuery.isPending) {
+  if (mailboxQuery.isPending && (import.meta.env.PROD || conversations.length === 0)) {
     return (
       <main className="sign-in-view">
         <section className="sign-in-panel" aria-live="polite">
