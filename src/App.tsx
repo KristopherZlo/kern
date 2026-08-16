@@ -850,6 +850,7 @@ export default function App() {
   const mailboxQuery = useQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
+    placeholderData: previousData => previousData,
     retry: false,
     refetchOnWindowFocus: false,
   })
