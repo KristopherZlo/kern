@@ -27,6 +27,8 @@ import {
   Info,
   Italic,
   Link,
+  List,
+  ListOrdered,
   Mail,
   MailCheck,
   Menu,
@@ -39,6 +41,7 @@ import {
   PanelLeftOpen,
   Plus,
   ReceiptText,
+  RemoveFormatting,
   Reply,
   ReplyAll,
   RefreshCw,
@@ -49,7 +52,9 @@ import {
   ShieldAlert,
   Star,
   Trash2,
+  Underline,
   UserRound,
+  Quote,
   X,
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
@@ -336,7 +341,9 @@ function AttachmentChips({ items, onRemove, disabled }: { items: Attachment[]; o
   return <div className="composer-attachments" aria-label="Attached files">
     {items.map(attachment => (
       <span key={attachment.id ?? attachment.name}>
-        {attachment.type === 'image' ? <ImageIcon size={15} /> : <FileText size={15} />}
+        {attachment.type === 'image' && attachment.inline && attachment.id
+          ? <img className="composer-attachment-preview" src={mailApi.attachmentURL(attachment.id, true)} alt="" />
+          : attachment.type === 'image' ? <ImageIcon size={15} /> : <FileText size={15} />}
         <strong>{attachment.name}</strong>
         <small>{attachment.size}</small>
         <button type="button" aria-label={`Remove ${attachment.name}`} disabled={disabled} onClick={() => onRemove(attachment.id)}><X size={14} /></button>
@@ -356,11 +363,27 @@ function AttachmentDownloadLink({ attachment }: { attachment: Attachment }) {
     : <span className="attachment-card unavailable" aria-label={`${attachment.name} is unavailable in demo mode`}>{content}</span>
 }
 
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 const escapeEditorText = (value: string) => value
   .replaceAll('&', '&amp;')
   .replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;')
   .replaceAll('\n', '<br>')
+
+const normalizeLinkAddress = (input: string) => {
+  const trimmed = input.trim()
+  if (!trimmed) return null
+  const value = emailPattern.test(trimmed)
+    ? `mailto:${trimmed}`
+    : /^(https?:|mailto:)/i.test(trimmed) ? trimmed : `https://${trimmed}`
+  try {
+    const protocol = new URL(value).protocol
+    return protocol === 'http:' || protocol === 'https:' || protocol === 'mailto:' ? value : null
+  } catch {
+    return null
+  }
+}
 
 function RichTextEditor({ text, html, onChange, placeholder, label, initialHeight, maxHeight, toolbar, toolbarEnd, attachments = [], insertImage, onImageInserted }: {
   text: string
@@ -377,7 +400,11 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
   onImageInserted?: () => void
 }) {
   const [height, setHeight] = useState(initialHeight)
+  const [linkEditorOpen, setLinkEditorOpen] = useState(false)
+  const [linkAddress, setLinkAddress] = useState('')
+  const [linkError, setLinkError] = useState('')
   const editor = useRef<HTMLDivElement>(null)
+  const savedSelection = useRef<Range | null>(null)
   useEffect(() => {
     if (!editor.current) return
     const nextHTML = hydrateInlineImages(html || escapeEditorText(text), attachments)
@@ -415,29 +442,62 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
     onImageInserted?.()
   }, [insertImage])
 
-  const format = (command: 'bold' | 'italic' | 'createLink') => {
+  const format = (command: 'bold' | 'italic' | 'underline' | 'insertUnorderedList' | 'insertOrderedList' | 'formatBlock' | 'removeFormat', value?: string) => {
+    if (!editor.current) return
+    editor.current.focus()
+    document.execCommand(command, false, value)
+    emitChange()
+  }
+
+  const openLinkEditor = () => {
     if (!editor.current) return
     const selection = window.getSelection()
     const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null
-    let value: string | undefined
-    if (command === 'createLink') {
-      const input = window.prompt('Enter a link address')?.trim()
-      if (!input) return
-      value = /^(https?:|mailto:)/i.test(input) ? input : `https://${input}`
-      try {
-        const protocol = new URL(value).protocol
-        if (protocol !== 'http:' && protocol !== 'https:' && protocol !== 'mailto:') return
-      } catch {
-        return
-      }
+    savedSelection.current = range && editor.current.contains(range.commonAncestorContainer) ? range : null
+    setLinkAddress('')
+    setLinkError('')
+    setLinkEditorOpen(true)
+  }
+
+  const closeLinkEditor = () => {
+    setLinkEditorOpen(false)
+    setLinkError('')
+    savedSelection.current = null
+  }
+
+  const applyLink = () => {
+    if (!editor.current) return
+    const address = normalizeLinkAddress(linkAddress)
+    if (!address) {
+      setLinkError('Enter a valid web or email address.')
+      return
     }
     editor.current.focus()
+    const selection = window.getSelection()
+    const range = savedSelection.current
     if (range && editor.current.contains(range.commonAncestorContainer)) {
       selection?.removeAllRanges()
       selection?.addRange(range)
     }
-    document.execCommand(command, false, value)
+    if (!range || range.collapsed) {
+      const insertionRange = range ?? document.createRange()
+      if (!range) {
+        insertionRange.selectNodeContents(editor.current)
+        insertionRange.collapse(false)
+      }
+      const anchor = document.createElement('a')
+      anchor.href = address
+      anchor.textContent = address.replace(/^mailto:/i, '')
+      insertionRange.insertNode(anchor)
+      insertionRange.setStartAfter(anchor)
+      insertionRange.collapse(true)
+      selection?.removeAllRanges()
+      selection?.addRange(insertionRange)
+    } else {
+      document.execCommand('createLink', false, address)
+    }
     emitChange()
+    closeLinkEditor()
   }
 
   const startResize = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -458,9 +518,24 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
     {toolbar && <div className="rich-editor-toolbar" role="toolbar" aria-label="Text formatting">
       <button type="button" aria-label="Bold" title="Bold" onMouseDown={event => { event.preventDefault(); format('bold') }}><Bold size={17} /></button>
       <button type="button" aria-label="Italic" title="Italic" onMouseDown={event => { event.preventDefault(); format('italic') }}><Italic size={17} /></button>
-      <button type="button" aria-label="Add link" title="Add link" onMouseDown={event => { event.preventDefault(); format('createLink') }}><Link size={17} /></button>
-      <span />
+      <button type="button" aria-label="Underline" title="Underline" onMouseDown={event => { event.preventDefault(); format('underline') }}><Underline size={17} /></button>
+      <i className="rich-toolbar-divider" aria-hidden="true" />
+      <button type="button" aria-label="Bulleted list" title="Bulleted list" onMouseDown={event => { event.preventDefault(); format('insertUnorderedList') }}><List size={17} /></button>
+      <button type="button" aria-label="Numbered list" title="Numbered list" onMouseDown={event => { event.preventDefault(); format('insertOrderedList') }}><ListOrdered size={17} /></button>
+      <button type="button" aria-label="Quote" title="Quote" onMouseDown={event => { event.preventDefault(); format('formatBlock', 'blockquote') }}><Quote size={17} /></button>
+      <i className="rich-toolbar-divider" aria-hidden="true" />
+      <button type="button" aria-label="Add link" title="Add link" aria-expanded={linkEditorOpen} onMouseDown={event => { event.preventDefault(); openLinkEditor() }}><Link size={17} /></button>
+      <button type="button" aria-label="Clear formatting" title="Clear formatting" onMouseDown={event => { event.preventDefault(); format('removeFormat') }}><RemoveFormatting size={17} /></button>
+      <span className="rich-toolbar-spacer" />
       {toolbarEnd}
+      {linkEditorOpen && <div className="link-editor-popover" role="dialog" aria-label="Add link" onKeyDown={event => {
+        if (event.key === 'Escape') { event.preventDefault(); closeLinkEditor() }
+        if (event.key === 'Enter') { event.preventDefault(); applyLink() }
+      }}>
+        <label><span>Link address</span><input autoFocus value={linkAddress} onChange={event => { setLinkAddress(event.target.value); setLinkError('') }} placeholder="https://example.com" aria-invalid={Boolean(linkError)} /></label>
+        {linkError && <small>{linkError}</small>}
+        <div><button type="button" onClick={closeLinkEditor}>Cancel</button><button type="button" className="link-apply" onClick={applyLink}>Add link</button></div>
+      </div>}
     </div>}
     <div className="resizable-textarea" style={{ height }}>
       <div
@@ -611,8 +686,6 @@ const formatMessageMoment = (value: string) => {
     time: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date),
   }
 }
-
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 const splitAddresses = (value: string) => value
   .split(/[,;\n]+/)
