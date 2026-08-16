@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
@@ -176,6 +177,7 @@ type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
 type DensityPreference = 'compact' | 'comfortable'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
+type RowMenuState = { conversationId: string; top: number; left: number }
 
 const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
   try {
@@ -333,7 +335,7 @@ function Avatar({ conversation, size = 'normal' }: { conversation: Conversation;
   return <span className={`avatar ${size}`} style={{ backgroundColor: conversation.color }}>{conversation.initials}</span>
 }
 
-function IconButton({ label, children, onClick, active = false, className = '', disabled = false }: { label: string; children: React.ReactNode; onClick?: () => void; active?: boolean; className?: string; disabled?: boolean }) {
+function IconButton({ label, children, onClick, active = false, className = '', disabled = false }: { label: string; children: React.ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; active?: boolean; className?: string; disabled?: boolean }) {
   return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>
 }
 
@@ -930,7 +932,7 @@ export default function App() {
   const [recipientMenuOpen, setRecipientMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [showAllFolders, setShowAllFolders] = useState(false)
-  const [rowMenuId, setRowMenuId] = useState<string | null>(null)
+  const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null)
   const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
   const [composerDetailsOpen, setComposerDetailsOpen] = useState(false)
   const [formattingOpen, setFormattingOpen] = useState(false)
@@ -1243,6 +1245,7 @@ export default function App() {
         return score(b) - score(a)
       })
   }, [accountFilter, activeFolder, conversations, debouncedSearch, mailboxQuery.isSuccess, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
+  const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
   const topicMessages = activeTopic === 'all'
     ? activeConversation.messages
@@ -1314,7 +1317,7 @@ export default function App() {
     setConversationMenuOpen(false)
     setConversationSearchOpen(false)
     setConversationSearch('')
-    setRowMenuId(null)
+    setRowMenu(null)
     setMobilePane('conversation')
   }
 
@@ -1377,10 +1380,23 @@ export default function App() {
     runServerMutation(() => mailApi.patchConversation(id, { pinned: !conversation.pinned, pinFolderId: pinFolder }))
   }
 
+  const toggleRowMenu = (conversationId: string, button: HTMLButtonElement) => {
+    if (rowMenu?.conversationId === conversationId) {
+      setRowMenu(null)
+      return
+    }
+    const bounds = button.getBoundingClientRect()
+    setRowMenu({
+      conversationId,
+      left: Math.max(8, Math.min(bounds.right - 170, window.innerWidth - 178)),
+      top: Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 150)),
+    })
+  }
+
   const chooseFolder = (folder: FolderId) => {
     setActiveFolder(folder)
     setSidebarOpen(false)
-    setRowMenuId(null)
+    setRowMenu(null)
     setMobilePane('list')
   }
 
@@ -2295,7 +2311,7 @@ export default function App() {
           ))}
         </div>
 
-        <div className="conversation-rows">
+        <div className="conversation-rows" onScroll={() => setRowMenu(null)}>
           {filteredConversations.length === 0 && (
             <div className="empty-state"><Search size={22} /><strong>No conversations found</strong><span>Try a different folder or search.</span></div>
           )}
@@ -2330,14 +2346,8 @@ export default function App() {
                 </div>
                 {accountFilter === 'all' && <span className="account-label">{accounts.find(item => item.id === conversation.account)?.name ?? conversation.account}</span>}
               </div>
-              <div className={`row-actions${rowMenuId === conversation.id ? ' open' : ''}`} onClick={event => event.stopPropagation()}>
-                <IconButton label="Conversation actions" active={rowMenuId === conversation.id} onClick={() => setRowMenuId(rowMenuId === conversation.id ? null : conversation.id)}><Ellipsis size={17} /></IconButton>
-                {rowMenuId === conversation.id && <div className="row-menu">
-                  <button type="button" onClick={() => { togglePinned(conversation.id); setRowMenuId(null) }}>{conversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{conversation.pinned ? 'Unpin' : 'Pin'}</span></button>
-                  <button type="button" onClick={() => { updateConversation(conversation.id, { archived: !conversation.archived }); setRowMenuId(null) }}>{conversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{conversation.archived ? 'Unarchive' : 'Archive'}</span></button>
-                  <button type="button" onClick={() => { updateConversation(conversation.id, { muted: !conversation.muted }); setRowMenuId(null) }}>{conversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{conversation.muted ? 'Unmute' : 'Mute notifications'}</span></button>
-                  <button type="button" onClick={() => { toggleSpam(conversation.id); setRowMenuId(null) }}><ShieldAlert size={16} /><span>{conversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
-                </div>}
+              <div className={`row-actions${rowMenu?.conversationId === conversation.id ? ' open' : ''}`} onClick={event => event.stopPropagation()}>
+                <IconButton label="Conversation actions" active={rowMenu?.conversationId === conversation.id} onClick={event => toggleRowMenu(conversation.id, event.currentTarget)}><Ellipsis size={17} /></IconButton>
               </div>
             </article>
           })}
@@ -2345,6 +2355,16 @@ export default function App() {
 
         <button className="mobile-compose" type="button" aria-label="New message" onClick={openNewMail}><Pencil size={20} /></button>
       </section>
+
+      {rowMenu && rowMenuConversation && createPortal(<>
+        <button className="row-menu-scrim" type="button" aria-label="Close conversation actions" onClick={() => setRowMenu(null)} />
+        <div className="row-menu row-menu-floating" role="menu" aria-label={`Actions for ${rowMenuConversation.name}`} style={{ top: rowMenu.top, left: rowMenu.left }} onKeyDown={event => { if (event.key === 'Escape') setRowMenu(null) }}>
+          <button autoFocus role="menuitem" type="button" onClick={() => { togglePinned(rowMenuConversation.id); setRowMenu(null) }}>{rowMenuConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{rowMenuConversation.pinned ? 'Unpin' : 'Pin'}</span></button>
+          <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { archived: !rowMenuConversation.archived }); setRowMenu(null) }}>{rowMenuConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{rowMenuConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
+          <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { muted: !rowMenuConversation.muted }); setRowMenu(null) }}>{rowMenuConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{rowMenuConversation.muted ? 'Unmute' : 'Mute notifications'}</span></button>
+          <button role="menuitem" type="button" onClick={() => { toggleSpam(rowMenuConversation.id); setRowMenu(null) }}><ShieldAlert size={16} /><span>{rowMenuConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+        </div>
+      </>, document.body)}
 
       <section className="message-panel">
         <header className="message-header">
