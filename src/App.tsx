@@ -175,6 +175,7 @@ type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported'
 type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
 type DensityPreference = 'compact' | 'comfortable'
+type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 
 const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
   try {
@@ -907,6 +908,7 @@ export default function App() {
   const [mobilePane, setMobilePane] = useState<'list' | 'conversation'>('list')
   const [metadataId, setMetadataId] = useState<string | null>(null)
   const [originalMessage, setOriginalMessage] = useState<{ id: string; source: string } | null>(null)
+  const [confirmation, setConfirmation] = useState<ConfirmationRequest | null>(null)
   const [originalLoadingId, setOriginalLoadingId] = useState<string | null>(null)
   const [statusMenuId, setStatusMenuId] = useState<string | null>(null)
   const [showCopies, setShowCopies] = useState(false)
@@ -1935,11 +1937,12 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!originalMessage && !accountSettingsOpen && !newFolderOpen && !folderManagerOpen && !newMailOpen && !sendReview) return
+    if (!confirmation && !originalMessage && !accountSettingsOpen && !newFolderOpen && !folderManagerOpen && !newMailOpen && !sendReview) return
     const closeTopLayer = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
-      if (sendReview) closeSendReview()
+      if (confirmation) setConfirmation(null)
+      else if (sendReview) closeSendReview()
       else if (originalMessage) setOriginalMessage(null)
       else if (accountSettingsOpen && !accountAction) { setAccountSettingsOpen(false); setSignatureAccountId(null) }
       else if (newFolderOpen) setNewFolderOpen(false)
@@ -1948,7 +1951,7 @@ export default function App() {
     }
     window.addEventListener('keydown', closeTopLayer)
     return () => window.removeEventListener('keydown', closeTopLayer)
-  }, [accountAction, accountSettingsOpen, folderManagerOpen, newFolderOpen, newMailOpen, newMailUploading, originalMessage, sendReview, sendSubmitting])
+  }, [accountAction, accountSettingsOpen, confirmation, folderManagerOpen, newFolderOpen, newMailOpen, newMailUploading, originalMessage, sendReview, sendSubmitting])
 
   const toggleSpam = (conversationId: string) => {
     const conversation = conversations.find(item => item.id === conversationId)
@@ -2081,7 +2084,6 @@ export default function App() {
   }
 
   const revokeDeviceSession = async (id: string, current = false) => {
-    if (!window.confirm(current ? 'Sign out on this device?' : 'Sign out this device?')) return
     setSessionAction(id)
     setAccountNotice(null)
     try {
@@ -2101,7 +2103,6 @@ export default function App() {
   }
 
   const disconnectAccount = async (account: MailAccount) => {
-    if (!window.confirm(`Disconnect ${account.address}? Cached mail and drafts for this account will be removed from Kern.`)) return
     setAccountAction(`delete:${account.id}`)
     setAccountNotice(null)
     try {
@@ -2120,6 +2121,20 @@ export default function App() {
       setAccountAction(null)
     }
   }
+
+  const requestSessionRevocation = (id: string, current = false) => setConfirmation({
+    title: current ? 'Sign out on this device?' : 'Sign out this device?',
+    message: current ? 'Kern will remove local mail data and return to the sign-in screen.' : 'This device will lose access to your Kern account.',
+    confirmLabel: 'Sign out',
+    action: () => revokeDeviceSession(id, current),
+  })
+
+  const requestAccountDisconnect = (account: MailAccount) => setConfirmation({
+    title: `Disconnect ${account.address}?`,
+    message: 'Kern will remove cached mail and drafts for this account. Messages remain with the email provider.',
+    confirmLabel: 'Disconnect',
+    action: () => disconnectAccount(account),
+  })
 
   const markVisibleRead = () => {
     if (mailboxQuery.data?.offline) {
@@ -2578,7 +2593,7 @@ export default function App() {
                               : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
                             <button type="button" disabled={Boolean(accountAction)} onClick={() => editAccountSignature(account)}><Pencil size={14} /> Signature</button>
                             <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
-                            <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => void disconnectAccount(account)}><Trash2 size={17} /></IconButton>
+                            <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => requestAccountDisconnect(account)}><Trash2 size={17} /></IconButton>
                           </div>
                         </article>
                         {signatureAccountId === account.id && <div className="account-signature-editor">
@@ -2624,7 +2639,7 @@ export default function App() {
                             ? <p>Sessions are unavailable.</p>
                             : sessionsQuery.data?.map(session => <div className="session-row" key={session.id}>
                               <span><strong>{session.deviceName}</strong><small>{formatSessionTime(session.createdAt)}{session.current ? ' · This device' : ''}</small></span>
-                              <button type="button" disabled={Boolean(sessionAction)} onClick={() => void revokeDeviceSession(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
+                              <button type="button" disabled={Boolean(sessionAction)} onClick={() => requestSessionRevocation(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
                             </div>)}
                     </div>
                   </section>
@@ -2632,6 +2647,15 @@ export default function App() {
               </div>
             </div>
             <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button>{settingsSection === 'accounts' && <button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button>}</footer>
+          </section>
+        </div>
+      )}
+
+      {confirmation && (
+        <div className="modal-backdrop confirmation-backdrop" role="presentation">
+          <section className="confirmation-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
+            <header><span><ShieldAlert size={19} /></span><div><h2 id="confirmation-title">{confirmation.title}</h2><p id="confirmation-message">{confirmation.message}</p></div></header>
+            <footer><button className="secondary-button" type="button" onClick={() => setConfirmation(null)}>Cancel</button><button className="danger-button" type="button" onClick={() => { const action = confirmation.action; setConfirmation(null); void action() }}>{confirmation.confirmLabel}</button></footer>
           </section>
         </div>
       )}
