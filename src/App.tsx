@@ -770,17 +770,30 @@ function MessageContent({ message }: { message: MailMessage }) {
   const [loadRemote, setLoadRemote] = useState(false)
   const [imageFailed, setImageFailed] = useState(false)
   const [imageAttempt, setImageAttempt] = useState(0)
+  const contentRef = useRef<HTMLDivElement>(null)
   const sections = useMemo(() => message.html ? splitHTMLMessage(message.html) : splitPlainMessage(message.body), [message.body, message.html])
   const blockedImages = useMemo(() => remoteImageCount(message.html), [message.html])
+  useEffect(() => {
+    if (blockedImages === 0 || loadRemote) return
+    const content = contentRef.current
+    if (!content || !('IntersectionObserver' in window)) {
+      setLoadRemote(true)
+      return
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return
+      setLoadRemote(true)
+      observer.disconnect()
+    }, { rootMargin: '240px 0px' })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [blockedImages, loadRemote])
   const richPart = (html: string) => <div key={imageAttempt} className="message-html" onClick={openRichLink}
     onErrorCapture={event => { if (event.target instanceof HTMLImageElement) { event.target.hidden = true; setImageFailed(true) } }}
     dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? [], loadRemote) }} />
-  return <>
+  return <div ref={contentRef} className="message-content">
     {imageFailed && <button className="remote-image-control" type="button" onClick={() => { setImageFailed(false); setImageAttempt(value => value + 1) }}>
       <RefreshCw size={14} /> Some images did not load. Retry
-    </button>}
-    {blockedImages > 0 && !loadRemote && <button className="remote-image-control" type="button" onClick={() => setLoadRemote(true)}>
-      <ImageIcon size={14} /> Load {blockedImages === 1 ? 'remote image' : `${blockedImages} remote images`}
     </button>}
     {sections.mainHTML !== undefined
       ? richPart(sections.mainHTML)
@@ -793,7 +806,7 @@ function MessageContent({ message }: { message: MailMessage }) {
       <summary>Show quoted text</summary>
       {sections.quotedHTML ? richPart(sections.quotedHTML) : sections.quoted.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
     </details>}
-  </>
+  </div>
 }
 
 const linksFromMessage = (message: MailMessage): SharedLink[] => {
@@ -984,6 +997,8 @@ export default function App() {
   const newMailDraftSaveChain = useRef(Promise.resolve())
   const lastLocalConversationDraftSave = useRef(0)
   const lastLocalStandaloneDraftSave = useRef(0)
+  const messageHistoryRef = useRef<HTMLDivElement>(null)
+  const scrolledConversationRef = useRef('')
   const mailboxQuery = useInfiniteQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     initialPageParam: '',
@@ -1282,6 +1297,17 @@ export default function App() {
     ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
     : topicMessages
 
+  useEffect(() => {
+    if (!activeId || conversationQuery.data?.id !== activeId || scrolledConversationRef.current === activeId || visibleMessages.length === 0) return
+    const frame = window.requestAnimationFrame(() => {
+      const history = messageHistoryRef.current
+      if (!history) return
+      history.scrollTop = history.scrollHeight
+      scrolledConversationRef.current = activeId
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeId, conversationQuery.data?.id, visibleMessages.length])
+
   const activeReplyTarget = topicMessages.at(-1)
   const replySubject = activeReplyTarget?.topic ?? ''
   const conversationAddresses = uniqueExternalAddresses(splitAddresses(activeConversation.address), accounts)
@@ -1425,6 +1451,16 @@ export default function App() {
     setSidebarOpen(false)
     setRowMenu(null)
     setMobilePane('list')
+  }
+
+  const loadOlderMessages = async () => {
+    const history = messageHistoryRef.current
+    const previousHeight = history?.scrollHeight ?? 0
+    const previousTop = history?.scrollTop ?? 0
+    await conversationQuery.fetchNextPage()
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      if (history) history.scrollTop = previousTop + history.scrollHeight - previousHeight
+    }))
   }
 
   const folderCount = (folder: FolderId) => conversations.filter(conversation => {
@@ -2428,8 +2464,8 @@ export default function App() {
         </div>
 
         <div className="conversation-stage">
-          <div className="message-history">
-            {conversationQuery.hasNextPage && <button className="load-more" type="button" disabled={conversationQuery.isFetching || mailboxQuery.data?.offline} onClick={() => void conversationQuery.fetchNextPage()}>{conversationQuery.isFetchingNextPage ? 'Loading…' : 'Load older messages'}</button>}
+          <div className="message-history" ref={messageHistoryRef}>
+            {conversationQuery.hasNextPage && <button className="load-more" type="button" disabled={conversationQuery.isFetching || mailboxQuery.data?.offline} onClick={() => void loadOlderMessages()}>{conversationQuery.isFetchingNextPage ? 'Loading…' : 'Load older messages'}</button>}
             {conversationQuery.isError && <p className="form-error" role="alert">{apiErrorMessage(conversationQuery.error)}</p>}
             {activeConversation.draftThread && !activeReplyTarget && <p className="copy-field-hint">Load older messages to continue this draft.</p>}
             {(conversationQuery.hasNextPage || mailboxQuery.data?.offline) && <p className="copy-field-hint">Search, files, and links in this conversation cover the loaded messages.</p>}

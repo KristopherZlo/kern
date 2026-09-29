@@ -1229,6 +1229,10 @@ select:focus-visible {
   padding-left: 40px;
 }
 
+.message-content {
+  min-width: 0;
+}
+
 .message-body p {
   margin: 0 0 9px;
   font-size: 15px;
@@ -1241,8 +1245,9 @@ select:focus-visible {
 }
 
 .message-html {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   overflow-x: auto;
+  word-break: normal;
   color: var(--ink);
   font-size: 15px;
   line-height: 1.65;
@@ -1259,6 +1264,7 @@ select:focus-visible {
 }
 
 .message-html a {
+  overflow-wrap: anywhere;
   color: var(--accent);
 }
 
@@ -3879,6 +3885,19 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .message-block.failed {
   border-color: var(--danger);
   background: #35211f;
+}
+
+:root[data-theme='dark'] .read-status-menu {
+  border-color: var(--line-strong);
+  background: #252526;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 38%);
+}
+
+:root[data-theme='dark'] .read-status-menu button:hover,
+:root[data-theme='dark'] .read-status:hover,
+:root[data-theme='dark'] .read-status.read:hover,
+:root[data-theme='dark'] .reply-shortcut:hover {
+  background: #333337;
 }
 
 :root[data-theme='dark'] .conversation-row,
