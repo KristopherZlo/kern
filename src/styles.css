@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   font-family: Aptos, "IBM Plex Sans", sans-serif;
   color: #242722;
   background: #f3f1ec;
@@ -48,6 +49,16 @@ select {
 
 button {
   color: inherit;
+}
+
+select {
+  color-scheme: inherit;
+}
+
+select option,
+select optgroup {
+  color: var(--ink);
+  background: var(--surface);
 }
 
 button:focus-visible,
@@ -572,7 +583,11 @@ html.resizing-panes * {
   padding: 12px 13px 10px 15px;
   border-bottom: 1px solid #eeeae5;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, box-shadow 120ms ease, transform 100ms ease;
+}
+
+.conversation-row:active {
+  transform: scale(0.995);
 }
 
 .app-shell.density-compact .conversation-row {
@@ -759,6 +774,8 @@ html.resizing-panes * {
   border-radius: 8px;
   background: #fff;
   box-shadow: 0 4px 8px rgb(42 45 40 / 10%);
+  transform-origin: top right;
+  animation: menu-enter 120ms ease-out both;
 }
 
 .row-menu-scrim {
@@ -1107,6 +1124,8 @@ html.resizing-panes * {
   position: relative;
   max-width: 720px;
   margin: 0 0 23px;
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+  animation: message-enter 160ms ease-out both;
 }
 
 .message-block.rich-message {
@@ -1279,6 +1298,8 @@ html.resizing-panes * {
   border-radius: 8px;
   background: #fff;
   box-shadow: 0 4px 8px rgb(42 45 40 / 10%);
+  transform-origin: top right;
+  animation: menu-enter 120ms ease-out both;
 }
 
 .read-status-menu button {
@@ -1600,6 +1621,7 @@ html.resizing-panes * {
   overflow-y: auto;
   border-left: 1px solid var(--line);
   background: #fff;
+  animation: panel-enter 160ms ease-out both;
 }
 
 .files-header {
@@ -2304,6 +2326,11 @@ input[aria-invalid='true'] {
   padding: 20px;
   place-items: center;
   background: var(--scrim);
+  animation: backdrop-enter 140ms ease-out both;
+}
+
+.modal-backdrop > section {
+  animation: dialog-enter 160ms ease-out both;
 }
 
 .new-folder-dialog {
@@ -2586,6 +2613,70 @@ input[aria-invalid='true'] {
   color: var(--ink);
   background: var(--surface);
   box-shadow: 0 1px 2px rgb(31 36 32 / 12%);
+}
+
+.accent-picker {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.accent-picker button {
+  position: relative;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  place-items: center;
+  color: var(--on-accent);
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 100ms ease;
+}
+
+.accent-picker button:hover {
+  transform: translateY(-1px);
+}
+
+.accent-picker button.selected {
+  border-color: var(--accent);
+}
+
+.accent-picker button i {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.accent-picker button svg {
+  position: absolute;
+}
+
+@keyframes menu-enter {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes message-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes panel-enter {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-enter {
+  from { opacity: 0; transform: translateY(6px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .settings-toggle,
@@ -4041,9 +4132,15 @@ input[aria-invalid='true'] {
   background: #333337;
 }
 
-:root[data-theme='dark'] .message-inline-actions .icon-button.active {
+:root[data-theme='dark'] .icon-button.active {
   color: var(--accent);
   background: #37373d;
+}
+
+:root[data-theme='dark'] .icon-button:active:not(:disabled),
+:root[data-theme='dark'] .reply-shortcut:active:not(:disabled),
+:root[data-theme='dark'] .read-status:active:not(:disabled) {
+  background-color: #3a3a40;
 }
 
 :root[data-theme='dark'] .conversation-row.selected {
@@ -4144,6 +4241,77 @@ input[aria-invalid='true'] {
   color: var(--muted);
 }
 
+:root[data-accent='blue'] {
+  --accent: #2569a8;
+  --accent-hover: #1e568a;
+  --accent-soft: #e2eef8;
+}
+
+:root[data-accent='violet'] {
+  --accent: #7254a3;
+  --accent-hover: #5e4389;
+  --accent-soft: #eee8f7;
+}
+
+:root[data-accent='orange'] {
+  --accent: #a34f32;
+  --accent-hover: #843e28;
+  --accent-soft: #f5e6df;
+}
+
+:root[data-accent='rose'] {
+  --accent: #a84361;
+  --accent-hover: #8b344e;
+  --accent-soft: #f6e4ea;
+}
+
+:root[data-accent='green'] {
+  --accent: #36705c;
+  --accent-hover: #2b5949;
+  --accent-soft: #e1efe9;
+}
+
+:root[data-theme='dark'][data-accent='blue'] {
+  --accent: #83beed;
+  --accent-hover: #aed7f6;
+  --accent-soft: #2e3c4d;
+}
+
+:root[data-theme='dark'][data-accent='violet'] {
+  --accent: #c6b5df;
+  --accent-hover: #ddcff0;
+  --accent-soft: #383242;
+}
+
+:root[data-theme='dark'][data-accent='orange'] {
+  --accent: #e39778;
+  --accent-hover: #f0b097;
+  --accent-soft: #46332d;
+}
+
+:root[data-theme='dark'][data-accent='rose'] {
+  --accent: #e38aa5;
+  --accent-hover: #efa9bd;
+  --accent-soft: #45313a;
+}
+
+:root[data-theme='dark'][data-accent='green'] {
+  --accent: #83c9ad;
+  --accent-hover: #a4dcc5;
+  --accent-soft: #2d4039;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 :root[data-theme='dark'] .undo-send {
   border-color: var(--line-strong);
   background: var(--surface);
@@ -4187,7 +4355,6 @@ input[aria-invalid='true'] {
   .sidebar.collapsed .spam-link b,
   .sidebar.collapsed .profile-row > span:nth-child(2),
   .sidebar.collapsed .profile-row > svg,
-  .sidebar.collapsed .folder-more,
   .sidebar.collapsed .add-folder {
     display: none;
   }
@@ -4217,6 +4384,10 @@ input[aria-invalid='true'] {
     grid-template-columns: 1fr;
     justify-items: center;
     padding: 0;
+  }
+
+  .sidebar.collapsed .folder-more > svg:first-child {
+    display: none;
   }
 
   .sidebar.collapsed .sidebar-rule {

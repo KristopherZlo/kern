@@ -182,6 +182,7 @@ type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported'
 type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
 type DensityPreference = 'compact' | 'comfortable'
+type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
 
@@ -265,6 +266,14 @@ const folderRuleOptions = [
   { field: 'provider_label', label: 'Provider label', placeholder: 'Label name' },
   { field: 'message_category', label: 'Message category', placeholder: 'promotions' },
 ] as const
+
+const accentOptions: { id: AccentPreference; label: string; color: string }[] = [
+  { id: 'blue', label: 'Blue', color: '#4daaf0' },
+  { id: 'violet', label: 'Violet', color: '#a78bfa' },
+  { id: 'orange', label: 'Orange', color: '#e38b68' },
+  { id: 'rose', label: 'Rose', color: '#e8799a' },
+  { id: 'green', label: 'Green', color: '#61c49d' },
+]
 
 const booleanFolderRuleFields = new Set(['unread', 'important', 'starred', 'has_attachment'])
 
@@ -1003,6 +1012,7 @@ export default function App() {
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => readPreference('kern-theme', ['system', 'light', 'dark'], 'system'))
+  const [accentPreference, setAccentPreference] = useState<AccentPreference>(() => readPreference('kern-accent', ['blue', 'violet', 'orange', 'rose', 'green'], 'blue'))
   const [densityPreference, setDensityPreference] = useState<DensityPreference>(() => readPreference('kern-density', ['compact', 'comfortable'], 'compact'))
   const [showConversationPreviews, setShowConversationPreviews] = useState(() => readPreference('kern-previews', ['show', 'hide'], 'show') === 'show')
   const [accountAction, setAccountAction] = useState<string | null>(null)
@@ -1147,6 +1157,10 @@ export default function App() {
   }, [themePreference])
 
   useEffect(() => storePreference('kern-theme', themePreference), [themePreference])
+  useEffect(() => {
+    document.documentElement.dataset.accent = accentPreference
+    storePreference('kern-accent', accentPreference)
+  }, [accentPreference])
   useEffect(() => storePreference('kern-density', densityPreference), [densityPreference])
   useEffect(() => storePreference('kern-previews', showConversationPreviews ? 'show' : 'hide'), [showConversationPreviews])
 
@@ -2843,6 +2857,9 @@ export default function App() {
                     <header><h3>Appearance</h3><p>These preferences apply to this browser.</p></header>
                     <div className="settings-preference"><span>Theme</span><div className="settings-choice" role="group" aria-label="Theme">
                       {(['system', 'light', 'dark'] as ThemePreference[]).map(theme => <button className={themePreference === theme ? 'selected' : ''} type="button" aria-pressed={themePreference === theme} key={theme} onClick={() => setThemePreference(theme)}>{theme === 'system' ? 'System' : theme === 'light' ? 'Light' : 'Dark'}</button>)}
+                    </div></div>
+                    <div className="settings-preference"><span>Accent color</span><div className="accent-picker" role="radiogroup" aria-label="Accent color">
+                      {accentOptions.map(accent => <button className={accentPreference === accent.id ? 'selected' : ''} type="button" role="radio" aria-checked={accentPreference === accent.id} aria-label={accent.label} title={accent.label} key={accent.id} onClick={() => setAccentPreference(accent.id)}><i style={{ backgroundColor: accent.color }} />{accentPreference === accent.id && <Check size={13} />}</button>)}
                     </div></div>
                     <div className="settings-preference"><span>Conversation density</span><div className="settings-choice" role="group" aria-label="Conversation density">
                       {(['compact', 'comfortable'] as DensityPreference[]).map(density => <button className={densityPreference === density ? 'selected' : ''} type="button" aria-pressed={densityPreference === density} key={density} onClick={() => setDensityPreference(density)}>{density === 'compact' ? 'Compact' : 'Comfortable'}</button>)}
