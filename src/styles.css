@@ -4807,8 +4807,8 @@ input[aria-invalid='true'] {
   }
 
   .sidebar.collapsed .brand-name,
-  .sidebar.collapsed .account-switcher > span:nth-child(2),
-  .sidebar.collapsed .account-switcher > svg,
+  .sidebar.collapsed .account-switcher-copy,
+  .sidebar.collapsed .account-switcher .custom-select-chevron,
   .sidebar.collapsed .folder-nav button span,
   .sidebar.collapsed .folder-nav button b,
   .sidebar.collapsed .archive-link span,
@@ -4822,13 +4822,28 @@ input[aria-invalid='true'] {
   }
 
   .sidebar.collapsed .account-switcher {
-    display: grid;
-    width: 42px;
-    min-height: 42px;
-    grid-template-columns: 1fr;
+    width: 40px;
     margin: 0 auto;
-    padding: 3px;
-    border-color: transparent;
+  }
+
+  .sidebar.collapsed .account-switcher:hover {
+    background: transparent;
+  }
+
+  .sidebar.collapsed .account-switcher .custom-select-trigger {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    grid-template-columns: 1fr;
+    justify-items: center;
+    padding: 4px;
+    border: 0;
+    background: transparent;
+  }
+
+  .sidebar.collapsed .account-switcher .custom-select-trigger:hover,
+  .sidebar.collapsed .account-switcher.open .custom-select-trigger {
+    background: #2d2d30;
   }
 
   .sidebar.collapsed .account-control {
@@ -4837,7 +4852,13 @@ input[aria-invalid='true'] {
   }
 
   .sidebar.collapsed .account-stack {
+    width: 32px;
+    height: 32px;
     margin: auto;
+  }
+
+  .sidebar.collapsed .account-stack .account-dot:only-child {
+    inset: 2px auto auto 2px;
   }
 
   .sidebar.collapsed .folder-nav button,
