@@ -4587,6 +4587,17 @@ input[aria-invalid='true'] {
   background: #37373d;
 }
 
+:root[data-theme='dark'] button.active,
+:root[data-theme='dark'] button[aria-pressed='true'],
+:root[data-theme='dark'] button[aria-expanded='true'] {
+  color: var(--ink);
+  background: #37373d;
+}
+
+:root[data-theme='dark'] .attachment-actions button.active {
+  color: var(--accent);
+}
+
 :root[data-theme='dark'] .icon-button:active:not(:disabled),
 :root[data-theme='dark'] .reply-shortcut:active:not(:disabled),
 :root[data-theme='dark'] .read-status:active:not(:disabled) {
