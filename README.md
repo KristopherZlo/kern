@@ -34,6 +34,8 @@ The server checks new mail every two minutes and imports up to 200 older message
 
 Conversation lists, search results, and message history load 50 items at a time. Use **Load more conversations**, **Load more results**, or **Load older messages** to continue. Conversation search and the Files panel cover loaded messages; global search covers all imported mail. Offline reading keeps the most recent page of each cached view.
 
+Click **Search mail** or press **Ctrl+K** (Cmd+K on macOS) to open mail search. Use the arrow keys to select a result, Enter to open it, and Escape to close search. Spam shows only messages with Gmail's spam label; other messages from the same sender remain in normal mail.
+
 - Confirm a successful sync in Settings → Accounts.
 - Open a received message and its attachments.
 - Send to an address you control. Confirm the review, wait for provider acceptance, and check the recipient's mailbox.

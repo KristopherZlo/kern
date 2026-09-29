@@ -4462,3 +4462,53 @@ input[aria-invalid='true'] {
   opacity: 0.5;
   cursor: default;
 }
+
+.search-trigger {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  background: var(--surface-warm);
+  cursor: pointer;
+}
+
+.search-trigger:hover { border-color: var(--accent); }
+.search-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.search-trigger span { flex: 1; }
+.search-trigger kbd, .mail-search kbd { font: inherit; font-size: 11px; color: var(--muted); }
+
+.mail-search {
+  width: min(680px, calc(100vw - 32px));
+  max-height: 76vh;
+  margin: 12vh auto auto;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+}
+
+.mail-search::backdrop { background: var(--scrim); }
+.mail-search-input { display: flex; align-items: center; gap: 12px; padding: 18px; border-bottom: 1px solid var(--line); }
+.mail-search-input > svg { flex-shrink: 0; color: var(--muted); }
+.mail-search-input input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; font: inherit; font-size: 18px; color: var(--ink); background: transparent; }
+.mail-search-input:focus-within { border-bottom-color: var(--accent); }
+.mail-search-input button { display: grid; place-items: center; padding: 4px; border: 0; color: var(--muted); background: transparent; cursor: pointer; }
+.mail-search-status { padding: 10px 18px; color: var(--muted); font-size: 12px; }
+.mail-search-results { max-height: 48vh; overflow-y: auto; padding: 0 8px; }
+.mail-search-results > button { display: block; width: 100%; padding: 12px 10px; border: 0; border-radius: 4px; color: var(--ink); background: transparent; text-align: left; font: inherit; cursor: pointer; }
+.mail-search-results > button[aria-selected='true'] { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
+.mail-search-sender { display: flex; align-items: baseline; gap: 16px; }
+.mail-search-sender strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.mail-search-sender time { flex-shrink: 0; color: var(--muted); font-size: 11px; }
+.mail-search-preview, .mail-search-address { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; font-size: 13px; }
+.mail-search-address { color: var(--muted); font-size: 11px; }
+.mail-search-empty { padding: 24px 18px; color: var(--muted); font-size: 14px; }
+.mail-search footer { display: flex; flex-wrap: wrap; gap: 16px; padding: 12px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; background: var(--surface-warm); }
+
+@media (max-width: 600px) {
+  .mail-search { margin-top: 6vh; }
+  .mail-search-input input { font-size: 16px; }
+}

@@ -61,6 +61,7 @@ import {
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
 import { mergePages, unreadDelta } from './mail-pages'
+import { MailSearch } from './MailSearch'
 
 type AccountId = string
 type FolderId = string
@@ -911,6 +912,8 @@ export default function App() {
   const [activeId, setActiveId] = useState(initialConversationID)
   const [activeTopic, setActiveTopic] = useState(messageTopicID(seedConversations[0]?.messages.at(-1)))
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchSelectedID = useRef('')
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false)
   const [conversationSearch, setConversationSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -1008,7 +1011,7 @@ export default function App() {
     queryFn: ({ pageParam }) => mailApi.searchConversations(debouncedSearch, accountFilter, pageParam),
     getNextPageParam: page => page.nextCursor,
     select: selectSearchPages,
-    enabled: hasMailbox && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
+    enabled: searchOpen && hasMailbox && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -1052,6 +1055,17 @@ export default function App() {
   useEffect(() => storePreference('kern-previews', showConversationPreviews ? 'show' : 'hide'), [showConversationPreviews])
 
   useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setSearchOpen(open => !open)
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
+
+  useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
     return () => window.clearTimeout(timer)
   }, [searchQuery])
@@ -1082,7 +1096,7 @@ export default function App() {
     setAccountFilter(current => current === 'all' || nextAccounts.some(account => account.id === current) ? current : 'all')
     setComposerAccount(current => nextAccounts.some(account => account.id === current) ? current : nextAccounts[0]?.id ?? '')
     const nextConversations = mailboxQuery.data.conversations.map(conversation => mapApiConversation(conversation, activeFolder))
-    const selectedSearchResult = debouncedSearch && conversations.find(conversation => conversation.id === activeId)
+    const selectedSearchResult = searchSelectedID.current === activeId && conversations.find(conversation => conversation.id === activeId)
     if (selectedSearchResult && !nextConversations.some(conversation => conversation.id === activeId)) nextConversations.push(selectedSearchResult)
     if (nextConversations.length > 0) {
       const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
@@ -1166,9 +1180,9 @@ export default function App() {
       }
       void mailboxQuery.refetch()
       if (activeId) void conversationQuery.refetch()
-      if (debouncedSearch) void searchResultsQuery.refetch()
+      if (searchOpen && debouncedSearch) void searchResultsQuery.refetch()
     })
-  }, [activeId, activeFolder, accountFilter, debouncedSearch, mailboxQuery.data?.offline, hasMailbox])
+  }, [activeId, activeFolder, accountFilter, debouncedSearch, searchOpen, mailboxQuery.data?.offline, hasMailbox])
 
   useEffect(() => {
     const reconnect = () => void mailboxQuery.refetch()
@@ -1233,42 +1247,33 @@ export default function App() {
   }, [conversations, newMail.recipientQuery, newMail.recipients])
   const recipientQueryIsValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newMail.recipientQuery.trim())
 
-  const filteredConversations = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase()
-    const hasServerResults = Boolean(normalizedQuery && debouncedSearch.toLowerCase() === normalizedQuery && searchResultsQuery.data)
-    const source = hasServerResults ? (searchResultsQuery.data ?? []).map(result => {
-      const summary = mapApiConversation(result, 'all')
-      const loaded = conversations.find(conversation => conversation.id === summary.id)
-      return loaded ? {
-        ...summary,
-        pinned: loaded.pinnedFolders?.includes('all') ?? summary.pinned,
-        pinnedFolders: loaded.pinnedFolders,
-        muted: loaded.muted,
-        archived: loaded.archived,
-        spam: loaded.spam,
-        folders: loaded.folders,
-        messages: loaded.messages.length ? loaded.messages : summary.messages,
-      } : summary
-    }) : conversations
-    return source
-      .filter(conversation => hasMailbox || accountFilter === 'all' || conversation.account === accountFilter)
-      .filter(conversation => hasServerResults || (activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam))
-      .filter(conversation => {
-        if (hasServerResults) return true
-        if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
-        if (activeFolder === 'unread') return unreadCount(conversation) > 0
-        return conversation.folders.includes(activeFolder)
-      })
-      .filter(conversation => !normalizedQuery || hasServerResults
-        || [conversation.name, conversation.address, conversation.preview, ...conversation.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(normalizedQuery))
-      .sort((a, b) => {
-        const score = (conversation: Conversation) => Number(Boolean(conversation.pinned)) * 100
-          + Number(conversation.folders.includes('important')) * 20
-          + Number(unreadCount(conversation) > 0 && !conversation.muted) * 10
-          - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
-        return score(b) - score(a)
-      })
-  }, [accountFilter, activeFolder, conversations, debouncedSearch, hasMailbox, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
+  const searchMatches = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (query && hasMailbox && !mailboxQuery.data?.offline) {
+      return debouncedSearch.toLowerCase() === query ? (searchResultsQuery.data ?? []).map(item => mapApiConversation(item)) : []
+    }
+    return conversations.filter(item => !query || [item.name, item.address, item.preview,
+      ...item.messages.flatMap(message => [message.topic, ...message.body])].join(' ').toLowerCase().includes(query))
+  }, [searchQuery, debouncedSearch, hasMailbox, mailboxQuery.data?.offline, searchResultsQuery.data, conversations])
+
+  const mailboxConversationIDs = useMemo(() => new Set(mailboxQuery.data?.conversations.map(item => item.id) ?? []), [mailboxQuery.data])
+  const filteredConversations = useMemo(() => conversations
+    .filter(conversation => hasMailbox
+      ? mailboxConversationIDs.has(conversation.id)
+      : accountFilter === 'all' || conversation.account === accountFilter)
+    .filter(conversation => activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam)
+    .filter(conversation => {
+      if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
+      if (activeFolder === 'unread') return unreadCount(conversation) > 0
+      return conversation.folders.includes(activeFolder)
+    })
+    .sort((a, b) => {
+      const score = (conversation: Conversation) => Number(Boolean(conversation.pinned)) * 100
+        + Number(conversation.folders.includes('important')) * 20
+        + Number(unreadCount(conversation) > 0 && !conversation.muted) * 10
+        - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
+      return score(b) - score(a)
+    }), [accountFilter, activeFolder, conversations, hasMailbox, mailboxConversationIDs])
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
   const topicMessages = messagesForTopic(activeConversation.messages, activeTopic)
@@ -1311,8 +1316,8 @@ export default function App() {
   const filteredAttachments = attachments.filter(attachment => fileFilter === 'images' ? attachment.type === 'image' : attachment.type !== 'image')
   const sharedLinks = activeConversation.messages.flatMap(linksFromMessage)
 
-  const selectConversation = (id: string) => {
-    const conversation = filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
+  const selectConversation = (id: string, searchResult?: Conversation) => {
+    const conversation = searchResult ?? filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
     if (!conversation) return
     setConversations(items => items.some(item => item.id === id) ? items : [conversation, ...items])
     activeIdRef.current = id
@@ -1389,7 +1394,7 @@ export default function App() {
     }
     const conversation = filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
     if (!conversation) return
-    const pinFolder = searchQuery.trim() || activeFolder === 'everything' ? 'all' : activeFolder
+    const pinFolder = activeFolder === 'everything' ? 'all' : activeFolder
     const pinnedFolders = (conversation.pinnedFolders ?? []).filter(folder => folder !== pinFolder)
     if (!conversation.pinned) pinnedFolders.push(pinFolder)
     setConversations(items => {
@@ -1415,6 +1420,7 @@ export default function App() {
   }
 
   const chooseFolder = (folder: FolderId) => {
+    searchSelectedID.current = ''
     setActiveFolder(folder)
     setSidebarOpen(false)
     setRowMenu(null)
@@ -2319,13 +2325,11 @@ export default function App() {
         <header className="list-header">
           <div className="list-title-row">
             <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
-            <div><h1>{searchQuery.trim() ? 'Search results' : activeFolderName}</h1><span>{filteredConversations.length}{(searchQuery.trim() ? searchResultsQuery.hasNextPage : mailboxQuery.hasNextPage) ? '+' : ''} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError && !hasMailbox ? ' · Local demo data' : ''}</span></div>
+            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length}{mailboxQuery.hasNextPage ? '+' : ''} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError && !hasMailbox ? ' · Local demo data' : ''}</span></div>
           </div>
-          <label className="search-field">
-            <Search size={17} />
-            <input value={searchQuery} onChange={event => setSearchQuery(event.target.value)} placeholder="Search mail" aria-label="Search mail" />
-            {searchQuery && <button type="button" aria-label="Clear search" onClick={() => setSearchQuery('')}><X size={15} /></button>}
-          </label>
+          <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
+            <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
+          </button>
         </header>
 
         <div className="folder-tabs" aria-label="Quick folders">
@@ -2336,7 +2340,7 @@ export default function App() {
 
         <div className="conversation-rows" onScroll={() => setRowMenu(null)}>
           {filteredConversations.length === 0 && (
-            <div className="empty-state"><Search size={22} /><strong>No conversations found</strong><span>Try a different folder or search.</span></div>
+            <div className="empty-state"><Search size={22} /><strong>No conversations found</strong><span>Try another folder or search your mail.</span></div>
           )}
           {filteredConversations.map(conversation => {
             const unread = unreadCount(conversation)
@@ -2374,13 +2378,8 @@ export default function App() {
               </div>
             </article>
           })}
-          {searchQuery.trim() ? <>
-            {searchResultsQuery.hasNextPage && <button className="load-more" type="button" disabled={searchResultsQuery.isFetching} onClick={() => void searchResultsQuery.fetchNextPage()}>{searchResultsQuery.isFetchingNextPage ? 'Loading…' : 'Load more results'}</button>}
-            {searchResultsQuery.isError && <p className="form-error" role="alert">{apiErrorMessage(searchResultsQuery.error)}</p>}
-          </> : <>
-            {mailboxQuery.hasNextPage && <button className="load-more" type="button" disabled={mailboxQuery.isFetching} onClick={() => void mailboxQuery.fetchNextPage()}>{mailboxQuery.isFetchingNextPage ? 'Loading…' : 'Load more conversations'}</button>}
-            {mailboxQuery.isFetchNextPageError && <p className="form-error" role="alert">{apiErrorMessage(mailboxQuery.error)}</p>}
-          </>}
+          {mailboxQuery.hasNextPage && <button className="load-more" type="button" disabled={mailboxQuery.isFetching} onClick={() => void mailboxQuery.fetchNextPage()}>{mailboxQuery.isFetchingNextPage ? 'Loading…' : 'Load more conversations'}</button>}
+          {mailboxQuery.isFetchNextPageError && <p className="form-error" role="alert">{apiErrorMessage(mailboxQuery.error)}</p>}
         </div>
 
         <button className="mobile-compose" type="button" aria-label="New message" onClick={openNewMail}><Pencil size={20} /></button>
@@ -2912,6 +2911,19 @@ export default function App() {
           <button type="button" onClick={() => setSyncError(null)} aria-label="Dismiss error"><X size={15} /></button>
         </div>
       )}
+      {searchOpen && <MailSearch query={searchQuery} onQuery={setSearchQuery} results={searchMatches}
+        loading={Boolean(searchQuery.trim()) && (debouncedSearch !== searchQuery.trim() || searchResultsQuery.isFetching)}
+        error={searchResultsQuery.isError ? apiErrorMessage(searchResultsQuery.error) : undefined}
+        hasMore={Boolean(searchQuery.trim()) && Boolean(searchResultsQuery.hasNextPage)}
+        onLoadMore={() => void searchResultsQuery.fetchNextPage()} offline={Boolean(mailboxQuery.data?.offline) || !hasMailbox}
+        onClose={() => setSearchOpen(false)} onSelect={id => {
+          const result = searchMatches.find(item => item.id === id)
+          if (!result) return
+          searchSelectedID.current = id
+          setActiveFolder(result.spam ? 'spam' : result.archived ? 'archive' : 'all')
+          selectConversation(id, result)
+          setSearchOpen(false)
+        }} />}
     </main>
   )
 }
