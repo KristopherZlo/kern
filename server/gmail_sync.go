@@ -330,13 +330,20 @@ func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, a
 	if err != nil {
 		return "", fmt.Errorf("save Gmail message: %w", err)
 	}
-	if _, err := transaction.Exec(ctx, "DELETE FROM attachments WHERE message_id = $1", messageID); err != nil {
+	attachmentIDs := make([]string, 0, len(message.Attachments))
+	for _, attachment := range message.Attachments {
+		attachmentIDs = append(attachmentIDs, attachment.ProviderID)
+	}
+	if _, err := transaction.Exec(ctx, "DELETE FROM attachments WHERE message_id = $1 AND NOT (provider_attachment_id = ANY($2::text[]))", messageID, attachmentIDs); err != nil {
 		return "", fmt.Errorf("clear Gmail attachments: %w", err)
 	}
 	for _, attachment := range message.Attachments {
 		if _, err := transaction.Exec(ctx, `INSERT INTO attachments (
 			message_id, provider_attachment_id, file_name, content_type, byte_size, content_id, is_inline
-		) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7)`, messageID, attachment.ProviderID, attachment.Name,
+		) VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7)
+		ON CONFLICT (message_id, provider_attachment_id) DO UPDATE SET file_name = EXCLUDED.file_name,
+		content_type = EXCLUDED.content_type, byte_size = EXCLUDED.byte_size, content_id = EXCLUDED.content_id,
+		is_inline = EXCLUDED.is_inline`, messageID, attachment.ProviderID, attachment.Name,
 			attachment.Type, attachment.Size, attachment.ContentID, attachment.Inline); err != nil {
 			return "", fmt.Errorf("save Gmail attachment: %w", err)
 		}

@@ -95,7 +95,10 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 			}
 			writeTestJSON(writer, map[string]any{"id": "sent-1", "threadId": "t1", "labelIds": []string{"SENT"}})
 		case "/gmail/v1/users/me/messages/m1/attachments/a1":
-			writeTestJSON(writer, map[string]any{"data": base64.RawURLEncoding.EncodeToString([]byte("file")), "size": 4})
+			writeTestJSON(writer, map[string]any{"data": base64.URLEncoding.EncodeToString([]byte("file")), "size": 4})
+		case "/gmail/v1/users/me/messages/m1/attachments/limited":
+			writer.WriteHeader(http.StatusForbidden)
+			writeTestJSON(writer, map[string]any{"error": map[string]any{"errors": []map[string]string{{"reason": "userRateLimitExceeded"}}}})
 		default:
 			t.Errorf("unexpected provider URL %s%s", providerURL, request.URL.Path)
 			writer.WriteHeader(http.StatusNotFound)
@@ -142,6 +145,9 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	attachment, err := provider.GetAttachment(t.Context(), fixture.accountID, "m1", "a1")
 	if err != nil || string(attachment) != "file" {
 		t.Fatalf("attachment is %q, error is %v", attachment, err)
+	}
+	if _, err := provider.GetAttachment(t.Context(), fixture.accountID, "m1", "limited"); err != errProviderRateLimit {
+		t.Fatalf("quota failure must not request reauthorization: %v", err)
 	}
 	var saved []byte
 	if err := fixture.store.pool.QueryRow(t.Context(), "SELECT encrypted_credentials FROM mail_accounts WHERE id = $1", fixture.accountID).Scan(&saved); err != nil {

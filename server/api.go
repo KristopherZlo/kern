@@ -775,6 +775,9 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusServiceUnavailable, "service_unavailable", "The service is not configured.")
 	case errors.Is(err, errProviderAuthorization):
 		writeError(writer, http.StatusConflict, "provider_authorization", "Reconnect the email account and try again.")
+	case errors.Is(err, errProviderRateLimit):
+		writer.Header().Set("Retry-After", "60")
+		writeError(writer, http.StatusTooManyRequests, "provider_rate_limit", "Gmail is busy. Wait a minute and try again.")
 	default:
 		api.logger.Error("request failed", "error", err)
 		writeError(writer, http.StatusInternalServerError, "internal_error", "The request failed.")

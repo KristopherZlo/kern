@@ -23,6 +23,7 @@ const googleGmailEndpoint = "https://gmail.googleapis.com/gmail/v1"
 var (
 	errProviderAuthorization = errors.New("provider authorization failed")
 	errProviderCursor        = errors.New("provider cursor expired")
+	errProviderRateLimit     = errors.New("provider rate limit exceeded")
 )
 
 type GmailConfig struct {
@@ -126,7 +127,7 @@ func (provider *GmailProvider) GetOriginal(ctx context.Context, accountID, messa
 	if response.Raw == "" || len(response.Raw) > base64.RawURLEncoding.EncodedLen(maxStoredBodyBytes) {
 		return nil, errors.New("Gmail original message is unavailable or too large")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(response.Raw)
+	raw, err := decodeBase64URL(response.Raw)
 	if err != nil || len(raw) > maxStoredBodyBytes {
 		return nil, errors.New("Gmail returned an invalid original message")
 	}
@@ -233,7 +234,7 @@ func (provider *GmailProvider) GetAttachment(ctx context.Context, accountID, mes
 	if response.Size < 0 || response.Size > 35<<20 {
 		return nil, errors.New("Gmail attachment is too large")
 	}
-	data, err := base64.RawURLEncoding.DecodeString(response.Data)
+	data, err := decodeBase64URL(response.Data)
 	if err != nil || int64(len(data)) != response.Size {
 		return nil, errors.New("Gmail returned an invalid attachment")
 	}
@@ -277,8 +278,23 @@ func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, pa
 			continue
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			var failure struct {
+				Error struct {
+					Errors []struct {
+						Reason string `json:"reason"`
+					} `json:"errors"`
+				} `json:"error"`
+			}
+			_ = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure)
 			response.Body.Close()
+			if response.StatusCode == http.StatusTooManyRequests {
+				return errProviderRateLimit
+			}
+			for _, detail := range failure.Error.Errors {
+				if detail.Reason == "rateLimitExceeded" || detail.Reason == "userRateLimitExceeded" || detail.Reason == "dailyLimitExceeded" {
+					return errProviderRateLimit
+				}
+			}
 			if response.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/history") {
 				return errProviderCursor
 			}
@@ -295,7 +311,11 @@ func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, pa
 			_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 			return err
 		}
-		if err := json.NewDecoder(io.LimitReader(response.Body, 10<<20)).Decode(target); err != nil {
+		limit := int64(10 << 20)
+		if strings.Contains(path, "/attachments/") {
+			limit = 50 << 20 // A 35 MiB attachment grows when encoded as base64.
+		}
+		if err := json.NewDecoder(io.LimitReader(response.Body, limit)).Decode(target); err != nil {
 			return fmt.Errorf("decode Gmail response: %w", err)
 		}
 		return nil

@@ -154,6 +154,11 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 		t.Fatalf("automatic folders are %#v", folders)
 	}
 	message := provider.messages["sync-message-1"]
+	var attachmentBefore, attachmentAfter string
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT a.id::text FROM attachments a JOIN messages m ON m.id = a.message_id
+		WHERE m.mail_account_id = $1 AND m.provider_message_id = 'sync-message-1'`, fixture.accountID).Scan(&attachmentBefore); err != nil {
+		t.Fatal(err)
+	}
 	message.LabelIDs = []string{"INBOX", "IMPORTANT"}
 	provider.messages["sync-message-1"] = message
 	provider.history["100"] = ProviderHistoryPage{ChangedIDs: []string{"sync-message-1"}, HistoryID: "101"}
@@ -166,6 +171,10 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	}
 	if readState != "read" {
 		t.Fatalf("partial sync read state is %q", readState)
+	}
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT a.id::text FROM attachments a JOIN messages m ON m.id = a.message_id
+		WHERE m.mail_account_id = $1 AND m.provider_message_id = 'sync-message-1'`, fixture.accountID).Scan(&attachmentAfter); err != nil || attachmentAfter != attachmentBefore {
+		t.Fatal("label synchronization changed the attachment download address")
 	}
 	if len(notifier.notifications) != 0 {
 		t.Fatalf("full sync or label update created notifications: %#v", notifier.notifications)
