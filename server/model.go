@@ -77,6 +77,7 @@ type Conversation struct {
 	Archived         bool         `json:"archived,omitempty"`
 	Spam             bool         `json:"spam,omitempty"`
 	Messages         []Message    `json:"messages"`
+	NextCursor       string       `json:"nextCursor,omitempty"`
 }
 
 type Folder struct {

@@ -1,4 +1,4 @@
-const CACHE = 'kern-shell-v4'
+const CACHE = 'kern-shell-v5'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png']
 const RUNTIME_LIMIT = 32
 

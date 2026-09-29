@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -319,7 +320,8 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 	return conversation, nil
 }
 
-func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, accountID, query string) ([]Conversation, error) {
+func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, accountID, query string, options ...PageRequest) ([]Conversation, error) {
+	page := pageOptions(options)
 	folderID = strings.TrimSpace(folderID)
 	accountID = strings.TrimSpace(accountID)
 	query = strings.TrimSpace(query)
@@ -327,6 +329,9 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 		FROM conversations c
 		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
 		WHERE c.user_id = $1
+		AND ($7 = '' OR (EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
+			WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END),
+			c.updated_at, c.id::text) < ($5::boolean, $6::timestamptz, $7::text))
 		AND ($3 = '' OR $3 = 'all' OR EXISTS (
 			SELECT 1 FROM threads at WHERE at.conversation_id = c.id AND at.mail_account_id::text = $3
 		))
@@ -362,7 +367,8 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND lower(sa.file_name) LIKE '%' || lower($4) || '%'))
 		ORDER BY EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
 			WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END) DESC,
-			c.updated_at DESC`, userID, folderID, accountID, query)
+			c.updated_at DESC, c.id::text DESC LIMIT $8`, userID, folderID, accountID, query,
+		page.Before.Pinned, page.Before.At, page.Before.ID, page.Limit+1)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
@@ -373,12 +379,18 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 		if err != nil {
 			return nil, fmt.Errorf("scan conversation: %w", err)
 		}
+		pinFolder := folderID
+		if pinFolder == "" || pinFolder == "everything" {
+			pinFolder = "all"
+		}
+		conversation.Pinned = contains(conversation.PinnedFolders, pinFolder)
 		conversations = append(conversations, conversation)
 	}
 	return conversations, rows.Err()
 }
 
-func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Conversation, error) {
+func (s *PostgresStore) Conversation(ctx context.Context, userID, id string, options ...PageRequest) (Conversation, error) {
+	page := pageOptions(options)
 	conversation, err := scanConversation(s.pool.QueryRow(ctx, `SELECT `+conversationColumns+`
 		FROM conversations c
 		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
@@ -394,12 +406,13 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 		m.subject, m.sent_at, m.text_body, COALESCE(m.sanitized_html, ''), m.read_state,
 		COALESCE(m.delivery_state, '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id
-		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL ORDER BY m.sent_at, m.id`, conversation.ID)
+		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL
+		AND ($3 = '' OR (m.sent_at, m.id::text) < ($2::timestamptz, $3::text))
+		ORDER BY m.sent_at DESC, m.id::text DESC LIMIT $4`, conversation.ID, page.Before.At, page.Before.ID, page.Limit+1)
 	if err != nil {
 		return Conversation{}, fmt.Errorf("list messages: %w", err)
 	}
 	defer rows.Close()
-	messageIndexes := make(map[string]int)
 	for rows.Next() {
 		var message Message
 		var body string
@@ -412,16 +425,27 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string) (Co
 		if message.Sender == "you" {
 			message.ReadState = ""
 		}
-		messageIndexes[message.ID] = len(conversation.Messages)
 		conversation.Messages = append(conversation.Messages, message)
 	}
 	if err := rows.Err(); err != nil {
 		return Conversation{}, fmt.Errorf("list messages: %w", err)
 	}
+	if len(conversation.Messages) > page.Limit {
+		conversation.Messages = conversation.Messages[:page.Limit]
+		last := conversation.Messages[len(conversation.Messages)-1]
+		conversation.NextCursor = encodeCursor(PageCursor{ID: last.ID, At: last.SentAt})
+	}
+	slices.Reverse(conversation.Messages)
+	messageIndexes := make(map[string]int)
+	messageIDs := make([]string, 0, len(conversation.Messages))
+	for index, message := range conversation.Messages {
+		messageIndexes[message.ID] = index
+		messageIDs = append(messageIDs, message.ID)
+	}
 	attachmentRows, err := s.pool.Query(ctx, `SELECT a.message_id::text, a.id::text, a.file_name, a.byte_size, a.content_type,
 		a.is_inline, COALESCE(a.content_id, '')
 		FROM attachments a JOIN messages m ON m.id = a.message_id JOIN threads t ON t.id = m.thread_id
-		WHERE t.conversation_id = $1 ORDER BY a.id`, conversation.ID)
+		WHERE t.conversation_id = $1 AND m.id::text = ANY($2::text[]) ORDER BY a.id`, conversation.ID, messageIDs)
 	if err != nil {
 		return Conversation{}, fmt.Errorf("list attachments: %w", err)
 	}

@@ -32,6 +32,8 @@ Google External apps in Testing have a [seven-day refresh-token lifetime](https:
 
 The server checks new mail every two minutes and imports up to 200 older messages per pass. It saves import progress between passes and restarts. Settings shows when history is still importing. Search covers the mail imported so far. The Sync button starts another pass.
 
+Conversation lists, search results, and message history load 50 items at a time. Use **Load more conversations**, **Load more results**, or **Load older messages** to continue. Conversation search and the Files panel cover loaded messages; global search covers all imported mail. Offline reading keeps the most recent page of each cached view.
+
 - Confirm a successful sync in Settings → Accounts.
 - Open a received message and its attachments.
 - Send to an address you control. Confirm the review, wait for provider acceptance, and check the recipient's mailbox.

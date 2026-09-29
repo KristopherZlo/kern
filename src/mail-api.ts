@@ -57,6 +57,7 @@ export type ApiMessage = {
 }
 
 export type ApiConversation = {
+  nextCursor?: string
   id: string
   name: string
   address: string
@@ -96,11 +97,14 @@ export type ApiFolder = {
 export type ApiFolderRule = { field: string; value: string; exclude?: boolean }
 
 export type ApiMailbox = {
+  nextCursor?: string
   accounts: ApiAccount[]
   folders: ApiFolder[]
   conversations: ApiConversation[]
   offline?: boolean
 }
+
+export type ApiConversationPage = { items: ApiConversation[]; nextCursor?: string }
 
 export type ApiPushConfiguration = { enabled: boolean; publicKey?: string }
 export type ApiPushSubscription = { endpoint: string; keys: { p256dh: string; auth: string } }
@@ -242,19 +246,19 @@ const draftInput = (draft: DraftInput): DraftInput => ({
 })
 
 export const mailApi = {
-  async loadMailbox(folder = 'all', account = 'all'): Promise<ApiMailbox> {
+  async loadMailbox(folder = 'all', account = 'all', cursor = ''): Promise<ApiMailbox> {
     const cacheKey = mailboxCacheKey(folder, account)
     try {
-      const [accounts, folders, conversations] = await Promise.all([
+      const [accounts, folders, page] = await Promise.all([
         request<ApiAccount[]>('/api/v1/accounts'),
         request<ApiFolder[]>('/api/v1/folders'),
-        request<ApiConversation[]>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}`),
+        request<ApiConversationPage>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}&cursor=${encodeURIComponent(cursor)}`),
       ])
-      const mailbox: ApiMailbox = { accounts, folders, conversations }
-      void cacheMailbox(cacheKey, mailbox).catch(() => undefined)
+      const mailbox: ApiMailbox = { accounts, folders, conversations: page.items, nextCursor: page.nextCursor }
+      if (!cursor) void cacheMailbox(cacheKey, mailbox).catch(() => undefined)
       return mergeQueuedMailboxDrafts(mailbox).catch(() => mailbox)
     } catch (error) {
-      if (!(error instanceof MailApiError) || error.status !== 0) throw error
+      if (cursor || !(error instanceof MailApiError) || error.status !== 0) throw error
       const mailbox = await cachedMailbox(cacheKey).catch(() => undefined)
       if (!mailbox) throw error
       const merged = await mergeQueuedMailboxDrafts(mailbox).catch(() => mailbox)
@@ -318,21 +322,21 @@ export const mailApi = {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
   },
 
-  async loadConversation(id: string) {
+  async loadConversation(id: string, cursor = '') {
     try {
-      const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`)
-      void cacheConversation(conversation).catch(() => undefined)
+      const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}?cursor=${encodeURIComponent(cursor)}`)
+      if (!cursor) void cacheConversation(conversation).catch(() => undefined)
       return mergeQueuedConversationDraft(conversation).catch(() => conversation)
     } catch (error) {
-      if (!(error instanceof MailApiError) || error.status !== 0) throw error
+      if (cursor || !(error instanceof MailApiError) || error.status !== 0) throw error
       const conversation = await cachedConversation(id).catch(() => undefined)
       if (!conversation) throw error
       return mergeQueuedConversationDraft(conversation).catch(() => conversation)
     }
   },
 
-  searchConversations(query: string, account = 'all') {
-    return request<ApiConversation[]>(`/api/v1/conversations?folder=everything&account=${encodeURIComponent(account)}&q=${encodeURIComponent(query)}`)
+  searchConversations(query: string, account = 'all', cursor = '') {
+    return request<ApiConversationPage>(`/api/v1/conversations?folder=everything&account=${encodeURIComponent(account)}&q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`)
   },
 
   setReadState(id: string, state: 'unread' | 'read' | 'keep') {

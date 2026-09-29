@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import {
   Archive,
   ArchiveRestore,
@@ -58,8 +58,9 @@ import {
   Quote,
   X,
 } from 'lucide-react'
-import { ApiAccount, ApiAttachment, ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
+import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
+import { mergePages, unreadDelta } from './mail-pages'
 
 type AccountId = string
 type FolderId = string
@@ -884,9 +885,17 @@ const subscriptionUsesKey = (subscription: PushSubscription, key: Uint8Array) =>
   return bytes.length === key.length && bytes.every((value, index) => value === key[index])
 }
 
-const unreadCount = (conversation: Conversation) => conversation.messages.length > 0
-  ? conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
-  : conversation.unreadTotal ?? 0
+const unreadCount = (conversation: Conversation) => conversation.unreadTotal
+  ?? conversation.messages.filter(message => message.sender === 'them' && message.readState !== 'read').length
+
+const selectMailboxPages = (result: { pages: ApiMailbox[] }) => ({
+  ...result.pages[0], conversations: mergePages(result.pages.map(page => page.conversations)),
+})
+const selectConversationPages = (result: { pages: ApiConversation[] }) => ({
+  ...result.pages[0], messages: mergePages(result.pages.map(page => page.messages ?? []))
+    .sort((left, right) => Date.parse(left.sentAt) - Date.parse(right.sentAt) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
+})
+const selectSearchPages = (result: { pages: ApiConversationPage[] }) => mergePages(result.pages.map(page => page.items))
 
 export default function App() {
   const [accounts, setAccounts] = useState(seedAccounts)
@@ -966,38 +975,48 @@ export default function App() {
   const newMailDraftSaveChain = useRef(Promise.resolve())
   const lastLocalConversationDraftSave = useRef(0)
   const lastLocalStandaloneDraftSave = useRef(0)
-  const mailboxQuery = useQuery({
+  const mailboxQuery = useInfiniteQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
-    queryFn: () => mailApi.loadMailbox(activeFolder, accountFilter),
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => mailApi.loadMailbox(activeFolder, accountFilter, pageParam),
+    getNextPageParam: page => page.offline ? undefined : page.nextCursor,
+    select: selectMailboxPages,
     placeholderData: previousData => previousData,
     retry: false,
     refetchOnWindowFocus: false,
   })
-  const conversationQuery = useQuery({
+  const hasMailbox = mailboxQuery.data !== undefined
+  const conversationQuery = useInfiniteQuery({
     queryKey: ['conversation', activeId],
-    queryFn: () => mailApi.loadConversation(activeId),
-    enabled: mailboxQuery.isSuccess && Boolean(activeId),
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => mailApi.loadConversation(activeId, pageParam),
+    getNextPageParam: page => mailboxQuery.data?.offline ? undefined : page.nextCursor,
+    select: selectConversationPages,
+    enabled: hasMailbox && Boolean(activeId),
     retry: false,
     refetchOnWindowFocus: false,
   })
-  const searchResultsQuery = useQuery({
+  const searchResultsQuery = useInfiniteQuery({
     queryKey: ['conversation-search', debouncedSearch, accountFilter],
-    queryFn: () => mailApi.searchConversations(debouncedSearch, accountFilter),
-    enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => mailApi.searchConversations(debouncedSearch, accountFilter, pageParam),
+    getNextPageParam: page => page.nextCursor,
+    select: selectSearchPages,
+    enabled: hasMailbox && !mailboxQuery.data?.offline && Boolean(debouncedSearch),
     retry: false,
     refetchOnWindowFocus: false,
   })
   const pushConfigurationQuery = useQuery({
     queryKey: ['push-configuration'],
     queryFn: mailApi.pushConfiguration,
-    enabled: mailboxQuery.isSuccess && !mailboxQuery.data?.offline,
+    enabled: hasMailbox && !mailboxQuery.data?.offline,
     retry: false,
     refetchOnWindowFocus: false,
   })
   const standaloneDraftQuery = useQuery({
     queryKey: ['standalone-draft', Boolean(mailboxQuery.data?.offline)],
     queryFn: () => mailApi.loadStandaloneDraft(Boolean(mailboxQuery.data?.offline)),
-    enabled: mailboxQuery.isSuccess,
+    enabled: hasMailbox,
     retry: false,
     refetchOnWindowFocus: false,
   })
@@ -1057,6 +1076,8 @@ export default function App() {
     setAccountFilter(current => current === 'all' || nextAccounts.some(account => account.id === current) ? current : 'all')
     setComposerAccount(current => nextAccounts.some(account => account.id === current) ? current : nextAccounts[0]?.id ?? '')
     const nextConversations = mailboxQuery.data.conversations.map(conversation => mapApiConversation(conversation, activeFolder))
+    const selectedSearchResult = debouncedSearch && conversations.find(conversation => conversation.id === activeId)
+    if (selectedSearchResult && !nextConversations.some(conversation => conversation.id === activeId)) nextConversations.push(selectedSearchResult)
     if (nextConversations.length > 0) {
       const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
       setConversations(current => nextConversations.map(summary => {
@@ -1129,7 +1150,7 @@ export default function App() {
   }, [conversationQuery.data])
 
   useEffect(() => {
-    if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
+    if (!mailboxQuery.data || mailboxQuery.data.offline) return
     return mailApi.subscribe(event => {
       if (event.type === 'draft.updated' && Date.now() - lastLocalConversationDraftSave.current < 1_500) return
       if (event.type === 'draft.standalone_updated' && Date.now() - lastLocalStandaloneDraftSave.current < 1_500) return
@@ -1141,7 +1162,7 @@ export default function App() {
       void conversationQuery.refetch()
       if (debouncedSearch) void searchResultsQuery.refetch()
     })
-  }, [activeId, debouncedSearch, mailboxQuery.data?.offline, mailboxQuery.isSuccess])
+  }, [activeId, activeFolder, accountFilter, debouncedSearch, mailboxQuery.data?.offline, hasMailbox])
 
   useEffect(() => {
     const reconnect = () => void mailboxQuery.refetch()
@@ -1150,7 +1171,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
+    if (!mailboxQuery.data || mailboxQuery.data.offline) return
     void mailApi.flushDrafts()
       .then(count => {
         if (count === 0) return
@@ -1158,7 +1179,7 @@ export default function App() {
         void conversationQuery.refetch()
       })
       .catch(error => setSyncError(apiErrorMessage(error)))
-  }, [mailboxQuery.data?.offline, mailboxQuery.isSuccess])
+  }, [mailboxQuery.data?.offline, hasMailbox])
 
   useEffect(() => {
     if (mailboxQuery.data?.offline) {
@@ -1208,7 +1229,7 @@ export default function App() {
 
   const filteredConversations = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase()
-    const hasServerResults = Boolean(normalizedQuery && debouncedSearch.toLowerCase() === normalizedQuery && searchResultsQuery.isSuccess)
+    const hasServerResults = Boolean(normalizedQuery && debouncedSearch.toLowerCase() === normalizedQuery && searchResultsQuery.data)
     const source = hasServerResults ? (searchResultsQuery.data ?? []).map(result => {
       const summary = mapApiConversation(result, 'all')
       const loaded = conversations.find(conversation => conversation.id === summary.id)
@@ -1224,7 +1245,7 @@ export default function App() {
       } : summary
     }) : conversations
     return source
-      .filter(conversation => mailboxQuery.isSuccess || accountFilter === 'all' || conversation.account === accountFilter)
+      .filter(conversation => hasMailbox || accountFilter === 'all' || conversation.account === accountFilter)
       .filter(conversation => hasServerResults || (activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam))
       .filter(conversation => {
         if (hasServerResults) return true
@@ -1241,7 +1262,7 @@ export default function App() {
           - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
         return score(b) - score(a)
       })
-  }, [accountFilter, activeFolder, conversations, debouncedSearch, mailboxQuery.isSuccess, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
+  }, [accountFilter, activeFolder, conversations, debouncedSearch, hasMailbox, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
   const topicMessages = messagesForTopic(activeConversation.messages, activeTopic)
@@ -1326,7 +1347,7 @@ export default function App() {
   }
 
   const runServerMutation = (operation: () => Promise<unknown>) => {
-    if (!mailboxQuery.isSuccess || mailboxQuery.data.offline) return
+    if (!mailboxQuery.data || mailboxQuery.data.offline) return
     void operation()
       .then(() => setSyncError(null))
       .catch(error => {
@@ -1460,7 +1481,7 @@ export default function App() {
           if (inline) setNewMailInsertImage(attachment)
         }
       }
-      if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
+      if (target === 'composer' && activeIdRef.current !== targetConversationID && hasMailbox) {
         const subject = newTopic ? newSubject.trim() : replySubject
         lastLocalConversationDraftSave.current = Date.now()
         await mailApi.saveDraft(targetConversationID, {
@@ -1494,7 +1515,7 @@ export default function App() {
   })
 
   useEffect(() => {
-    if (!mailboxQuery.isSuccess || (!composerText.trim() && composerAttachments.length === 0 && !activeConversation.draft && storedAttachmentKey === '') || composerDraftRecipients.length === 0 || composerEnvelopeError) return
+    if (!mailboxQuery.data || (!newTopic && !activeReplyTarget) || (!composerText.trim() && composerAttachments.length === 0 && !activeConversation.draft && storedAttachmentKey === '') || composerDraftRecipients.length === 0 || composerEnvelopeError) return
     const subject = newTopic ? newSubject.trim() : replySubject
     const conversationId = activeConversation.id
     const attachments = composerAttachments
@@ -1528,7 +1549,7 @@ export default function App() {
       })
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.data?.offline, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, replySubject])
+  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.data?.offline, hasMailbox, newSubject, newTopic, storedAttachmentKey, replySubject])
 
   const newMailRecipientKey = newMail.recipients.map(recipient => recipient.address).join(',')
   const newMailAttachmentKey = newMail.attachments.map(attachment => attachment.id).filter(Boolean).join(',')
@@ -1536,7 +1557,7 @@ export default function App() {
     newMail.subject.trim() || newMail.body.trim() || newMail.attachments.length)
 
   useEffect(() => {
-    if (!newMailDraftReady || !mailboxQuery.isSuccess || !newMail.account || newMailEnvelopeError) return
+    if (!newMailDraftReady || !mailboxQuery.data || !newMail.account || newMailEnvelopeError) return
     const draft = {
       accountId: newMail.account,
       recipients: newMail.recipients,
@@ -1562,7 +1583,7 @@ export default function App() {
       })
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [mailboxQuery.data?.offline, mailboxQuery.isSuccess, newMail.account, newMail.body, newMail.html, newMail.subject, newMail.cc, newMail.bcc, newMailAttachmentKey, newMailDraftReady, newMailEnvelopeError, newMailRecipientKey])
+  }, [mailboxQuery.data?.offline, hasMailbox, newMail.account, newMail.body, newMail.html, newMail.subject, newMail.cc, newMail.bcc, newMailAttachmentKey, newMailDraftReady, newMailEnvelopeError, newMailRecipientKey])
 
   const openNewMail = () => {
     setNewMail(draft => ({ ...draft, account: accounts.some(account => account.id === draft.account) ? draft.account : accounts[0]?.id ?? '' }))
@@ -1657,7 +1678,7 @@ export default function App() {
       return
     }
     let id = `custom-${Date.now()}` as FolderId
-    if (mailboxQuery.isSuccess) {
+    if (hasMailbox) {
       try {
         const folder = await mailApi.createFolder(folderDraft.name.trim(), folderDraft.iconId, folderDraft.rules
           .filter(rule => rule.value.trim())
@@ -1672,7 +1693,7 @@ export default function App() {
     if (folderDraft.addCurrent && activeConversation.id) {
       const folderIds = Array.from(new Set([...activeConversation.folders, id]))
       setConversations(items => items.map(item => item.id === activeConversation.id ? { ...item, folders: folderIds } : item))
-      if (mailboxQuery.isSuccess) {
+      if (hasMailbox) {
         try {
           await mailApi.patchConversation(activeConversation.id, { folderIds })
         } catch (error) {
@@ -1683,7 +1704,7 @@ export default function App() {
     setActiveFolder(id)
     setMobilePane('list')
     setNewFolderOpen(false)
-    if (mailboxQuery.isSuccess) void mailboxQuery.refetch()
+    if (hasMailbox) void mailboxQuery.refetch()
   }
 
   const requestNewMail = (event: FormEvent) => {
@@ -1725,7 +1746,7 @@ export default function App() {
   const requestSend = (event: FormEvent) => {
     event.preventDefault()
     const recipients = newTopic ? recipientsFromAddresses(conversationAddresses, conversations) : composerRecipients
-    if (composerUploading || pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || recipients.length === 0 || composerEnvelopeError || !composerText.trim() || (newTopic && !newSubject.trim())) return
+    if (composerUploading || pendingSend || (!newTopic && !activeReplyTarget) || (hasMailbox && !conversationQuery.data) || recipients.length === 0 || composerEnvelopeError || !composerText.trim() || (newTopic && !newSubject.trim())) return
     const topic = newTopic ? newSubject.trim() : replySubject || 'No subject'
     const newMessage: MailMessage = {
       id: `local-${Date.now()}`,
@@ -1764,7 +1785,7 @@ export default function App() {
     const requestStartedAt = Date.now()
     setSendSubmitting(true)
     try {
-      const result = mailboxQuery.isSuccess
+      const result = hasMailbox
         ? await mailApi.createOutgoing({
             conversationId: review.conversationTemplate ? undefined : review.conversationId,
             threadId: review.threadId,
@@ -1884,7 +1905,7 @@ export default function App() {
       }
       setPendingSend(null)
       setSyncError(null)
-      if (mailboxQuery.isSuccess) void mailboxQuery.refetch()
+      if (hasMailbox) void mailboxQuery.refetch()
     } catch (error) {
       setPendingSend(null)
       setSyncError(apiErrorMessage(error))
@@ -1922,7 +1943,8 @@ export default function App() {
       return
     }
     setConversations(items => items.map(item => item.id === conversationId
-      ? { ...item, messages: item.messages.map(message => message.id === messageId ? { ...message, readState } : message) }
+      ? { ...item, unreadTotal: unreadCount(item) + unreadDelta(item.messages, new Set([messageId]), readState),
+        messages: item.messages.map(message => message.id === messageId ? { ...message, readState } : message) }
       : item))
     setStatusMenuId(null)
     runServerMutation(() => mailApi.setReadState(messageId, readState))
@@ -2154,9 +2176,10 @@ export default function App() {
     }
     const visibleIds = new Set(topicMessages.filter(message => message.sender === 'them').map(message => message.id))
     setConversations(items => items.map(item => item.id === activeConversation.id
-      ? { ...item, messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }
+      ? { ...item, unreadTotal: unreadCount(item) + unreadDelta(item.messages, visibleIds, 'read'),
+        messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }
       : item))
-    if (mailboxQuery.isSuccess) runServerMutation(() => Promise.all(Array.from(visibleIds, id => mailApi.setReadState(id, 'read'))))
+    if (hasMailbox) runServerMutation(() => Promise.all(Array.from(visibleIds, id => mailApi.setReadState(id, 'read'))))
   }
 
   const account = accounts.find(item => item.id === activeConversation.account) ?? accounts[0]
@@ -2204,7 +2227,7 @@ export default function App() {
     )
   }
 
-  if (mailboxQuery.isError && import.meta.env.PROD) {
+  if (mailboxQuery.isError && !mailboxQuery.data && import.meta.env.PROD) {
     return (
       <main className="sign-in-view">
         <section className="sign-in-panel">
@@ -2217,7 +2240,7 @@ export default function App() {
     )
   }
 
-  if (mailboxQuery.isSuccess && accounts.length === 0) {
+  if (hasMailbox && accounts.length === 0) {
     return (
       <main className="sign-in-view">
         <section className="sign-in-panel">
@@ -2258,10 +2281,10 @@ export default function App() {
           {allFolderItems.filter(item => showAllFolders || ['all', 'unread', 'important'].includes(item.id) || item.id === activeFolder
             || customFolders.slice(0, 2).some(folder => folder.id === item.id)).map(item => {
             const Icon = item.icon
-            const count = folderCount(item.id)
+            const count = hasMailbox && item.id !== activeFolder ? 0 : folderCount(item.id)
             return (
               <button key={item.id} title={item.label} className={activeFolder === item.id ? 'selected' : ''} type="button" onClick={() => chooseFolder(item.id)}>
-                <Icon size={18} /><span>{item.label}</span>{count > 0 && <b>{count}</b>}
+                <Icon size={18} /><span>{item.label}</span>{count > 0 && <b title="Unread messages in loaded conversations">{count}{mailboxQuery.hasNextPage ? '+' : ''}</b>}
               </button>
             )
           })}
@@ -2290,7 +2313,7 @@ export default function App() {
         <header className="list-header">
           <div className="list-title-row">
             <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
-            <div><h1>{searchQuery.trim() ? 'Search results' : activeFolderName}</h1><span>{filteredConversations.length} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError ? ' · Local demo data' : ''}</span></div>
+            <div><h1>{searchQuery.trim() ? 'Search results' : activeFolderName}</h1><span>{filteredConversations.length}{(searchQuery.trim() ? searchResultsQuery.hasNextPage : mailboxQuery.hasNextPage) ? '+' : ''} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError && !hasMailbox ? ' · Local demo data' : ''}</span></div>
           </div>
           <label className="search-field">
             <Search size={17} />
@@ -2345,6 +2368,13 @@ export default function App() {
               </div>
             </article>
           })}
+          {searchQuery.trim() ? <>
+            {searchResultsQuery.hasNextPage && <button className="load-more" type="button" disabled={searchResultsQuery.isFetching} onClick={() => void searchResultsQuery.fetchNextPage()}>{searchResultsQuery.isFetchingNextPage ? 'Loading…' : 'Load more results'}</button>}
+            {searchResultsQuery.isError && <p className="form-error" role="alert">{apiErrorMessage(searchResultsQuery.error)}</p>}
+          </> : <>
+            {mailboxQuery.hasNextPage && <button className="load-more" type="button" disabled={mailboxQuery.isFetching} onClick={() => void mailboxQuery.fetchNextPage()}>{mailboxQuery.isFetchingNextPage ? 'Loading…' : 'Load more conversations'}</button>}
+            {mailboxQuery.isFetchNextPageError && <p className="form-error" role="alert">{apiErrorMessage(mailboxQuery.error)}</p>}
+          </>}
         </div>
 
         <button className="mobile-compose" type="button" aria-label="New message" onClick={openNewMail}><Pencil size={20} /></button>
@@ -2394,6 +2424,10 @@ export default function App() {
 
         <div className="conversation-stage">
           <div className="message-history">
+            {conversationQuery.hasNextPage && <button className="load-more" type="button" disabled={conversationQuery.isFetching || mailboxQuery.data?.offline} onClick={() => void conversationQuery.fetchNextPage()}>{conversationQuery.isFetchingNextPage ? 'Loading…' : 'Load older messages'}</button>}
+            {conversationQuery.isError && <p className="form-error" role="alert">{apiErrorMessage(conversationQuery.error)}</p>}
+            {activeConversation.draftThread && !activeReplyTarget && <p className="copy-field-hint">Load older messages to continue this draft.</p>}
+            {(conversationQuery.hasNextPage || mailboxQuery.data?.offline) && <p className="copy-field-hint">Search, files, and links in this conversation cover the loaded messages.</p>}
             {visibleMessages.length === 0 && <div className="empty-state conversation-search-empty"><Search size={22} /><strong>No matching messages</strong><span>Try a different word or search all topics.</span></div>}
             {visibleMessages.map((message, index) => {
               const previous = visibleMessages[index - 1]
@@ -2543,7 +2577,7 @@ export default function App() {
                 <i style={{ backgroundColor: sendingAccount.color }}>{sendingAccount.letter}</i><span>{sendingAccount.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
-              <button className="send-button" type="submit" disabled={composerUploading || Boolean(pendingSend) || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
+              <button className="send-button" type="submit" disabled={composerUploading || Boolean(pendingSend) || (!newTopic && !activeReplyTarget) || (hasMailbox && !conversationQuery.data) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
             </div>
           </div>
         </form>

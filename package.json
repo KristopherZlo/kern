@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "setup": "node scripts/setup.mjs",
-    "test": "tsc src/thread-topics.ts --target ES2022 --module ESNext --skipLibCheck --outDir .tools/tests && node --test tests",
+    "test": "tsc src/thread-topics.ts src/mail-pages.ts --target ES2022 --module ESNext --skipLibCheck --outDir .tools/tests && node --test tests",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview"

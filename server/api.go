@@ -402,16 +402,26 @@ func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) 
 
 func (api *API) conversations(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
-	conversations, err := api.store.Conversations(request.Context(), requestSession(request).UserID, query.Get("folder"), query.Get("account"), query.Get("q"))
+	page, err := parsePage(query)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
 	}
-	writeData(writer, http.StatusOK, conversations)
+	conversations, err := api.store.Conversations(request.Context(), requestSession(request).UserID, query.Get("folder"), query.Get("account"), query.Get("q"), page)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, conversationPage(conversations, page.Limit))
 }
 
 func (api *API) conversation(writer http.ResponseWriter, request *http.Request) {
-	conversation, err := api.store.Conversation(request.Context(), requestSession(request).UserID, request.PathValue("id"))
+	page, err := parsePage(request.URL.Query())
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	conversation, err := api.store.Conversation(request.Context(), requestSession(request).UserID, request.PathValue("id"), page)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return

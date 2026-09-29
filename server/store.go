@@ -36,8 +36,8 @@ type Store interface {
 	DeleteAccount(context.Context, string, string) error
 	Folders(context.Context, string) ([]Folder, error)
 	CreateFolder(context.Context, string, string, string, []FolderRule) (Folder, error)
-	Conversations(context.Context, string, string, string, string) ([]Conversation, error)
-	Conversation(context.Context, string, string) (Conversation, error)
+	Conversations(context.Context, string, string, string, string, ...PageRequest) ([]Conversation, error)
+	Conversation(context.Context, string, string, ...PageRequest) (Conversation, error)
 	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
 	SetReadState(context.Context, string, string, string) (Message, error)
 	CreateAttachmentUpload(context.Context, string, string, string, []byte, bool) (Attachment, error)
@@ -277,7 +277,8 @@ func validFolderRule(rule FolderRule) bool {
 	return allowed[rule.Field] && strings.TrimSpace(rule.Value) != ""
 }
 
-func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, accountID, query string) ([]Conversation, error) {
+func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, accountID, query string, options ...PageRequest) ([]Conversation, error) {
+	page := pageOptions(options)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query = strings.ToLower(strings.TrimSpace(query))
@@ -298,6 +299,9 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 		}
 		clone := cloneConversation(conversation)
 		clone.Pinned = contains(clone.PinnedFolders, pinFolder)
+		if page.Before.ID != "" && (clone.Pinned != page.Before.Pinned && clone.Pinned || clone.Pinned == page.Before.Pinned && !beforeCursor(clone.Updated, clone.ID, page.Before)) {
+			continue
+		}
 		clone.Unread = unreadMessageCount(clone.Messages)
 		clone.Messages = nil
 		if draft, ok := s.drafts[conversation.ID]; ok {
@@ -310,9 +314,9 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 		if result[i].Pinned != result[j].Pinned {
 			return result[i].Pinned
 		}
-		return result[i].Updated.After(result[j].Updated)
+		return result[i].Updated.After(result[j].Updated) || result[i].Updated.Equal(result[j].Updated) && result[i].ID > result[j].ID
 	})
-	return result, nil
+	return result[:min(len(result), page.Limit+1)], nil
 }
 
 func conversationInFolder(conversation Conversation, folderID string) bool {
@@ -357,13 +361,24 @@ func conversationMatches(conversation Conversation, query string) bool {
 	return false
 }
 
-func (s *MemoryStore) Conversation(_ context.Context, userID string, id string) (Conversation, error) {
+func (s *MemoryStore) Conversation(_ context.Context, userID string, id string, options ...PageRequest) (Conversation, error) {
+	page := pageOptions(options)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, conversation := range s.conversations {
 		if conversation.ID == id {
 			clone := cloneConversation(conversation)
 			clone.Unread = unreadMessageCount(clone.Messages)
+			clone.Messages = slices.DeleteFunc(clone.Messages, func(message Message) bool { return !beforeCursor(message.SentAt, message.ID, page.Before) })
+			sort.Slice(clone.Messages, func(i, j int) bool {
+				left, right := clone.Messages[i], clone.Messages[j]
+				return left.SentAt.Before(right.SentAt) || left.SentAt.Equal(right.SentAt) && left.ID < right.ID
+			})
+			if len(clone.Messages) > page.Limit {
+				clone.Messages = clone.Messages[len(clone.Messages)-page.Limit:]
+				first := clone.Messages[0]
+				clone.NextCursor = encodeCursor(PageCursor{ID: first.ID, At: first.SentAt})
+			}
 			if draft, ok := s.drafts[id]; ok {
 				attachments, _ := s.attachmentMetadataForUserLocked(userID, draft.AttachmentIDs)
 				applyDraft(&clone, draft, attachments)
