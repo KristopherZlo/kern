@@ -18,6 +18,7 @@ type PageCursor struct {
 type PageRequest struct {
 	Limit  int
 	Before PageCursor
+	Folder string
 }
 
 type ConversationPage struct {
@@ -38,6 +39,7 @@ func pageOptions(options []PageRequest) PageRequest {
 
 func parsePage(query url.Values) (PageRequest, error) {
 	page := pageOptions(nil)
+	page.Folder = query.Get("folder")
 	if value := query.Get("limit"); value != "" {
 		limit, err := strconv.Atoi(value)
 		if err != nil || limit < 1 || limit > 100 {

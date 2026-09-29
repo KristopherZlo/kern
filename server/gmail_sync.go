@@ -467,7 +467,9 @@ func refreshConversationState(ctx context.Context, transaction pgx.Tx, userID, c
 		updated_at = COALESCE((SELECT max(m.sent_at) FROM messages m JOIN threads t ON t.id = m.thread_id
 			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL), c.updated_at),
 		spam = EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
-			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND 'SPAM' = ANY(m.provider_labels)),
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND 'SPAM' = ANY(m.provider_labels))
+			AND NOT EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND NOT ('SPAM' = ANY(m.provider_labels))),
 		archived = NOT EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
 			WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND 'INBOX' = ANY(m.provider_labels))
 		WHERE c.user_id = $1 AND c.id = $2`, userID, conversationID); err != nil {

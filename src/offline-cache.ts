@@ -70,7 +70,7 @@ const read = async <T>(storeName: 'mailboxes' | 'conversations', key: string) =>
   return record?.value
 }
 
-export const mailboxCacheKey = (folder: string, account: string) => `${folder}\u0000${account}`
+export const mailboxCacheKey = (folder: string, account: string) => `v2\u0000${folder}\u0000${account}`
 
 export const cacheMailbox = (key: string, mailbox: ApiMailbox) => writeBounded('mailboxes', {
   key,
@@ -80,13 +80,13 @@ export const cacheMailbox = (key: string, mailbox: ApiMailbox) => writeBounded('
 
 export const cachedMailbox = (key: string) => read<ApiMailbox>('mailboxes', key)
 
-export const cacheConversation = (conversation: ApiConversation) => writeBounded('conversations', {
-  key: conversation.id,
+export const cacheConversation = (conversation: ApiConversation, folder = 'all') => writeBounded('conversations', {
+  key: mailboxCacheKey(folder, conversation.id),
   savedAt: Date.now(),
   value: conversation,
 }, conversationLimit)
 
-export const cachedConversation = (id: string) => read<ApiConversation>('conversations', id)
+export const cachedConversation = (id: string, folder = 'all') => read<ApiConversation>('conversations', mailboxCacheKey(folder, id))
 
 export const queueDraft = async (conversationId: string, draft: DraftInput, attachments?: ApiAttachment[], synced = false) => {
   const database = await openDatabase()

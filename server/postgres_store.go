@@ -302,6 +302,15 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 	(SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
 		WHERE t.conversation_id = c.id AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL)`
 
+// Folder membership belongs to messages; a sender can have both normal mail and spam.
+func scopedConversationColumns(folderParameter string) string {
+	scope := `(` + folderParameter + ` = 'everything' OR ('SPAM' = ANY(m.provider_labels)) = (` + folderParameter + ` = 'spam'))`
+	columns := strings.Replace(conversationColumns, "c.preview", `COALESCE((SELECT left(m.text_body, 500) FROM messages m
+		JOIN threads t ON t.id = m.thread_id WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND `+scope+`
+		ORDER BY m.sent_at DESC, m.id DESC LIMIT 1), '')`, 1)
+	return strings.Replace(columns, "m.read_state <> 'read' AND m.deleted_at IS NULL)", "m.read_state <> 'read' AND m.deleted_at IS NULL AND "+scope+")", 1)
+}
+
 func scanConversation(row pgx.Row) (Conversation, error) {
 	var conversation Conversation
 	var draftAttachments []byte
@@ -325,7 +334,7 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 	folderID = strings.TrimSpace(folderID)
 	accountID = strings.TrimSpace(accountID)
 	query = strings.TrimSpace(query)
-	rows, err := s.pool.Query(ctx, `SELECT `+conversationColumns+`
+	rows, err := s.pool.Query(ctx, `SELECT `+scopedConversationColumns("$2")+`
 		FROM conversations c
 		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
 		WHERE c.user_id = $1
@@ -339,7 +348,8 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 			$2 = 'everything'
 			OR ($2 IN ('', 'all') AND NOT c.archived AND NOT c.spam)
 			OR ($2 = 'archive' AND c.archived AND NOT c.spam)
-			OR ($2 = 'spam' AND c.spam)
+			OR ($2 = 'spam' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+				WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND 'SPAM' = ANY(m.provider_labels)))
 			OR ($2 = 'unread' AND NOT c.archived AND NOT c.spam AND EXISTS (
 				SELECT 1 FROM messages um JOIN threads ut ON ut.id = um.thread_id
 				WHERE ut.conversation_id = c.id AND um.sender_kind = 'them' AND um.read_state <> 'read' AND um.deleted_at IS NULL
@@ -384,6 +394,9 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 			pinFolder = "all"
 		}
 		conversation.Pinned = contains(conversation.PinnedFolders, pinFolder)
+		if folderID == "spam" {
+			conversation.Spam = true
+		}
 		conversations = append(conversations, conversation)
 	}
 	return conversations, rows.Err()
@@ -391,15 +404,18 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 
 func (s *PostgresStore) Conversation(ctx context.Context, userID, id string, options ...PageRequest) (Conversation, error) {
 	page := pageOptions(options)
-	conversation, err := scanConversation(s.pool.QueryRow(ctx, `SELECT `+conversationColumns+`
+	conversation, err := scanConversation(s.pool.QueryRow(ctx, `SELECT `+scopedConversationColumns("$3")+`
 		FROM conversations c
 		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
-		WHERE c.user_id = $1 AND c.id::text = $2`, userID, id))
+		WHERE c.user_id = $1 AND c.id::text = $2`, userID, id, page.Folder))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Conversation{}, errNotFound
 	}
 	if err != nil {
 		return Conversation{}, fmt.Errorf("get conversation: %w", err)
+	}
+	if page.Folder == "spam" {
+		conversation.Spam = true
 	}
 	rows, err := s.pool.Query(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
 		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
@@ -407,8 +423,9 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string, opt
 		COALESCE(m.delivery_state, '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id
 		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL
+		AND ($5 = 'everything' OR ('SPAM' = ANY(m.provider_labels)) = ($5 = 'spam'))
 		AND ($3 = '' OR (m.sent_at, m.id::text) < ($2::timestamptz, $3::text))
-		ORDER BY m.sent_at DESC, m.id::text DESC LIMIT $4`, conversation.ID, page.Before.At, page.Before.ID, page.Limit+1)
+		ORDER BY m.sent_at DESC, m.id::text DESC LIMIT $4`, conversation.ID, page.Before.At, page.Before.ID, page.Limit+1, page.Folder)
 	if err != nil {
 		return Conversation{}, fmt.Errorf("list messages: %w", err)
 	}

@@ -323,14 +323,15 @@ export const mailApi = {
     return request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}`, jsonRequest('PATCH', patch))
   },
 
-  async loadConversation(id: string, cursor = '') {
+  async loadConversation(id: string, cursor = '', folder = 'all') {
+    if (!id.trim()) throw new MailApiError('Choose a conversation first.', 400)
     try {
-      const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}?cursor=${encodeURIComponent(cursor)}`)
-      if (!cursor) void cacheConversation(conversation).catch(() => undefined)
+      const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}?cursor=${encodeURIComponent(cursor)}&folder=${encodeURIComponent(folder)}`)
+      if (!cursor) void cacheConversation(conversation, folder).catch(() => undefined)
       return mergeQueuedConversationDraft(conversation).catch(() => conversation)
     } catch (error) {
       if (cursor || !(error instanceof MailApiError) || error.status !== 0) throw error
-      const conversation = await cachedConversation(id).catch(() => undefined)
+      const conversation = await cachedConversation(id, folder).catch(() => undefined)
       if (!conversation) throw error
       return mergeQueuedConversationDraft(conversation).catch(() => conversation)
     }

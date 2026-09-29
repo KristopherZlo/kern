@@ -987,9 +987,9 @@ export default function App() {
   })
   const hasMailbox = mailboxQuery.data !== undefined
   const conversationQuery = useInfiniteQuery({
-    queryKey: ['conversation', activeId],
+    queryKey: ['conversation', activeId, activeFolder === 'spam' ? 'spam' : 'all'],
     initialPageParam: '',
-    queryFn: ({ pageParam }) => mailApi.loadConversation(activeId, pageParam),
+    queryFn: ({ pageParam }) => mailApi.loadConversation(activeId, pageParam, activeFolder === 'spam' ? 'spam' : 'all'),
     getNextPageParam: page => mailboxQuery.data?.offline ? undefined : page.nextCursor,
     select: selectConversationPages,
     enabled: hasMailbox && Boolean(activeId),
@@ -1159,7 +1159,7 @@ export default function App() {
         return
       }
       void mailboxQuery.refetch()
-      void conversationQuery.refetch()
+      if (activeId) void conversationQuery.refetch()
       if (debouncedSearch) void searchResultsQuery.refetch()
     })
   }, [activeId, activeFolder, accountFilter, debouncedSearch, mailboxQuery.data?.offline, hasMailbox])
@@ -1176,7 +1176,7 @@ export default function App() {
       .then(count => {
         if (count === 0) return
         void mailboxQuery.refetch()
-        void conversationQuery.refetch()
+        if (activeId) void conversationQuery.refetch()
       })
       .catch(error => setSyncError(apiErrorMessage(error)))
   }, [mailboxQuery.data?.offline, hasMailbox])
@@ -1910,7 +1910,7 @@ export default function App() {
       setPendingSend(null)
       setSyncError(apiErrorMessage(error))
       void mailboxQuery.refetch()
-      void conversationQuery.refetch()
+      if (activeId) void conversationQuery.refetch()
     } finally {
       setSendCanceling(false)
     }
