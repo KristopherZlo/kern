@@ -1271,6 +1271,7 @@ export default function App() {
     select: selectMailboxPages,
     placeholderData: previousData => previousData,
     retry: false,
+    refetchInterval: query => query.state.data?.pages[0]?.offline ? 15_000 : false,
     refetchOnWindowFocus: false,
   })
   const hasMailbox = mailboxQuery.data !== undefined
