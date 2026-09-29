@@ -25,6 +25,7 @@ export type ApiAccount = {
   lastSyncAt?: string
   syncError?: string
   historyComplete?: boolean
+  avatarUrl?: string
 }
 
 export type ApiAttachment = {
@@ -56,6 +57,7 @@ export type ApiMessage = {
   delivery?: 'waiting' | 'sent' | 'failed'
   unsubscribeUrl?: string
   oneClickUnsubscribe?: boolean
+  avatarUrl?: string
 }
 
 export type ApiConversation = {
@@ -85,6 +87,7 @@ export type ApiConversation = {
   archived?: boolean
   spam?: boolean
   messages?: ApiMessage[]
+  avatarUrl?: string
 }
 
 export type ApiFolder = {

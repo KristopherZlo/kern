@@ -134,8 +134,44 @@ func (syncer *GmailSyncer) SyncAccount(ctx context.Context, accountID string) er
 			accountID, code)
 		return err
 	}
+	syncer.syncContactAvatars(ctx, userID, accountID)
 	syncer.store.publish(userID, Event{Type: "account.synchronized", ID: accountID})
 	return nil
+}
+
+func (syncer *GmailSyncer) syncContactAvatars(ctx context.Context, userID, accountID string) {
+	provider, ok := syncer.provider.(ContactAvatarProvider)
+	if !ok {
+		return
+	}
+	var recent bool
+	if err := syncer.pool.QueryRow(ctx, `SELECT COALESCE(contact_photos_synced_at > now() - interval '24 hours', false)
+		FROM provider_sync_states WHERE mail_account_id = $1`, accountID).Scan(&recent); err != nil || recent {
+		return
+	}
+	avatars, err := provider.ContactAvatars(ctx, accountID)
+	if err != nil {
+		if errors.Is(err, errProviderContacts) {
+			_, _ = syncer.pool.Exec(ctx, `UPDATE provider_sync_states SET contact_photos_synced_at = now() WHERE mail_account_id = $1`, accountID)
+		}
+		return
+	}
+	transaction, err := syncer.pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	for address, avatarURL := range avatars {
+		if _, err := transaction.Exec(ctx, `UPDATE contacts contact SET avatar_url = $3
+			FROM contact_identities identity WHERE identity.contact_id = contact.id AND contact.user_id = $1
+			AND lower(identity.address) = lower($2)`, userID, address, avatarURL); err != nil {
+			return
+		}
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE provider_sync_states SET contact_photos_synced_at = now() WHERE mail_account_id = $1`, accountID); err != nil {
+		return
+	}
+	_ = transaction.Commit(ctx)
 }
 
 func syncAccountState(ctx context.Context, connection *pgxpool.Conn, accountID string) (string, string, string, error) {

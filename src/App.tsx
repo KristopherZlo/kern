@@ -101,6 +101,7 @@ type MailMessage = {
   delivery?: 'waiting' | 'sent' | 'failed'
   unsubscribeUrl?: string
   oneClickUnsubscribe?: boolean
+  avatarURL?: string
 }
 
 type Conversation = {
@@ -129,6 +130,7 @@ type Conversation = {
   archived?: boolean
   spam?: boolean
   messages: MailMessage[]
+  avatarURL?: string
 }
 
 type SendReview = {
@@ -180,7 +182,7 @@ type SharedLink = { href: string; label: string; message: MailMessage }
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts' | 'people' | 'services' | 'newsletters' | 'documents' | 'archive' | 'images' | 'mail'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
-type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; historyComplete?: boolean; letter: string; color: string }
+type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; historyComplete?: boolean; avatarURL?: string; letter: string; color: string }
 type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
 type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
@@ -379,8 +381,32 @@ const emptyConversation: Conversation = {
   id: '', name: '', address: '', initials: '', color: '#5f6f78', preview: '', time: '', account: '', folders: [], messages: [],
 }
 
+const avatarPalette = [
+  { backgroundColor: '#2f6f9f', color: '#fff' }, { backgroundColor: '#7255a5', color: '#fff' },
+  { backgroundColor: '#9b4f66', color: '#fff' }, { backgroundColor: '#97601f', color: '#fff' },
+  { backgroundColor: '#337665', color: '#fff' }, { backgroundColor: '#4f669f', color: '#fff' },
+  { backgroundColor: '#d8b35f', color: '#251d0d' }, { backgroundColor: '#83c6ba', color: '#102824' },
+  { backgroundColor: '#d39aaa', color: '#321820' }, { backgroundColor: '#9fbbe2', color: '#14253b' },
+]
+
+const avatarAppearance = (address: string) => {
+  let hash = 2166136261
+  for (const character of address.trim().toLowerCase()) {
+    hash ^= character.charCodeAt(0)
+    hash = Math.imul(hash, 16777619)
+  }
+  return avatarPalette[(hash >>> 0) % avatarPalette.length]
+}
+
+function AddressAvatar({ className, address, initials, avatarURL }: { className: string; address: string; initials: string; avatarURL?: string }) {
+  return <span className={className} style={avatarAppearance(address)} aria-hidden="true">
+    <b>{initials}</b>
+    {avatarURL && <img src={avatarURL} alt="" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}
+  </span>
+}
+
 function Avatar({ conversation, size = 'normal' }: { conversation: Conversation; size?: 'normal' | 'small' }) {
-  return <span className={`avatar ${size}`} style={{ backgroundColor: conversation.color }}>{conversation.initials}</span>
+  return <AddressAvatar className={`avatar ${size}`} address={conversation.address} initials={conversation.initials} avatarURL={conversation.avatarURL} />
 }
 
 function IconButton({ label, children, onClick, active = false, className = '', disabled = false }: { label: string; children: React.ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; active?: boolean; className?: string; disabled?: boolean }) {
@@ -630,9 +656,7 @@ function RichTextEditor({ text, html, onChange, placeholder, label, initialHeigh
   </div>
 }
 
-const accountColors = ['#a74e35', '#417164', '#6d5f4d', '#6e5968']
-
-const mapAccount = (account: ApiAccount, index: number): MailAccount => ({
+const mapAccount = (account: ApiAccount): MailAccount => ({
   id: account.id,
   name: account.name,
   address: account.address,
@@ -644,7 +668,8 @@ const mapAccount = (account: ApiAccount, index: number): MailAccount => ({
   syncError: account.syncError,
   historyComplete: account.historyComplete,
   letter: account.name.trim().charAt(0).toUpperCase() || '@',
-  color: accountColors[index % accountColors.length],
+  color: avatarAppearance(account.address).backgroundColor,
+  avatarURL: account.avatarUrl,
 })
 
 const formatBytes = (bytes: number) => {
@@ -907,6 +932,7 @@ const mapApiMessage = (message: ApiMessage): MailMessage => {
     delivery: message.delivery,
     unsubscribeUrl: message.unsubscribeUrl,
     oneClickUnsubscribe: message.oneClickUnsubscribe,
+    avatarURL: message.avatarUrl,
   }
 }
 
@@ -915,7 +941,7 @@ const mapApiConversation = (conversation: ApiConversation, folder: FolderId = 'a
   name: conversation.name,
   address: conversation.address,
   initials: conversation.initials,
-  color: conversation.color,
+  color: avatarAppearance(conversation.address).backgroundColor,
   preview: conversation.preview,
   time: formatMessageMoment(conversation.updatedAt).time,
   unreadTotal: conversation.unreadCount,
@@ -936,6 +962,7 @@ const mapApiConversation = (conversation: ApiConversation, folder: FolderId = 'a
   archived: conversation.archived,
   spam: conversation.spam,
   messages: (conversation.messages ?? []).map(mapApiMessage),
+  avatarURL: conversation.avatarUrl,
 })
 
 const apiErrorMessage = (error: unknown) => error instanceof MailApiError ? error.message : 'The mail service request failed.'
@@ -2604,7 +2631,7 @@ export default function App() {
 
         <div className="account-control">
           <label className="account-switcher">
-            <span className="account-stack">{accounts.slice(0, 2).map(item => <i className="account-dot" style={{ backgroundColor: item.color }} key={item.id}>{item.letter}</i>)}</span>
+            <span className="account-stack">{accounts.slice(0, 2).map(item => <AddressAvatar className="account-dot" address={item.address} initials={item.letter} avatarURL={item.avatarURL} key={item.id} />)}</span>
             <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? `${accounts.length} accounts connected` : accounts.find(item => item.id === accountFilter)?.address}</small></span>
             <ChevronDown size={16} />
             <select value={accountFilter} onChange={event => setAccountFilter(event.target.value as 'all' | AccountId)} aria-label="Account">
@@ -2640,7 +2667,7 @@ export default function App() {
         </>}
 
         <button className="profile-row" type="button" onClick={() => { setAccountSettingsOpen(true); setAccountNotice(null) }}>
-          <span className="profile-avatar">{profileInitials}</span>
+          <AddressAvatar className="profile-avatar" address={profileAccount?.address ?? ''} initials={profileInitials} avatarURL={profileAccount?.avatarURL} />
           <span><strong>{profileAccount?.name ?? 'Email accounts'}</strong><small>Settings and accounts</small></span>
           <Settings size={17} />
         </button>
@@ -2781,7 +2808,7 @@ export default function App() {
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
                   <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.html ? ' rich-message' : ''}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}${highlightedMessageId === message.id ? ' reply-highlight' : ''}`}>
                     <div className="message-meta">
-                      <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
+                      <AddressAvatar className="sender-avatar" address={message.address} initials={message.sender === 'you' ? 'You' : activeConversation.initials} avatarURL={message.sender === 'you' ? account.avatarURL : message.avatarURL ?? activeConversation.avatarURL} />
                       <div>
                         <div className="message-sender-line">
                           <strong>{message.author}</strong>
@@ -2949,7 +2976,7 @@ export default function App() {
               </label>
             </div>}
           </div>}
-          <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={76} maxHeight={220} toolbar={formattingOpen}
+          <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={96} maxHeight={520} toolbar={formattingOpen}
             attachments={composerAttachments} insertImage={composerInsertImage} onImageInserted={() => setComposerInsertImage(null)}
             toolbarEnd={<button className="rich-attach" type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerImageInput.current?.click()}><ImageIcon size={16} /> Insert image</button>} />
           <AttachmentChips items={composerAttachments} disabled={composerUploading || Boolean(pendingSend)} onRemove={removeComposerAttachment} />
@@ -2962,7 +2989,7 @@ export default function App() {
             </div>
             <div className="send-controls">
               <label className="sending-account">
-                <i style={{ backgroundColor: sendingAccount.color }}>{sendingAccount.letter}</i><span>{sendingAccount.name}</span><ChevronDown size={14} />
+                <AddressAvatar className="sending-account-avatar" address={sendingAccount.address} initials={sendingAccount.letter} avatarURL={sendingAccount.avatarURL} /><span>{sendingAccount.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>
               <button className="send-button" type="submit" disabled={composerUploading || Boolean(pendingSend) || (!newTopic && !activeReplyTarget) || (hasMailbox && !conversationQuery.data) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
@@ -3240,7 +3267,7 @@ export default function App() {
             <input ref={newMailImageInput} className="file-input" type="file" accept="image/*" onChange={event => void uploadSelectedFiles('new-mail', event.target.files, true)} />
             <footer>
               <label className="sending-account">
-                <i style={{ backgroundColor: accounts.find(item => item.id === newMail.account)?.color }}>{accounts.find(item => item.id === newMail.account)?.letter}</i>
+                {accounts.find(item => item.id === newMail.account) && <AddressAvatar className="sending-account-avatar" address={accounts.find(item => item.id === newMail.account)!.address} initials={accounts.find(item => item.id === newMail.account)!.letter} avatarURL={accounts.find(item => item.id === newMail.account)!.avatarURL} />}
                 <span>{accounts.find(item => item.id === newMail.account)?.name}</span><ChevronDown size={14} />
                 <select aria-label="Sending account" value={newMail.account} onChange={event => setNewMail(draft => ({ ...draft, account: event.target.value as AccountId }))}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
               </label>

@@ -18,7 +18,7 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	}
 	encrypted, err := cipher.Encrypt(GoogleCredentials{
 		AccessToken: "expired-token", RefreshToken: "refresh-token", TokenType: "Bearer",
-		Scope: googleMailScope, ExpiresAt: time.Now().Add(-time.Minute),
+		Scope: googleMailScope + " " + googleContactsScope, ExpiresAt: time.Now().Add(-time.Minute),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +47,14 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 		switch request.URL.Path {
 		case "/gmail/v1/users/me/profile":
 			writeTestJSON(writer, map[string]string{"emailAddress": "owner@example.com", "historyId": "100"})
+		case "/people/v1/people/me/connections":
+			if request.URL.Query().Get("personFields") != "emailAddresses,photos" {
+				t.Error("contact field mask is invalid")
+			}
+			writeTestJSON(writer, map[string]any{"connections": []any{map[string]any{
+				"emailAddresses": []any{map[string]string{"value": "alex@example.com"}},
+				"photos":         []any{map[string]any{"url": "https://lh3.googleusercontent.com/alex", "default": false}},
+			}}})
 		case "/gmail/v1/users/me/messages":
 			if request.URL.Query().Get("maxResults") != "25" || request.URL.Query().Get("includeSpamTrash") != "true" {
 				t.Error("message page size is invalid")
@@ -107,7 +115,7 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	defer server.Close()
 	providerURL = server.URL
 	provider, err := NewGmailProvider(fixture.store.pool, cipher, GmailConfig{
-		ClientID: "client-id", ClientSecret: "client-secret", BaseURL: server.URL + "/gmail/v1", TokenURL: server.URL + "/token",
+		ClientID: "client-id", ClientSecret: "client-secret", BaseURL: server.URL + "/gmail/v1", PeopleBaseURL: server.URL + "/people/v1", TokenURL: server.URL + "/token",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +123,10 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	profile, err := provider.Profile(t.Context(), fixture.accountID)
 	if err != nil || profile.HistoryID != "100" {
 		t.Fatalf("profile is %#v, error is %v", profile, err)
+	}
+	avatars, err := provider.ContactAvatars(t.Context(), fixture.accountID)
+	if err != nil || avatars["alex@example.com"] != "https://lh3.googleusercontent.com/alex" {
+		t.Fatalf("contact avatars are %#v, error is %v", avatars, err)
 	}
 	page, err := provider.ListMessages(t.Context(), fixture.accountID, "", 25)
 	if err != nil || len(page.Messages) != 1 || page.NextPageToken != "next" {

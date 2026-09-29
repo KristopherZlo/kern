@@ -69,7 +69,7 @@ func ensurePostgresUser(ctx context.Context, pool *pgxpool.Pool, userID, email s
 
 func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account, error) {
 	rows, err := s.pool.Query(ctx, `SELECT a.id::text, COALESCE(NULLIF(a.display_name, ''), a.address), a.address, a.provider,
-		a.is_default_sender, a.signature_text, a.signature_html, s.last_success_at, COALESCE(s.last_error_code, ''), COALESCE(s.history_complete, false)
+		a.is_default_sender, a.signature_text, a.signature_html, s.last_success_at, COALESCE(s.last_error_code, ''), COALESCE(s.history_complete, false), a.avatar_url
 		FROM mail_accounts a LEFT JOIN provider_sync_states s ON s.mail_account_id = a.id
 		WHERE a.user_id = $1 ORDER BY a.is_default_sender DESC, a.created_at`, userID)
 	if err != nil {
@@ -80,7 +80,7 @@ func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account,
 	for rows.Next() {
 		var account Account
 		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender, &account.Signature, &account.SignatureHTML,
-			&account.LastSyncAt, &account.SyncError, &account.HistoryComplete); err != nil {
+			&account.LastSyncAt, &account.SyncError, &account.HistoryComplete, &account.AvatarURL); err != nil {
 			return nil, fmt.Errorf("scan account: %w", err)
 		}
 		accounts = append(accounts, account)
@@ -100,8 +100,8 @@ func (s *PostgresStore) SetDefaultAccount(ctx context.Context, userID, accountID
 	}
 	err = transaction.QueryRow(ctx, `UPDATE mail_accounts SET is_default_sender = true
 		WHERE user_id = $1 AND id::text = $2
-		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, signature_text, signature_html`, userID, accountID).Scan(
-		&account.ID, &account.Name, &account.Address, &account.Provider, &account.Signature, &account.SignatureHTML)
+		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, signature_text, signature_html, avatar_url`, userID, accountID).Scan(
+		&account.ID, &account.Name, &account.Address, &account.Provider, &account.Signature, &account.SignatureHTML, &account.AvatarURL)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Account{}, errNotFound
 	}
@@ -125,8 +125,8 @@ func (s *PostgresStore) SetAccountSignature(ctx context.Context, userID, account
 	err = s.pool.QueryRow(ctx, `UPDATE mail_accounts SET signature_text = $3, signature_html = $4
 		WHERE user_id = $1 AND id::text = $2
 		RETURNING id::text, COALESCE(NULLIF(display_name, ''), address), address, provider, is_default_sender,
-			signature_text, signature_html`, userID, accountID, signature, signatureHTML).Scan(
-		&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender, &account.Signature, &account.SignatureHTML)
+			signature_text, signature_html, avatar_url`, userID, accountID, signature, signatureHTML).Scan(
+		&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender, &account.Signature, &account.SignatureHTML, &account.AvatarURL)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Account{}, errNotFound
 	}
@@ -321,7 +321,9 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 						AND folder_rule_matches(c.id, r.field, r.value)))
 			))) ORDER BY f.position),
 	(SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-		WHERE t.conversation_id = c.id AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL)`
+		WHERE t.conversation_id = c.id AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL),
+	COALESCE((SELECT contact.avatar_url FROM contacts contact JOIN contact_identities identity ON identity.contact_id = contact.id
+		WHERE contact.user_id = c.user_id AND lower(identity.address) = lower(c.display_address) AND contact.avatar_url <> '' LIMIT 1), '')`
 
 // Folder membership belongs to messages; a sender can have both normal mail and spam.
 func scopedConversationColumns(folderParameter string) string {
@@ -340,7 +342,7 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
 		&conversation.Spam, &conversation.Account, &conversation.PinnedFolders, &conversation.Draft, &conversation.DraftHTML, &draftAttachments,
 		&conversation.DraftAccount, &conversation.DraftRecipients, &conversation.DraftCC, &conversation.DraftBCC, &conversation.DraftSubject, &conversation.DraftThread,
-		&conversation.Folders, &conversation.Unread,
+		&conversation.Folders, &conversation.Unread, &conversation.AvatarURL,
 	); err != nil {
 		return Conversation{}, err
 	}
@@ -441,8 +443,10 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string, opt
 	rows, err := s.pool.Query(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
 		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
 		m.subject, m.sent_at, m.text_body, COALESCE(m.sanitized_html, ''), m.read_state,
-		COALESCE(m.delivery_state, ''), m.unsubscribe_url, m.one_click_unsubscribe
-		FROM messages m JOIN threads t ON t.id = m.thread_id
+		COALESCE(m.delivery_state, ''), m.unsubscribe_url, m.one_click_unsubscribe,
+		COALESCE((SELECT contact.avatar_url FROM contacts contact JOIN contact_identities identity ON identity.contact_id = contact.id
+			WHERE contact.user_id = c.user_id AND lower(identity.address) = lower(m.sender_address) AND contact.avatar_url <> '' LIMIT 1), '')
+		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL
 		AND ($5 = 'everything' OR ('SPAM' = ANY(m.provider_labels)) = ($5 = 'spam'))
 		AND ($3 = '' OR (m.sent_at, m.id::text) < ($2::timestamptz, $3::text))
@@ -457,7 +461,7 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string, opt
 		if err := rows.Scan(&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
 			&message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
 			&message.Topic, &message.SentAt, &body, &message.HTML, &message.ReadState, &message.Delivery,
-			&message.UnsubscribeURL, &message.OneClick); err != nil {
+			&message.UnsubscribeURL, &message.OneClick, &message.AvatarURL); err != nil {
 			return Conversation{}, fmt.Errorf("scan message: %w", err)
 		}
 		message.Body = strings.Split(body, "\n")
@@ -660,13 +664,15 @@ func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (
 	err := s.pool.QueryRow(ctx, `SELECT m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''),
 		t.id::text, m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
 		m.subject, m.sent_at, m.text_body, COALESCE(m.sanitized_html, ''),
-		m.read_state, COALESCE(m.delivery_state, ''), m.unsubscribe_url, m.one_click_unsubscribe
+		m.read_state, COALESCE(m.delivery_state, ''), m.unsubscribe_url, m.one_click_unsubscribe,
+		COALESCE((SELECT contact.avatar_url FROM contacts contact JOIN contact_identities identity ON identity.contact_id = contact.id
+			WHERE contact.user_id = c.user_id AND lower(identity.address) = lower(m.sender_address) AND contact.avatar_url <> '' LIMIT 1), '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		WHERE c.user_id = $1 AND m.id::text = $2`, userID, messageID).Scan(
 		&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID, &message.Sender,
 		&message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
 		&message.Topic, &message.SentAt, &body, &message.HTML, &message.ReadState, &message.Delivery,
-		&message.UnsubscribeURL, &message.OneClick,
+		&message.UnsubscribeURL, &message.OneClick, &message.AvatarURL,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, errNotFound

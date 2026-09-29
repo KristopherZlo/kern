@@ -19,20 +19,23 @@ import (
 )
 
 const googleGmailEndpoint = "https://gmail.googleapis.com/gmail/v1"
+const googlePeopleEndpoint = "https://people.googleapis.com/v1"
 
 var (
 	errProviderAuthorization = errors.New("provider authorization failed")
 	errProviderCursor        = errors.New("provider cursor expired")
 	errProviderRateLimit     = errors.New("provider rate limit exceeded")
+	errProviderContacts      = errors.New("provider contacts unavailable")
 )
 
 type GmailConfig struct {
-	ClientID     string
-	ClientSecret string
-	BaseURL      string
-	TokenURL     string
-	HTTPClient   *http.Client
-	RequireHTTPS bool
+	ClientID      string
+	ClientSecret  string
+	BaseURL       string
+	PeopleBaseURL string
+	TokenURL      string
+	HTTPClient    *http.Client
+	RequireHTTPS  bool
 }
 
 type GmailProvider struct {
@@ -53,17 +56,118 @@ func NewGmailProvider(pool *pgxpool.Pool, cipher *CredentialCipher, config Gmail
 	if config.TokenURL == "" {
 		config.TokenURL = googleTokenEndpoint
 	}
+	if config.PeopleBaseURL == "" {
+		config.PeopleBaseURL = googlePeopleEndpoint
+	}
 	if config.HTTPClient == nil {
 		config.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	}
-	for _, rawURL := range []string{config.BaseURL, config.TokenURL} {
+	for _, rawURL := range []string{config.BaseURL, config.PeopleBaseURL, config.TokenURL} {
 		parsed, err := url.Parse(rawURL)
 		if err != nil || parsed.Scheme == "" || parsed.Host == "" || (config.RequireHTTPS && parsed.Scheme != "https") {
 			return nil, errors.New("Gmail provider contains an invalid URL")
 		}
 	}
 	config.BaseURL = strings.TrimRight(config.BaseURL, "/")
+	config.PeopleBaseURL = strings.TrimRight(config.PeopleBaseURL, "/")
 	return &GmailProvider{pool: pool, cipher: cipher, config: config}, nil
+}
+
+func (provider *GmailProvider) ContactAvatars(ctx context.Context, accountID string) (map[string]string, error) {
+	var encrypted []byte
+	if err := provider.pool.QueryRow(ctx, `SELECT encrypted_credentials FROM mail_accounts WHERE id::text = $1 AND provider = 'google'`, accountID).Scan(&encrypted); err != nil {
+		return nil, errProviderContacts
+	}
+	var credentials GoogleCredentials
+	if err := provider.cipher.Decrypt(encrypted, &credentials); err != nil || !containsString(strings.Fields(credentials.Scope), googleContactsScope) {
+		return nil, errProviderContacts
+	}
+	avatars := make(map[string]string)
+	pageToken := ""
+	for page := 0; page < 10; page++ {
+		query := url.Values{"personFields": {"emailAddresses,photos"}, "pageSize": {"1000"}}
+		if pageToken != "" {
+			query.Set("pageToken", pageToken)
+		}
+		var response struct {
+			Connections []struct {
+				EmailAddresses []struct {
+					Value string `json:"value"`
+				} `json:"emailAddresses"`
+				Photos []struct {
+					URL     string `json:"url"`
+					Default bool   `json:"default"`
+				} `json:"photos"`
+			} `json:"connections"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := provider.doGoogleJSON(ctx, accountID, provider.config.PeopleBaseURL+"/people/me/connections?"+query.Encode(), &response); err != nil {
+			return nil, err
+		}
+		for _, person := range response.Connections {
+			photoURL := ""
+			for _, photo := range person.Photos {
+				if !photo.Default {
+					photoURL = safeGoogleAvatarURL(photo.URL)
+					if photoURL != "" {
+						break
+					}
+				}
+			}
+			if photoURL == "" {
+				continue
+			}
+			for _, email := range person.EmailAddresses {
+				address := strings.ToLower(strings.TrimSpace(email.Value))
+				if address != "" {
+					avatars[address] = photoURL
+				}
+			}
+		}
+		pageToken = response.NextPageToken
+		if pageToken == "" {
+			break
+		}
+	}
+	return avatars, nil
+}
+
+func (provider *GmailProvider) doGoogleJSON(ctx context.Context, accountID, endpoint string, target any) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := provider.accessToken(ctx, accountID, attempt > 0)
+		if err != nil {
+			return err
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return fmt.Errorf("create Google request: %w", err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Accept", "application/json")
+		response, err := provider.config.HTTPClient.Do(request)
+		if err != nil {
+			return fmt.Errorf("call Google: %w", err)
+		}
+		if response.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			response.Body.Close()
+			continue
+		}
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			response.Body.Close()
+			if response.StatusCode == http.StatusTooManyRequests {
+				return errProviderRateLimit
+			}
+			return errProviderContacts
+		}
+		defer response.Body.Close()
+		if err := json.NewDecoder(io.LimitReader(response.Body, 10<<20)).Decode(target); err != nil {
+			return fmt.Errorf("decode Google response: %w", err)
+		}
+		return nil
+	}
+	return errProviderContacts
 }
 
 func (provider *GmailProvider) Profile(ctx context.Context, accountID string) (ProviderProfile, error) {

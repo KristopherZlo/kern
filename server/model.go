@@ -13,6 +13,7 @@ type Account struct {
 	LastSyncAt      *time.Time `json:"lastSyncAt,omitempty"`
 	SyncError       string     `json:"syncError,omitempty"`
 	HistoryComplete bool       `json:"historyComplete"`
+	AvatarURL       string     `json:"avatarUrl,omitempty"`
 }
 
 type Attachment struct {
@@ -51,6 +52,7 @@ type Message struct {
 	Delivery         string       `json:"delivery,omitempty"`
 	UnsubscribeURL   string       `json:"unsubscribeUrl,omitempty"`
 	OneClick         bool         `json:"oneClickUnsubscribe,omitempty"`
+	AvatarURL        string       `json:"avatarUrl,omitempty"`
 }
 
 type Conversation struct {
@@ -80,6 +82,7 @@ type Conversation struct {
 	Spam             bool         `json:"spam,omitempty"`
 	Messages         []Message    `json:"messages"`
 	NextCursor       string       `json:"nextCursor,omitempty"`
+	AvatarURL        string       `json:"avatarUrl,omitempty"`
 }
 
 type Folder struct {

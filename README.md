@@ -7,14 +7,14 @@ Kern groups email by conversation and topic. It supports Gmail through the Gmail
 Install and start Docker Desktop (Linux containers). Install Node.js 20 or later. A local Go installation is not needed for this Docker setup.
 
 1. Run `npm run setup` in the project directory. This creates an ignored `.env` with a random database password and credential encryption key. It never replaces an existing file. Keep this file private and retain the key when you update or restore Kern.
-2. In [Google Cloud](https://console.cloud.google.com/), create a project and enable the Gmail API. Configure the [OAuth consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent). For personal Gmail, select External and add your address as a test user.
+2. In [Google Cloud](https://console.cloud.google.com/), create a project and enable the Gmail API and People API. Configure the [OAuth consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent). For personal Gmail, select External and add your address as a test user.
 3. Create an OAuth client of type **Web application**. Add this exact authorized redirect URI:
 
    ```text
    http://127.0.0.1:8080/api/v1/auth/google/callback
    ```
 
-   Kern requests `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/gmail.modify`. Add these scopes to the consent screen. See the [Google web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server).
+   Kern requests `openid`, `email`, `profile`, `https://www.googleapis.com/auth/gmail.modify`, and `https://www.googleapis.com/auth/contacts.readonly`. Add these scopes to the consent screen. The contacts scope lets Kern show Google contact photos. See the [Google web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server).
 
 4. Open `.env` locally and fill in `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. Keep the generated database password and credential key.
 5. Run `docker compose up -d --build --wait`.
@@ -27,6 +27,8 @@ Both ports bind only to this computer. Data remains in the `kern_postgres` Docke
 Check startup with `docker compose ps` and `docker compose logs --tail 50 app`. For a failed Google login, check the credentials, redirect URI, test-user list, and Gmail API configuration.
 
 Google External apps in Testing have a [seven-day refresh-token lifetime](https://developers.google.com/identity/protocols/oauth2). Reconnect when access expires. Public distribution has [restricted-scope verification requirements and personal-use exceptions](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification).
+
+If an account was connected before contact photos were added, disconnect it in Settings and connect it again to grant the contacts scope. Kern uses generated initials and stable colors when Google has no contact photo.
 
 ## Check real mail
 

@@ -70,6 +70,10 @@ type ProviderSentMessage struct {
 	LabelIDs []string `json:"labelIds"`
 }
 
+type ContactAvatarProvider interface {
+	ContactAvatars(context.Context, string) (map[string]string, error)
+}
+
 type MailProvider interface {
 	Profile(context.Context, string) (ProviderProfile, error)
 	ListMessages(context.Context, string, string, int) (ProviderMessagePage, error)

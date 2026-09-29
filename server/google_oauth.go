@@ -23,6 +23,7 @@ const (
 	googleTokenEndpoint         = "https://oauth2.googleapis.com/token"
 	googleUserInfoEndpoint      = "https://openidconnect.googleapis.com/v1/userinfo"
 	googleMailScope             = "https://www.googleapis.com/auth/gmail.modify"
+	googleContactsScope         = "https://www.googleapis.com/auth/contacts.readonly"
 	oauthStateLifetime          = 10 * time.Minute
 )
 
@@ -148,7 +149,7 @@ func (oauth *GoogleOAuth) Start(ctx context.Context, intent, userID string) (OAu
 		"client_id":              {oauth.config.ClientID},
 		"redirect_uri":           {oauth.config.RedirectURL},
 		"response_type":          {"code"},
-		"scope":                  {strings.Join([]string{"openid", "email", "profile", googleMailScope}, " ")},
+		"scope":                  {strings.Join([]string{"openid", "email", "profile", googleMailScope, googleContactsScope}, " ")},
 		"state":                  {state},
 		"access_type":            {"offline"},
 		"include_granted_scopes": {"true"},
@@ -305,6 +306,7 @@ type googleIdentity struct {
 	Email         string `json:"email"`
 	EmailVerified bool   `json:"email_verified"`
 	Name          string `json:"name"`
+	Picture       string `json:"picture"`
 }
 
 func (oauth *GoogleOAuth) userInfo(ctx context.Context, accessToken string) (googleIdentity, error) {
@@ -364,18 +366,20 @@ func (oauth *GoogleOAuth) saveAccount(ctx context.Context, userID string, identi
 	defer func() { _ = transaction.Rollback(ctx) }()
 	var accountID string
 	err = transaction.QueryRow(ctx, `UPDATE mail_accounts SET address = $3, display_name = $4,
-		encrypted_credentials = $5 WHERE user_id = $1 AND provider = 'google' AND provider_subject = $2
-		RETURNING id::text`, userID, identity.Subject, identity.Email, identity.Name, encrypted).Scan(&accountID)
+		encrypted_credentials = $5, avatar_url = $6 WHERE user_id = $1 AND provider = 'google' AND provider_subject = $2
+		RETURNING id::text`, userID, identity.Subject, identity.Email, identity.Name, encrypted, safeGoogleAvatarURL(identity.Picture)).Scan(&accountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = transaction.QueryRow(ctx, `INSERT INTO mail_accounts (
-			user_id, provider, address, display_name, encrypted_credentials, provider_subject, is_default_sender
+			user_id, provider, address, display_name, encrypted_credentials, provider_subject, is_default_sender,
+			avatar_url
 		) VALUES ($1, 'google', $2, $3, $4, $5,
-			NOT EXISTS (SELECT 1 FROM mail_accounts WHERE user_id = $1))
+			NOT EXISTS (SELECT 1 FROM mail_accounts WHERE user_id = $1), $6)
 		ON CONFLICT (user_id, address) DO UPDATE SET display_name = EXCLUDED.display_name,
-			encrypted_credentials = EXCLUDED.encrypted_credentials, provider_subject = EXCLUDED.provider_subject
+			encrypted_credentials = EXCLUDED.encrypted_credentials, provider_subject = EXCLUDED.provider_subject,
+			avatar_url = EXCLUDED.avatar_url
 		WHERE mail_accounts.provider = 'google' AND
 			(mail_accounts.provider_subject IS NULL OR mail_accounts.provider_subject = EXCLUDED.provider_subject)
-		RETURNING id::text`, userID, identity.Email, identity.Name, encrypted, identity.Subject).Scan(&accountID)
+		RETURNING id::text`, userID, identity.Email, identity.Name, encrypted, identity.Subject, safeGoogleAvatarURL(identity.Picture)).Scan(&accountID)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -386,5 +390,18 @@ func (oauth *GoogleOAuth) saveAccount(ctx context.Context, userID string, identi
 	if err := transaction.Commit(ctx); err != nil {
 		return "", fmt.Errorf("commit Google account: %w", err)
 	}
+	_, _ = oauth.pool.Exec(ctx, `UPDATE provider_sync_states SET contact_photos_synced_at = NULL WHERE mail_account_id = $1`, accountID)
 	return accountID, nil
+}
+
+func safeGoogleAvatarURL(value string) string {
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || parsed.Scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "googleusercontent.com" && !strings.HasSuffix(host, ".googleusercontent.com") && host != "ggpht.com" && !strings.HasSuffix(host, ".ggpht.com") {
+		return ""
+	}
+	return parsed.String()
 }

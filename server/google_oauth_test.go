@@ -44,7 +44,7 @@ func TestGoogleOAuthConnectsAndReusesAccount(t *testing.T) {
 				return
 			}
 			writer.Header().Set("Content-Type", "application/json")
-			_, _ = writer.Write([]byte(`{"sub":"google-subject-1","email":"owner@example.com","email_verified":true,"name":"Owner Example"}`))
+			_, _ = writer.Write([]byte(`{"sub":"google-subject-1","email":"owner@example.com","email_verified":true,"name":"Owner Example","picture":"https://lh3.googleusercontent.com/owner"}`))
 		default:
 			writer.WriteHeader(http.StatusNotFound)
 		}
@@ -121,7 +121,8 @@ func TestGoogleOAuthConnectsAndReusesAccount(t *testing.T) {
 	}
 	expectedChallenge = authorizationURL.Query().Get("code_challenge")
 	if authorizationURL.Query().Get("access_type") != "offline" || authorizationURL.Query().Get("code_challenge_method") != "S256" ||
-		!strings.Contains(authorizationURL.Query().Get("scope"), googleMailScope) {
+		!strings.Contains(authorizationURL.Query().Get("scope"), googleMailScope) ||
+		!strings.Contains(authorizationURL.Query().Get("scope"), googleContactsScope) {
 		t.Fatalf("authorization query is %q", authorizationURL.RawQuery)
 	}
 	wrongBinding, err := randomToken()
@@ -139,12 +140,12 @@ func TestGoogleOAuthConnectsAndReusesAccount(t *testing.T) {
 		t.Fatalf("OAuth result is %#v", result)
 	}
 	var encrypted []byte
-	var providerSubject string
+	var providerSubject, avatarURL string
 	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT encrypted_credentials, provider_subject
-		FROM mail_accounts WHERE id = $1`, fixture.accountID).Scan(&encrypted, &providerSubject); err != nil {
+		, avatar_url FROM mail_accounts WHERE id = $1`, fixture.accountID).Scan(&encrypted, &providerSubject, &avatarURL); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(encrypted, []byte("access-secret")) || providerSubject != "google-subject-1" {
+	if bytes.Contains(encrypted, []byte("access-secret")) || providerSubject != "google-subject-1" || avatarURL != "https://lh3.googleusercontent.com/owner" {
 		t.Fatal("Google credentials were not stored safely")
 	}
 	var credentials GoogleCredentials
