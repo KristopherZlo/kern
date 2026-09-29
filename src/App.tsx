@@ -59,6 +59,7 @@ import {
   X,
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiFolderRule, ApiMessage, MailApiError, mailApi } from './mail-api'
+import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
 
 type AccountId = string
 type FolderId = string
@@ -892,7 +893,7 @@ export default function App() {
   const [activeFolder, setActiveFolder] = useState<FolderId>('all')
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
   const [activeId, setActiveId] = useState(initialConversationID)
-  const [activeTopic, setActiveTopic] = useState('TCP/IP Course')
+  const [activeTopic, setActiveTopic] = useState(messageTopicID(seedConversations[0]?.messages.at(-1)))
   const [searchQuery, setSearchQuery] = useState('')
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false)
   const [conversationSearch, setConversationSearch] = useState('')
@@ -1080,9 +1081,7 @@ export default function App() {
       activeIdRef.current = selected.id
       setActiveId(selected.id)
       setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
-      setActiveTopic(topic => topic === 'all' || selected.messages.some(message => message.topic === topic)
-        ? topic
-        : selected.messages.at(-1)?.topic ?? 'all')
+      if (selected.id !== activeId) setActiveTopic(messageTopicID(selected.messages.at(-1)))
     } else {
       setConversations([])
       activeIdRef.current = ''
@@ -1124,10 +1123,8 @@ export default function App() {
     setConversations(items => items.some(item => item.id === detail.id)
       ? items.map(item => item.id === detail.id ? detail : item)
       : [detail, ...items])
-    const draftTopic = detail.draftThread ? detail.messages.find(message => message.threadId === detail.draftThread)?.topic : undefined
-    setActiveTopic(topic => draftTopic ?? (topic === 'all' || detail.messages.some(message => message.topic === topic)
-      ? topic
-      : detail.messages.at(-1)?.topic ?? 'all'))
+    setActiveTopic(topic => detail.messages.some(message => messageTopicID(message) === topic) ? topic
+      : detail.draftThread ? `thread:${detail.draftThread}` : topic === 'all' ? topic : messageTopicID(detail.messages.at(-1)))
   }, [conversationQuery.data])
 
   useEffect(() => {
@@ -1197,8 +1194,7 @@ export default function App() {
   }, [mailboxQuery.error])
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
-  const topics = useMemo(() => Array.from(new Set(activeConversation.messages.map(message => message.topic))), [activeConversation])
-  const topicKey = topics.join('\u0000')
+  const topics = useMemo(() => conversationTopics(activeConversation.messages), [activeConversation])
   const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
   const recipientSuggestions = useMemo(() => {
     const query = newMail.recipientQuery.trim().toLowerCase()
@@ -1247,15 +1243,14 @@ export default function App() {
   }, [accountFilter, activeFolder, conversations, debouncedSearch, mailboxQuery.isSuccess, searchQuery, searchResultsQuery.data, searchResultsQuery.isSuccess])
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
-  const topicMessages = activeTopic === 'all'
-    ? activeConversation.messages
-    : activeConversation.messages.filter(message => message.topic === activeTopic)
+  const topicMessages = messagesForTopic(activeConversation.messages, activeTopic)
   const normalizedConversationSearch = conversationSearch.trim().toLowerCase()
   const visibleMessages = conversationSearchOpen
     ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
     : topicMessages
 
   const activeReplyTarget = topicMessages.at(-1)
+  const replySubject = activeReplyTarget?.topic ?? ''
   const conversationAddresses = uniqueExternalAddresses(splitAddresses(activeConversation.address), accounts)
   const replyAddresses = uniqueExternalAddresses(activeReplyTarget?.sender === 'them'
     ? [activeReplyTarget.address]
@@ -1295,9 +1290,7 @@ export default function App() {
     activeIdRef.current = id
     composerConversationRef.current = id
     setActiveId(id)
-    setActiveTopic(conversation.draftThread
-      ? conversation.messages.find(message => message.threadId === conversation.draftThread)?.topic ?? conversation.messages.at(-1)?.topic ?? 'all'
-      : conversation.messages.at(-1)?.topic ?? 'all')
+    setActiveTopic(conversation.draftThread ? `thread:${conversation.draftThread}` : messageTopicID(conversation.messages.at(-1)))
     setComposerText(conversation.draft ?? '')
     setComposerHTML(conversation.draftHTML ?? '')
     setComposerAttachments(conversation.draftAttachments ?? [])
@@ -1467,7 +1460,7 @@ export default function App() {
         }
       }
       if (target === 'composer' && activeIdRef.current !== targetConversationID && mailboxQuery.isSuccess) {
-        const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
+        const subject = newTopic ? newSubject.trim() : replySubject
         lastLocalConversationDraftSave.current = Date.now()
         await mailApi.saveDraft(targetConversationID, {
           accountId: composerAccount, threadId: newTopic ? undefined : activeReplyTarget?.threadId, recipients: composerDraftRecipients, cc: composerCC, bcc: composerBCC,
@@ -1501,7 +1494,7 @@ export default function App() {
 
   useEffect(() => {
     if (!mailboxQuery.isSuccess || (!composerText.trim() && composerAttachments.length === 0 && !activeConversation.draft && storedAttachmentKey === '') || composerDraftRecipients.length === 0 || composerEnvelopeError) return
-    const subject = newTopic ? newSubject.trim() : activeTopic === 'all' ? topics.at(-1) ?? '' : activeTopic
+    const subject = newTopic ? newSubject.trim() : replySubject
     const conversationId = activeConversation.id
     const attachments = composerAttachments
     const timer = window.setTimeout(() => {
@@ -1534,7 +1527,7 @@ export default function App() {
       })
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.data?.offline, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, topicKey])
+  }, [activeConversation.draft, activeConversation.id, activeReplyTarget?.threadId, activeTopic, composerAccount, composerAttachmentKey, composerAttachments, composerBCCKey, composerCCKey, composerEnvelopeError, composerHTML, composerRecipientKey, composerText, mailboxQuery.data?.offline, mailboxQuery.isSuccess, newSubject, newTopic, storedAttachmentKey, replySubject])
 
   const newMailRecipientKey = newMail.recipients.map(recipient => recipient.address).join(',')
   const newMailAttachmentKey = newMail.attachments.map(attachment => attachment.id).filter(Boolean).join(',')
@@ -1607,7 +1600,7 @@ export default function App() {
   const removeRecipient = (address: string) => setNewMail(draft => ({ ...draft, recipients: draft.recipients.filter(recipient => recipient.address !== address) }))
 
   const startReply = (message: MailMessage, mode: 'reply' | 'reply-all') => {
-    setActiveTopic(message.topic)
+    setActiveTopic(messageTopicID(message))
     setNewTopic(false)
     setComposeMode(mode)
     setComposerDetailsOpen(mode === 'reply-all')
@@ -1732,7 +1725,7 @@ export default function App() {
     event.preventDefault()
     const recipients = newTopic ? recipientsFromAddresses(conversationAddresses, conversations) : composerRecipients
     if (composerUploading || pendingSend || (mailboxQuery.isSuccess && !conversationQuery.isSuccess) || recipients.length === 0 || composerEnvelopeError || !composerText.trim() || (newTopic && !newSubject.trim())) return
-    const topic = newTopic ? newSubject.trim() : activeTopic === 'all' ? activeReplyTarget?.topic ?? topics.at(-1) ?? 'No subject' : activeTopic
+    const topic = newTopic ? newSubject.trim() : replySubject || 'No subject'
     const newMessage: MailMessage = {
       id: `local-${Date.now()}`,
       sender: 'you',
@@ -1827,7 +1820,7 @@ export default function App() {
         previousTime: previousConversation.time,
       })
       setPendingSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))
-      setActiveTopic(queuedMessage.topic)
+      setActiveTopic(messageTopicID(queuedMessage))
       activeIdRef.current = targetID
       composerConversationRef.current = targetID
       setActiveId(targetID)
@@ -2392,8 +2385,8 @@ export default function App() {
             : <>
               {topics.length > 1 ? <div className="topic-scroll">
                   <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => setActiveTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
-                  {topics.map(topic => <button key={topic} className={activeTopic === topic ? 'selected' : ''} type="button" onClick={() => setActiveTopic(topic)}>{topic}</button>)}
-                </div> : <span className="single-topic-title">{topics[0] ?? 'New conversation'}</span>}
+                  {topics.map(topic => <button key={topic.id} className={activeTopic === topic.id ? 'selected' : ''} type="button" onClick={() => setActiveTopic(topic.id)}>{topic.subject}</button>)}
+                </div> : <span className="single-topic-title">{topics[0]?.subject ?? 'New conversation'}</span>}
               <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
             </>}
         </div>
@@ -2403,7 +2396,7 @@ export default function App() {
             {visibleMessages.length === 0 && <div className="empty-state conversation-search-empty"><Search size={22} /><strong>No matching messages</strong><span>Try a different word or search all topics.</span></div>}
             {visibleMessages.map((message, index) => {
               const previous = visibleMessages[index - 1]
-              const showTopic = (activeTopic === 'all' || conversationSearchOpen) && previous?.topic !== message.topic
+              const showTopic = (activeTopic === 'all' || conversationSearchOpen) && messageTopicID(previous) !== messageTopicID(message)
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
@@ -2490,7 +2483,7 @@ export default function App() {
 
         <form className="composer" onSubmit={requestSend}>
           <div className="composer-context">
-            <span><Reply size={14} /><strong>{newTopic ? 'New topic for' : 'Reply to'} {activeConversation.name}</strong><i>{newTopic ? newSubject || 'Add a subject' : activeTopic === 'all' ? topics.at(-1) : activeTopic}</i></span>
+            <span><Reply size={14} /><strong>{newTopic ? 'New topic for' : 'Reply to'} {activeConversation.name}</strong><i>{newTopic ? newSubject || 'Add a subject' : replySubject}</i></span>
             <button type="button" onClick={() => { setComposerDetailsOpen(value => !value); if (composerDetailsOpen) setShowCopies(false) }}>Details <ChevronDown className={composerDetailsOpen ? 'expanded' : ''} size={14} /></button>
           </div>
           {(composerDetailsOpen || newTopic || showCopies) && <div className="composer-envelope">
@@ -2512,7 +2505,7 @@ export default function App() {
               <span className="field-label">Subject</span>
               {newTopic
                 ? <input autoFocus maxLength={998} value={newSubject} onChange={event => setNewSubject(event.target.value)} placeholder="Enter a subject" aria-label="New subject" />
-                : <strong>{activeTopic === 'all' ? topics.at(-1) : activeTopic}</strong>}
+                : <strong>{replySubject}</strong>}
               <button type="button" onClick={() => { setNewTopic(value => !value); setNewSubject('') }}>{newTopic ? 'Use current topic' : 'New topic'}</button>
             </div>
             {!newTopic && <div className="composer-options">
