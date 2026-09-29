@@ -4684,7 +4684,9 @@ input[aria-invalid='true'] {
 
 :root[data-theme='dark'] .translate-button:hover,
 :root[data-theme='dark'] .composer-context-actions > button:hover,
-:root[data-theme='dark'] .reply-reference:hover {
+:root[data-theme='dark'] .reply-reference:hover,
+:root[data-theme='dark'] .reply-mode .custom-select-trigger:hover,
+:root[data-theme='dark'] .sending-account .custom-select-trigger:hover {
   background: #333337;
 }
 
