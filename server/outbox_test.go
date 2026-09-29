@@ -357,6 +357,51 @@ func TestOutboxWorkerKeepsDraftAfterProviderFailure(t *testing.T) {
 	}
 }
 
+func TestOutboxWorkerKeepsDraftSavedAfterQueueing(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	initial, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "Queued body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		SubmissionID: "submission-newer-draft", DraftRevision: initial.Revision,
+		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, AccountID: fixture.accountID,
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Queued body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "Newer body", Revision: conversation.DraftRevision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE outbox SET send_at = now() - interval '1 second' WHERE id = $1`, queued.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewOutboxWorker(fixture.store.pool, &fakeMailProvider{sendResult: ProviderSentMessage{ID: "sent-newer-draft", ThreadID: "provider-thread-1", LabelIDs: []string{"SENT"}}}, fixture.store,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if processed, err := worker.SendNext(ctx); err != nil || !processed {
+		t.Fatalf("processed is %t, error is %v", processed, err)
+	}
+	var body string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT text_body FROM drafts WHERE user_id = $1 AND conversation_id = $2`, fixture.userID, fixture.conversationID).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != "Newer body" {
+		t.Fatalf("remaining draft body is %q", body)
+	}
+}
+
 func TestOutboxWorkerRemovesExpiredAttachmentUploads(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "old.txt", "text/plain", []byte("old"), false)

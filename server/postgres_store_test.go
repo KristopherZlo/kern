@@ -371,3 +371,46 @@ func TestPostgresAccountLifecyclePreservesSharedConversation(t *testing.T) {
 		t.Fatalf("last account error is %v", err)
 	}
 }
+
+func TestPostgresStoreRejectsStaleDraftAndReusesOutgoingSubmission(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	first, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "First draft",
+	})
+	if err != nil || first.Revision == "" {
+		t.Fatalf("first draft is %#v, error is %v", first, err)
+	}
+	second, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "Second draft", Revision: first.Revision,
+	})
+	if err != nil || second.Revision == first.Revision {
+		t.Fatalf("second draft is %#v, error is %v", second, err)
+	}
+	if _, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "Stale draft", Revision: first.Revision,
+	}); !errors.Is(err, errConflict) {
+		t.Fatalf("stale draft error is %v", err)
+	}
+
+	outgoing := OutgoingMessage{
+		SubmissionID: "submission-fixed-0001", DraftRevision: second.Revision,
+		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, AccountID: fixture.accountID,
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Second draft",
+	}
+	queued, err := fixture.store.CreateOutgoing(ctx, fixture.userID, outgoing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := fixture.store.CreateOutgoing(ctx, fixture.userID, outgoing)
+	if err != nil || repeated.OutboxID != queued.OutboxID || repeated.Message.ID != queued.Message.ID {
+		t.Fatalf("repeated result is %#v, first is %#v, error is %v", repeated, queued, err)
+	}
+	outgoing.Body = "Different request"
+	if _, err := fixture.store.CreateOutgoing(ctx, fixture.userID, outgoing); !errors.Is(err, errConflict) {
+		t.Fatalf("changed repeated submission error is %v", err)
+	}
+}

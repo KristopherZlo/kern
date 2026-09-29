@@ -134,6 +134,7 @@ type Conversation = {
 }
 
 type SendReview = {
+  submissionId: string
   source: 'composer' | 'new-mail'
   conversationId: string
   accountId: AccountId
@@ -2172,7 +2173,7 @@ export default function App() {
       attachments: newMail.attachments,
       delivery: 'waiting',
     }
-    setSendReview({ source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients, cc: newMailCC, bcc: newMailBCC, attachments: newMail.attachments })
+    setSendReview({ submissionId: crypto.randomUUID(), source: 'new-mail', conversationId, accountId: newMail.account, conversationTemplate: existing ? undefined : template, message, draft: newMail.body, wasNewTopic: true, subjectDraft: newMail.subject, previousTopic: 'all', recipients: newMail.recipients, cc: newMailCC, bcc: newMailBCC, attachments: newMail.attachments })
     setNewMailOpen(false)
   }
 
@@ -2195,7 +2196,7 @@ export default function App() {
       delivery: 'waiting',
     }
     setSendReview({
-      source: 'composer', conversationId: activeConversation.id, accountId: composerAccount, message: newMessage,
+      submissionId: crypto.randomUUID(), source: 'composer', conversationId: activeConversation.id, accountId: composerAccount, message: newMessage,
       draft: composerText, wasNewTopic: newTopic, subjectDraft: newSubject, previousTopic: activeTopic,
       recipients, cc: composerCC, bcc: composerBCC,
       threadId: newTopic ? undefined : activeReplyTarget?.threadId,
@@ -2220,6 +2221,8 @@ export default function App() {
     try {
       const result = hasMailbox
         ? await mailApi.createOutgoing({
+            submissionId: review.submissionId,
+            standaloneDraft: review.source === 'new-mail',
             conversationId: review.conversationTemplate ? undefined : review.conversationId,
             threadId: review.threadId,
             replyToMessageId: review.replyToMessageId,

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
@@ -20,6 +22,7 @@ var (
 	errInvalid       = errors.New("invalid input")
 	errLastAccount   = errors.New("last email account")
 	errNotConfigured = errors.New("not configured")
+	errConflict      = errors.New("conflict")
 )
 
 const outboxUndoWindow = 10 * time.Second
@@ -128,6 +131,10 @@ type memoryOutbox struct {
 	MessageID           string
 	SendAt              time.Time
 	CreatedConversation bool
+	SubmissionID        string
+	Fingerprint         [sha256.Size]byte
+	Result              OutgoingResult
+	Canceled            bool
 }
 
 type memoryAttachmentUpload struct {
@@ -459,6 +466,7 @@ func applyDraft(conversation *Conversation, draft Draft, attachments []Attachmen
 	conversation.DraftBCC = recipientAddresses(draft.BCC)
 	conversation.DraftSubject = draft.Subject
 	conversation.DraftThread = draft.ThreadID
+	conversation.DraftRevision = draft.Revision
 }
 
 func unreadMessageCount(messages []Message) int {
@@ -590,6 +598,11 @@ func (s *MemoryStore) SaveDraft(_ context.Context, userID, conversationID string
 	}
 	draft.UpdatedAt = time.Now().UTC()
 	s.mu.Lock()
+	if current, ok := s.drafts[conversationID]; ok && draft.Revision != "" && current.Revision != draft.Revision {
+		s.mu.Unlock()
+		return Draft{}, errConflict
+	}
+	draft.Revision = newID("draft")
 	s.drafts[conversationID] = draft
 	s.publishLocked(userID, Event{Type: "draft.updated", ID: conversationID})
 	s.mu.Unlock()
@@ -628,6 +641,11 @@ func (s *MemoryStore) SaveStandaloneDraft(_ context.Context, userID string, draf
 	draft.Attachments = attachments
 	draft.UpdatedAt = time.Now().UTC()
 	s.mu.Lock()
+	if current, ok := s.drafts[draft.ID]; ok && draft.Revision != "" && current.Revision != draft.Revision {
+		s.mu.Unlock()
+		return Draft{}, errConflict
+	}
+	draft.Revision = newID("draft")
 	s.drafts[draft.ID] = draft
 	s.publishLocked(userID, Event{Type: "draft.standalone_updated", ID: draft.ID})
 	s.mu.Unlock()
@@ -640,6 +658,16 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	outgoing.HTML = sanitizeEmailHTML(outgoing.HTML)
 	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
+	}
+	if outgoing.SubmissionID == "" {
+		outgoing.SubmissionID = newID("submission")
+	}
+	if !validSubmissionID(outgoing.SubmissionID) {
+		return OutgoingResult{}, errInvalid
+	}
+	fingerprint, err := outgoingFingerprint(outgoing)
+	if err != nil {
+		return OutgoingResult{}, err
 	}
 	account, ok := s.account(outgoing.AccountID)
 	if !ok {
@@ -667,6 +695,15 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, existing := range s.outbox {
+		if existing.UserID != userID || existing.SubmissionID != outgoing.SubmissionID {
+			continue
+		}
+		if existing.Fingerprint != fingerprint || existing.Canceled {
+			return OutgoingResult{}, errConflict
+		}
+		return existing.Result, nil
+	}
 	participants := append(append(append([]Recipient(nil), outgoing.Recipients...), outgoing.CC...), outgoing.BCC...)
 	if outgoing.ConversationID == "" {
 		participantKey := recipientKey(participants)
@@ -689,9 +726,11 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 				Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
 				BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: draftBody, HTML: draftHTML,
 				AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
-			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt}
+			result := OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}
+			s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: outgoing.ConversationID, MessageID: message.ID, SendAt: sendAt,
+				SubmissionID: outgoing.SubmissionID, Fingerprint: fingerprint, Result: result}
 			s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
-			return OutgoingResult{ConversationID: outgoing.ConversationID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
+			return result, nil
 		}
 		return OutgoingResult{}, errNotFound
 	}
@@ -715,9 +754,35 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		Recipients: append([]Recipient(nil), outgoing.Recipients...), CC: append([]Recipient(nil), outgoing.CC...),
 		BCC: append([]Recipient(nil), outgoing.BCC...), Subject: outgoing.Subject, Body: draftBody, HTML: draftHTML,
 		AttachmentIDs: append([]string(nil), outgoing.AttachmentIDs...), UpdatedAt: now}
-	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt, CreatedConversation: true}
+	result := OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}
+	s.outbox[outboxID] = memoryOutbox{UserID: userID, ConversationID: conversation.ID, MessageID: message.ID, SendAt: sendAt, CreatedConversation: true,
+		SubmissionID: outgoing.SubmissionID, Fingerprint: fingerprint, Result: result}
 	s.publishLocked(userID, Event{Type: "outbox.created", ID: message.ID})
-	return OutgoingResult{ConversationID: conversation.ID, OutboxID: outboxID, QueuedAt: now, SendAt: sendAt, Message: message}, nil
+	return result, nil
+}
+
+func validSubmissionID(value string) bool {
+	if len(value) < 16 || len(value) > 128 {
+		return false
+	}
+	for _, character := range value {
+		if character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+			character >= '0' && character <= '9' || character == '-' || character == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func outgoingFingerprint(outgoing OutgoingMessage) ([sha256.Size]byte, error) {
+	outgoing.SubmissionID = ""
+	outgoing.DraftRevision = ""
+	encoded, err := json.Marshal(outgoing)
+	if err != nil {
+		return [sha256.Size]byte{}, fmt.Errorf("encode outgoing fingerprint: %w", err)
+	}
+	return sha256.Sum256(encoded), nil
 }
 
 func recipientKey(recipients []Recipient) string {
@@ -781,7 +846,8 @@ func (s *MemoryStore) CancelOutgoing(_ context.Context, userID, outboxID string)
 		}
 		break
 	}
-	delete(s.outbox, outboxID)
+	queued.Canceled = true
+	s.outbox[outboxID] = queued
 	s.publishLocked(userID, Event{Type: "outbox.canceled", ID: queued.MessageID})
 	if movedStandaloneDraft {
 		s.publishLocked(userID, Event{Type: "draft.standalone_updated", ID: "standalone:" + userID})

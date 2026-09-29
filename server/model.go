@@ -76,6 +76,7 @@ type Conversation struct {
 	DraftBCC         []string     `json:"draftBcc,omitempty"`
 	DraftSubject     string       `json:"draftSubject,omitempty"`
 	DraftThread      string       `json:"draftThreadId,omitempty"`
+	DraftRevision    string       `json:"draftRevision,omitempty"`
 	Account          string       `json:"accountId"`
 	Folders          []string     `json:"folderIds"`
 	Archived         bool         `json:"archived,omitempty"`
@@ -120,20 +121,24 @@ type Draft struct {
 	AttachmentIDs  []string     `json:"attachmentIds,omitempty"`
 	Attachments    []Attachment `json:"attachments,omitempty"`
 	UpdatedAt      time.Time    `json:"updatedAt"`
+	Revision       string       `json:"revision,omitempty"`
 }
 
 type OutgoingMessage struct {
-	ConversationID string      `json:"conversationId,omitempty"`
-	ThreadID       string      `json:"threadId,omitempty"`
-	ReplyToID      string      `json:"replyToMessageId,omitempty"`
-	AccountID      string      `json:"accountId"`
-	Recipients     []Recipient `json:"recipients"`
-	CC             []Recipient `json:"cc,omitempty"`
-	BCC            []Recipient `json:"bcc,omitempty"`
-	Subject        string      `json:"subject"`
-	Body           string      `json:"body"`
-	HTML           string      `json:"html,omitempty"`
-	AttachmentIDs  []string    `json:"attachmentIds,omitempty"`
+	SubmissionID    string      `json:"submissionId,omitempty"`
+	DraftRevision   string      `json:"draftRevision,omitempty"`
+	StandaloneDraft bool        `json:"standaloneDraft,omitempty"`
+	ConversationID  string      `json:"conversationId,omitempty"`
+	ThreadID        string      `json:"threadId,omitempty"`
+	ReplyToID       string      `json:"replyToMessageId,omitempty"`
+	AccountID       string      `json:"accountId"`
+	Recipients      []Recipient `json:"recipients"`
+	CC              []Recipient `json:"cc,omitempty"`
+	BCC             []Recipient `json:"bcc,omitempty"`
+	Subject         string      `json:"subject"`
+	Body            string      `json:"body"`
+	HTML            string      `json:"html,omitempty"`
+	AttachmentIDs   []string    `json:"attachmentIds,omitempty"`
 }
 
 type OutgoingResult struct {

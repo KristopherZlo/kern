@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -381,7 +382,7 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 		WHERE u.id = ANY(d.attachment_upload_ids)), '[]'::jsonb),
 	COALESCE(d.mail_account_id::text, ''), COALESCE(d.recipient_addresses, '{}'::text[]),
 	COALESCE(d.cc_addresses, '{}'::text[]), COALESCE(d.bcc_addresses, '{}'::text[]),
-	COALESCE(d.subject, ''), COALESCE(d.thread_id::text, ''),
+	COALESCE(d.subject, ''), COALESCE(d.thread_id::text, ''), COALESCE(d.revision::text, ''),
 	ARRAY(SELECT COALESCE(f.slug, f.id::text) FROM folders f WHERE f.user_id = c.user_id
 		AND COALESCE(f.slug, '') NOT IN ('all', 'unread', 'archive', 'spam') AND (
 			EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id AND fc.conversation_id = c.id
@@ -416,7 +417,7 @@ func scanConversation(row pgx.Row) (Conversation, error) {
 		&conversation.ID, &conversation.Name, &conversation.Address, &conversation.Initials, &conversation.Color,
 		&conversation.Preview, &conversation.Updated, &conversation.Pinned, &conversation.Muted, &conversation.Archived,
 		&conversation.Spam, &conversation.Account, &conversation.PinnedFolders, &conversation.Draft, &conversation.DraftHTML, &draftAttachments,
-		&conversation.DraftAccount, &conversation.DraftRecipients, &conversation.DraftCC, &conversation.DraftBCC, &conversation.DraftSubject, &conversation.DraftThread,
+		&conversation.DraftAccount, &conversation.DraftRecipients, &conversation.DraftCC, &conversation.DraftBCC, &conversation.DraftSubject, &conversation.DraftThread, &conversation.DraftRevision,
 		&conversation.Folders, &conversation.Unread, &conversation.AvatarURL,
 	); err != nil {
 		return Conversation{}, err
@@ -868,11 +869,15 @@ func (s *PostgresStore) SaveDraft(ctx context.Context, userID, conversationID st
 			mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id, recipient_addresses = EXCLUDED.recipient_addresses,
 			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
 			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
-			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now()
-		RETURNING updated_at), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
-			WHERE user_id = $1 AND id = ANY($11)) SELECT updated_at FROM saved`, userID, draft.AccountID, conversationID, draft.ThreadID, addresses, ccAddresses, bccAddresses,
-		draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs).Scan(&savedAt)
+			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now(), revision = gen_random_uuid()
+		WHERE $12 = '' OR drafts.revision::text = $12
+		RETURNING updated_at, revision::text), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
+			WHERE user_id = $1 AND id = ANY($11)) SELECT updated_at, revision FROM saved`, userID, draft.AccountID, conversationID, draft.ThreadID, addresses, ccAddresses, bccAddresses,
+		draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs, draft.Revision).Scan(&savedAt, &draft.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if draft.Revision != "" {
+			return Draft{}, errConflict
+		}
 		return Draft{}, errInvalid
 	}
 	if err != nil {
@@ -888,9 +893,9 @@ func (s *PostgresStore) StandaloneDraft(ctx context.Context, userID string) (Dra
 	var draft Draft
 	var recipients, cc, bcc []string
 	err := s.pool.QueryRow(ctx, `SELECT id::text, mail_account_id::text, recipient_addresses, cc_addresses, bcc_addresses,
-		subject, text_body, html_body, attachment_upload_ids::text[], updated_at
+		subject, text_body, html_body, attachment_upload_ids::text[], updated_at, revision::text
 		FROM drafts WHERE user_id::text = $1 AND conversation_id IS NULL`, userID).Scan(&draft.ID, &draft.AccountID, &recipients, &cc, &bcc,
-		&draft.Subject, &draft.Body, &draft.HTML, &draft.AttachmentIDs, &draft.UpdatedAt)
+		&draft.Subject, &draft.Body, &draft.HTML, &draft.AttachmentIDs, &draft.UpdatedAt, &draft.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, errNotFound
 	}
@@ -930,11 +935,15 @@ func (s *PostgresStore) SaveStandaloneDraft(ctx context.Context, userID string, 
 		ON CONFLICT (user_id) WHERE conversation_id IS NULL DO UPDATE SET mail_account_id = EXCLUDED.mail_account_id,
 			recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
 			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
-			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now()
-		RETURNING id::text, updated_at), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
-		WHERE user_id = $1::uuid AND id = ANY($9)) SELECT id, updated_at FROM saved`, userID, draft.AccountID, addresses, ccAddresses,
-		bccAddresses, draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs).Scan(&draft.ID, &draft.UpdatedAt)
+			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = now(), revision = gen_random_uuid()
+		WHERE $10 = '' OR drafts.revision::text = $10
+		RETURNING id::text, updated_at, revision::text), refreshed AS (UPDATE attachment_uploads SET expires_at = now() + interval '24 hours'
+		WHERE user_id = $1::uuid AND id = ANY($9)) SELECT id, updated_at, revision FROM saved`, userID, draft.AccountID, addresses, ccAddresses,
+		bccAddresses, draft.Subject, draft.Body, draft.HTML, draft.AttachmentIDs, draft.Revision).Scan(&draft.ID, &draft.UpdatedAt, &draft.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if draft.Revision != "" {
+			return Draft{}, errConflict
+		}
 		return Draft{}, errInvalid
 	}
 	if err != nil {
@@ -955,6 +964,60 @@ func recipientsFromAddresses(addresses []string) []Recipient {
 	return recipients
 }
 
+func loadExistingOutgoing(ctx context.Context, transaction pgx.Tx, userID, submissionID string, fingerprint [32]byte) (OutgoingResult, bool, error) {
+	var storedFingerprint []byte
+	var state string
+	err := transaction.QueryRow(ctx, `SELECT request_fingerprint, state FROM outbox
+		WHERE user_id = $1 AND idempotency_key = $2`, userID, submissionID).Scan(&storedFingerprint, &state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutgoingResult{}, false, nil
+	}
+	if err != nil {
+		return OutgoingResult{}, false, fmt.Errorf("load repeated outgoing request: %w", err)
+	}
+	if !bytes.Equal(storedFingerprint, fingerprint[:]) || state == "canceled" {
+		return OutgoingResult{}, false, errConflict
+	}
+	var result OutgoingResult
+	var message Message
+	var body string
+	err = transaction.QueryRow(ctx, `SELECT o.conversation_id::text, o.id::text, o.created_at, o.send_at,
+		m.id::text, COALESCE(m.provider_message_id, ''), COALESCE(t.provider_thread_id, ''), t.id::text,
+		m.sender_kind, m.author_name, m.sender_address, m.recipient_addresses, m.cc_addresses, m.bcc_addresses,
+		m.subject, m.sent_at, m.text_body, COALESCE(m.sanitized_html, ''), COALESCE(m.delivery_state, '')
+		FROM outbox o JOIN messages m ON m.id = o.message_id JOIN threads t ON t.id = m.thread_id
+		WHERE o.user_id = $1 AND o.idempotency_key = $2`, userID, submissionID).Scan(
+		&result.ConversationID, &result.OutboxID, &result.QueuedAt, &result.SendAt,
+		&message.ID, &message.ProviderID, &message.ProviderThreadID, &message.ThreadID,
+		&message.Sender, &message.Author, &message.Address, &message.Recipients, &message.CC, &message.BCC,
+		&message.Topic, &message.SentAt, &body, &message.HTML, &message.Delivery)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutgoingResult{}, false, errConflict
+	}
+	if err != nil {
+		return OutgoingResult{}, false, fmt.Errorf("load repeated outgoing result: %w", err)
+	}
+	message.Body = strings.Split(body, "\n")
+	rows, err := transaction.Query(ctx, `SELECT id::text, file_name, byte_size, content_type, is_inline, COALESCE(content_id, '')
+		FROM attachments WHERE message_id = $1 ORDER BY id`, message.ID)
+	if err != nil {
+		return OutgoingResult{}, false, fmt.Errorf("load repeated outgoing attachments: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var attachment Attachment
+		if err := rows.Scan(&attachment.ID, &attachment.Name, &attachment.Size, &attachment.Type, &attachment.Inline, &attachment.ContentID); err != nil {
+			return OutgoingResult{}, false, fmt.Errorf("scan repeated outgoing attachment: %w", err)
+		}
+		message.Attachments = append(message.Attachments, attachment)
+	}
+	if err := rows.Err(); err != nil {
+		return OutgoingResult{}, false, fmt.Errorf("load repeated outgoing attachments: %w", err)
+	}
+	result.Message = message
+	return result, true, nil
+}
+
 func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgoing OutgoingMessage) (OutgoingResult, error) {
 	outgoing.Subject = strings.TrimSpace(outgoing.Subject)
 	outgoing.Body = strings.TrimSpace(outgoing.Body)
@@ -966,11 +1029,29 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
+	if outgoing.SubmissionID == "" {
+		outgoing.SubmissionID = newID("submission")
+	}
+	if !validSubmissionID(outgoing.SubmissionID) {
+		return OutgoingResult{}, errInvalid
+	}
+	fingerprint, err := outgoingFingerprint(outgoing)
+	if err != nil {
+		return OutgoingResult{}, err
+	}
 	transaction, err := s.pool.Begin(ctx)
 	if err != nil {
 		return OutgoingResult{}, fmt.Errorf("start outgoing message: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
+	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, userID+":"+outgoing.SubmissionID); err != nil {
+		return OutgoingResult{}, fmt.Errorf("lock outgoing submission: %w", err)
+	}
+	if result, found, err := loadExistingOutgoing(ctx, transaction, userID, outgoing.SubmissionID, fingerprint); err != nil {
+		return OutgoingResult{}, err
+	} else if found {
+		return result, nil
+	}
 	attachments, err := loadAttachmentMetadata(ctx, transaction, userID, outgoing.AttachmentIDs)
 	if err != nil {
 		return OutgoingResult{}, err
@@ -1078,27 +1159,54 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	if err != nil {
 		return OutgoingResult{}, fmt.Errorf("encode outgoing BCC recipients: %w", err)
 	}
+	var draftID, draftRevision string
+	if outgoing.StandaloneDraft {
+		err = transaction.QueryRow(ctx, `INSERT INTO drafts (
+			user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses,
+			subject, text_body, html_body, attachment_upload_ids, updated_at
+		) SELECT $1::uuid, a.id, NULL, NULL, $3, $4, $5, $6, $7, $8, $9, $10
+			FROM mail_accounts a WHERE a.user_id = $1::uuid AND a.id::text = $2
+		ON CONFLICT (user_id) WHERE conversation_id IS NULL DO UPDATE SET
+			mail_account_id = EXCLUDED.mail_account_id, recipient_addresses = EXCLUDED.recipient_addresses,
+			cc_addresses = EXCLUDED.cc_addresses, bcc_addresses = EXCLUDED.bcc_addresses,
+			subject = EXCLUDED.subject, text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
+			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = EXCLUDED.updated_at, revision = gen_random_uuid()
+		WHERE $11 = '' OR drafts.revision::text = $11
+		RETURNING id::text, revision::text`, userID, outgoing.AccountID, addresses, ccAddresses, bccAddresses,
+			outgoing.Subject, draftBody, draftHTML, outgoing.AttachmentIDs, now, outgoing.DraftRevision).Scan(&draftID, &draftRevision)
+	} else {
+		err = transaction.QueryRow(ctx, `INSERT INTO drafts (
+			user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses,
+			subject, text_body, html_body, attachment_upload_ids, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
+			mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id,
+			recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
+			bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
+			text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
+			attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = EXCLUDED.updated_at, revision = gen_random_uuid()
+		WHERE $13 = '' OR drafts.revision::text = $13
+		RETURNING id::text, revision::text`, userID, outgoing.AccountID, conversationID, threadID, addresses, ccAddresses, bccAddresses,
+			outgoing.Subject, draftBody, draftHTML, outgoing.AttachmentIDs, now, outgoing.DraftRevision).Scan(&draftID, &draftRevision)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		if outgoing.DraftRevision != "" {
+			return OutgoingResult{}, errConflict
+		}
+		return OutgoingResult{}, errInvalid
+	}
+	if err != nil {
+		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
+	}
 	var outboxID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO outbox (
 		user_id, mail_account_id, conversation_id, thread_id, reply_to_message_id, recipients, cc_recipients, bcc_recipients,
-		subject, text_body, html_body, attachment_upload_ids, send_at, idempotency_key, message_id, created_conversation
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
+		subject, text_body, html_body, attachment_upload_ids, send_at, idempotency_key, message_id, created_conversation,
+		draft_id, draft_revision, request_fingerprint
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id::text`, userID, outgoing.AccountID, conversationID,
 		threadID, replyToID, recipientJSON, ccJSON, bccJSON, outgoing.Subject, outgoing.Body, outgoing.HTML,
-		outgoing.AttachmentIDs, sendAt, newID("outbox"), messageID, createdConversation).Scan(&outboxID); err != nil {
+		outgoing.AttachmentIDs, sendAt, outgoing.SubmissionID, messageID, createdConversation, draftID, draftRevision, fingerprint[:]).Scan(&outboxID); err != nil {
 		return OutgoingResult{}, fmt.Errorf("queue outgoing message: %w", err)
-	}
-	if _, err := transaction.Exec(ctx, `INSERT INTO drafts (
-		user_id, mail_account_id, conversation_id, thread_id, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, html_body, attachment_upload_ids, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-	ON CONFLICT (user_id, conversation_id) WHERE conversation_id IS NOT NULL DO UPDATE SET
-		mail_account_id = EXCLUDED.mail_account_id, thread_id = EXCLUDED.thread_id,
-		recipient_addresses = EXCLUDED.recipient_addresses, cc_addresses = EXCLUDED.cc_addresses,
-		bcc_addresses = EXCLUDED.bcc_addresses, subject = EXCLUDED.subject,
-		text_body = EXCLUDED.text_body, html_body = EXCLUDED.html_body,
-		attachment_upload_ids = EXCLUDED.attachment_upload_ids, updated_at = EXCLUDED.updated_at`, userID, outgoing.AccountID,
-		conversationID, threadID, addresses, ccAddresses, bccAddresses, outgoing.Subject, draftBody, draftHTML,
-		outgoing.AttachmentIDs, now); err != nil {
-		return OutgoingResult{}, fmt.Errorf("preserve outgoing draft: %w", err)
 	}
 	if _, err := transaction.Exec(ctx, `UPDATE conversations SET preview = $3, updated_at = $4,
 		primary_mail_account_id = $5 WHERE user_id = $1 AND id::text = $2`, userID, conversationID, draftBody, now, outgoing.AccountID); err != nil {

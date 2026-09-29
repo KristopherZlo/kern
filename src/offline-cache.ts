@@ -1,17 +1,23 @@
 import type { ApiAttachment, ApiConversation, ApiMailbox, DraftInput } from './mail-api'
 
 const databaseName = 'kern-mail'
-const databaseVersion = 2
+const databaseVersion = 3
 const mailboxLimit = 12
 const conversationLimit = 20
 
 type CacheRecord<T> = {
   key: string
+  owner: string
   savedAt: number
   value: T
 }
 
-export type QueuedDraft = CacheRecord<DraftInput> & { revision: string; attachments?: ApiAttachment[]; synced?: boolean }
+export type QueuedDraft = CacheRecord<DraftInput> & {
+  conversationId: string
+  revision: string
+  attachments?: ApiAttachment[]
+  synced?: boolean
+}
 
 let databasePromise: Promise<IDBDatabase> | undefined
 
@@ -70,29 +76,37 @@ const read = async <T>(storeName: 'mailboxes' | 'conversations', key: string) =>
   return record?.value
 }
 
-export const mailboxCacheKey = (folder: string, account: string) => `v2\u0000${folder}\u0000${account}`
+const ownerKey = (owner: string, value: string) => `v3\u0000${owner}\u0000${value}`
+const draftKey = (owner: string, conversationId: string) => ownerKey(owner, `draft\u0000${conversationId}`)
 
-export const cacheMailbox = (key: string, mailbox: ApiMailbox) => writeBounded('mailboxes', {
+export const mailboxCacheKey = (owner: string, folder: string, account: string) => ownerKey(owner, `mailbox\u0000${folder}\u0000${account}`)
+
+export const cacheMailbox = (owner: string, key: string, mailbox: ApiMailbox) => writeBounded('mailboxes', {
   key,
+  owner,
   savedAt: Date.now(),
   value: mailbox,
 }, mailboxLimit)
 
 export const cachedMailbox = (key: string) => read<ApiMailbox>('mailboxes', key)
 
-export const cacheConversation = (conversation: ApiConversation, folder = 'all') => writeBounded('conversations', {
-  key: mailboxCacheKey(folder, conversation.id),
+export const cacheConversation = (owner: string, conversation: ApiConversation, folder = 'all') => writeBounded('conversations', {
+  key: ownerKey(owner, `conversation\u0000${folder}\u0000${conversation.id}`),
+  owner,
   savedAt: Date.now(),
   value: conversation,
 }, conversationLimit)
 
-export const cachedConversation = (id: string, folder = 'all') => read<ApiConversation>('conversations', mailboxCacheKey(folder, id))
+export const cachedConversation = (owner: string, id: string, folder = 'all') =>
+  read<ApiConversation>('conversations', ownerKey(owner, `conversation\u0000${folder}\u0000${id}`))
 
-export const queueDraft = async (conversationId: string, draft: DraftInput, attachments?: ApiAttachment[], synced = false) => {
+export const queueDraft = async (owner: string, conversationId: string, draft: DraftInput, attachments?: ApiAttachment[], synced = false) => {
   const database = await openDatabase()
   const transaction = database.transaction('drafts', 'readwrite')
   const record: QueuedDraft = {
-    key: conversationId,
+    key: draftKey(owner, conversationId),
+    owner,
+    conversationId,
     savedAt: Date.now(),
     revision: crypto.randomUUID(),
     value: draft,
@@ -104,41 +118,52 @@ export const queueDraft = async (conversationId: string, draft: DraftInput, atta
   return record
 }
 
-export const queuedDrafts = async () => {
+export const queuedDrafts = async (owner: string) => {
   const database = await openDatabase()
   const transaction = database.transaction('drafts', 'readonly')
   const records = await requestResult(transaction.objectStore('drafts').getAll()) as QueuedDraft[]
   await transactionDone(transaction)
-  return records.sort((left, right) => left.savedAt - right.savedAt)
+  return records.filter(record => record.owner === owner).sort((left, right) => left.savedAt - right.savedAt)
 }
 
-export const queuedDraft = async (conversationId: string) => {
+export const queuedDraft = async (owner: string, conversationId: string) => {
   const database = await openDatabase()
   const transaction = database.transaction('drafts', 'readonly')
-  const record = await requestResult(transaction.objectStore('drafts').get(conversationId)) as QueuedDraft | undefined
+  const record = await requestResult(transaction.objectStore('drafts').get(draftKey(owner, conversationId))) as QueuedDraft | undefined
   await transactionDone(transaction)
   return record
 }
 
-export const removeQueuedDraft = async (conversationId: string, revision?: string) => {
+export const finishQueuedDraft = async (owner: string, conversationId: string, revision: string,
+  previousServerRevision?: string, nextServerRevision?: string,
+  synchronized?: { draft: DraftInput; attachments?: ApiAttachment[] }) => {
   const database = await openDatabase()
   const transaction = database.transaction('drafts', 'readwrite')
   const store = transaction.objectStore('drafts')
-  if (!revision) {
-    store.delete(conversationId)
-  } else {
-    const request = store.get(conversationId)
-    request.onsuccess = () => {
-      const current = request.result as QueuedDraft | undefined
-      if (current?.revision === revision) store.delete(conversationId)
+  const key = draftKey(owner, conversationId)
+  const request = store.get(key)
+  request.onsuccess = () => {
+    const current = request.result as QueuedDraft | undefined
+    if (current?.revision !== revision) {
+      if (current && nextServerRevision && current.value.revision === previousServerRevision) {
+        store.put({ ...current, value: { ...current.value, revision: nextServerRevision } })
+      }
+      return
     }
+    if (!synchronized) {
+      store.delete(key)
+      return
+    }
+    store.put({ ...current, savedAt: Date.now(), value: synchronized.draft,
+      attachments: synchronized.attachments, synced: true })
   }
   await transactionDone(transaction)
 }
 
 const mergeDraft = (conversation: ApiConversation, drafts: Map<string, QueuedDraft>): ApiConversation => {
-  const queued = drafts.get(conversation.id)?.value
-  if (!queued) return conversation
+  const record = drafts.get(conversation.id)
+  if (!record) return conversation
+  const queued = record.value
   const attachmentIds = new Set(queued.attachmentIds ?? [])
   return {
     ...conversation,
@@ -151,16 +176,17 @@ const mergeDraft = (conversation: ApiConversation, drafts: Map<string, QueuedDra
     draftBcc: queued.bcc?.map(recipient => recipient.address),
     draftSubject: queued.subject,
     draftThreadId: queued.threadId,
+    draftRevision: queued.revision ?? conversation.draftRevision,
   }
 }
 
-export const mergeQueuedMailboxDrafts = async (mailbox: ApiMailbox) => {
-  const drafts = new Map((await queuedDrafts()).map(draft => [draft.key, draft]))
+export const mergeQueuedMailboxDrafts = async (owner: string, mailbox: ApiMailbox) => {
+  const drafts = new Map((await queuedDrafts(owner)).map(draft => [draft.conversationId, draft]))
   return { ...mailbox, conversations: mailbox.conversations.map(conversation => mergeDraft(conversation, drafts)) }
 }
 
-export const mergeQueuedConversationDraft = async (conversation: ApiConversation) => {
-  const drafts = new Map((await queuedDrafts()).map(draft => [draft.key, draft]))
+export const mergeQueuedConversationDraft = async (owner: string, conversation: ApiConversation) => {
+  const drafts = new Map((await queuedDrafts(owner)).map(draft => [draft.conversationId, draft]))
   return mergeDraft(conversation, drafts)
 }
 
@@ -177,7 +203,7 @@ export const clearOfflineData = async () => {
   })
 }
 
-export const clearOfflineAccount = async (accountId: string) => {
+export const clearOfflineAccount = async (owner: string, accountId: string) => {
   const database = await openDatabase()
   const transaction = database.transaction(['mailboxes', 'conversations', 'drafts'], 'readwrite')
   const removeMatches = <T extends { key: string }>(storeName: 'mailboxes' | 'conversations' | 'drafts', matches: (record: T) => boolean) => {
@@ -185,9 +211,9 @@ export const clearOfflineAccount = async (accountId: string) => {
     const request = store.getAll()
     request.onsuccess = () => (request.result as T[]).filter(matches).forEach(record => store.delete(record.key))
   }
-  removeMatches<CacheRecord<ApiMailbox>>('mailboxes', record => record.value.accounts.some(account => account.id === accountId) ||
-    record.value.conversations.some(conversation => conversation.accountId === accountId))
-  removeMatches<CacheRecord<ApiConversation>>('conversations', record => record.value.accountId === accountId)
-  removeMatches<QueuedDraft>('drafts', record => record.value.accountId === accountId)
+  removeMatches<CacheRecord<ApiMailbox>>('mailboxes', record => record.owner === owner && (record.value.accounts.some(account => account.id === accountId) ||
+    record.value.conversations.some(conversation => conversation.accountId === accountId)))
+  removeMatches<CacheRecord<ApiConversation>>('conversations', record => record.owner === owner && record.value.accountId === accountId)
+  removeMatches<QueuedDraft>('drafts', record => record.owner === owner && record.value.accountId === accountId)
   await transactionDone(transaction)
 }

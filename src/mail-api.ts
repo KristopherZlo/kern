@@ -9,9 +9,9 @@ import {
   queueDraft,
   queuedDraft,
   queuedDrafts,
-  removeQueuedDraft,
+  finishQueuedDraft,
   clearOfflineData,
-  clearOfflineAccount,
+  clearOfflineAccount as clearCachedAccount,
 } from './offline-cache'
 
 export type ApiAccount = {
@@ -82,6 +82,7 @@ export type ApiConversation = {
   draftBcc?: string[]
   draftSubject?: string
   draftThreadId?: string
+  draftRevision?: string
   accountId: string
   folderIds: string[]
   archived?: boolean
@@ -129,11 +130,14 @@ export type DraftInput = {
   body: string
   html?: string
   attachmentIds?: string[]
+  revision?: string
 }
 
 export type ApiDraft = DraftInput & { id: string; attachments?: ApiAttachment[]; updatedAt?: string; offline?: boolean }
 
 export type OutgoingInput = {
+  submissionId: string
+  standaloneDraft?: boolean
   conversationId?: string
   threadId?: string
   replyToMessageId?: string
@@ -159,7 +163,17 @@ type Envelope<T> = { data: T }
 type ErrorEnvelope = { error?: { message?: string } }
 
 let developmentSession: Promise<void> | null = null
+let sessionOwnerPromise: Promise<string> | null = null
+const draftRevisions = new Map<string, string>()
 const standaloneDraftKey = '__new_message__'
+const cachedOwnerKey = 'kern-cache-owner'
+const pendingSubmissionKey = (owner: string) => `kern-pending-submission:${owner}`
+
+const outgoingFingerprint = async (outgoing: OutgoingInput) => {
+  const encoded = new TextEncoder().encode(JSON.stringify({ ...outgoing, submissionId: '', draftRevision: undefined }))
+  const digest = await crypto.subtle.digest('SHA-256', encoded)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 
 export class MailApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -214,6 +228,7 @@ async function request<T>(path: string, init?: RequestInit, canCreateDevelopment
       return request<T>(path, init, false, timeoutMs)
     }
     if (response.status === 401 && import.meta.env.DEV) developmentSession = null
+    if (response.status === 401) sessionOwnerPromise = null
     if (response.status === 204) return undefined as T
     const payload = await response.json().catch(() => null) as Envelope<T> | ErrorEnvelope | null
     if (!response.ok) {
@@ -234,6 +249,29 @@ async function request<T>(path: string, init?: RequestInit, canCreateDevelopment
   }
 }
 
+const currentUserID = () => {
+  if (!sessionOwnerPromise) {
+    sessionOwnerPromise = request<{ userId: string }>('/api/v1/auth/session').then(result => {
+      localStorage.setItem(cachedOwnerKey, result.userId)
+      return result.userId
+    }).catch(error => {
+      sessionOwnerPromise = null
+      const cached = error instanceof MailApiError && error.status === 0 ? localStorage.getItem(cachedOwnerKey) : null
+      if (cached) return cached
+      throw error
+    })
+  }
+  return sessionOwnerPromise
+}
+
+const revisionKey = (owner: string, conversationId: string) => `${owner}\u0000${conversationId}`
+
+const rememberConversationRevision = (owner: string, conversation: ApiConversation) => {
+  const key = revisionKey(owner, conversation.id)
+  if (conversation.draftRevision) draftRevisions.set(key, conversation.draftRevision)
+  else draftRevisions.delete(key)
+}
+
 const jsonRequest = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { 'Content-Type': 'application/json' },
@@ -250,11 +288,13 @@ const draftInput = (draft: DraftInput): DraftInput => ({
   body: draft.body,
   html: draft.html,
   attachmentIds: draft.attachmentIds,
+  revision: draft.revision,
 })
 
 export const mailApi = {
   async loadMailbox(folder = 'all', account = 'all', cursor = ''): Promise<ApiMailbox> {
-    const cacheKey = mailboxCacheKey(folder, account)
+    const owner = await currentUserID()
+    const cacheKey = mailboxCacheKey(owner, folder, account)
     try {
       const [accounts, folders, page] = await Promise.all([
         request<ApiAccount[]>('/api/v1/accounts'),
@@ -262,13 +302,14 @@ export const mailApi = {
         request<ApiConversationPage>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}&cursor=${encodeURIComponent(cursor)}`),
       ])
       const mailbox: ApiMailbox = { accounts, folders, conversations: page.items, nextCursor: page.nextCursor }
-      if (!cursor) void cacheMailbox(cacheKey, mailbox).catch(() => undefined)
-      return mergeQueuedMailboxDrafts(mailbox).catch(() => mailbox)
+      page.items.forEach(conversation => rememberConversationRevision(owner, conversation))
+      if (!cursor) void cacheMailbox(owner, cacheKey, mailbox).catch(() => undefined)
+      return mergeQueuedMailboxDrafts(owner, mailbox).catch(() => mailbox)
     } catch (error) {
       if (cursor || !(error instanceof MailApiError) || error.status !== 0) throw error
       const mailbox = await cachedMailbox(cacheKey).catch(() => undefined)
       if (!mailbox) throw error
-      const merged = await mergeQueuedMailboxDrafts(mailbox).catch(() => mailbox)
+      const merged = await mergeQueuedMailboxDrafts(owner, mailbox).catch(() => mailbox)
       return { ...merged, offline: true }
     }
   },
@@ -313,13 +354,22 @@ export const mailApi = {
     return request<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
-  logout() {
-    return request<void>('/api/v1/auth/logout', jsonRequest('POST', {}), false)
+  async logout() {
+    await request<void>('/api/v1/auth/logout', jsonRequest('POST', {}), false)
+    sessionOwnerPromise = null
+    localStorage.removeItem(cachedOwnerKey)
   },
 
-  clearOfflineData,
+  async clearOfflineData() {
+    sessionOwnerPromise = null
+    localStorage.removeItem(cachedOwnerKey)
+    draftRevisions.clear()
+    return clearOfflineData()
+  },
 
-  clearOfflineAccount,
+  async clearOfflineAccount(id: string) {
+    return clearCachedAccount(await currentUserID(), id)
+  },
 
   syncAccount(id: string) {
     return request<{ status: string }>(`/api/v1/accounts/${encodeURIComponent(id)}/sync`, jsonRequest('POST', {}))
@@ -335,15 +385,17 @@ export const mailApi = {
 
   async loadConversation(id: string, cursor = '', folder = 'all') {
     if (!id.trim()) throw new MailApiError('Choose a conversation first.', 400)
+    const owner = await currentUserID()
     try {
       const conversation = await request<ApiConversation>(`/api/v1/conversations/${encodeURIComponent(id)}?cursor=${encodeURIComponent(cursor)}&folder=${encodeURIComponent(folder)}`)
-      if (!cursor) void cacheConversation(conversation, folder).catch(() => undefined)
-      return mergeQueuedConversationDraft(conversation).catch(() => conversation)
+      rememberConversationRevision(owner, conversation)
+      if (!cursor) void cacheConversation(owner, conversation, folder).catch(() => undefined)
+      return mergeQueuedConversationDraft(owner, conversation).catch(() => conversation)
     } catch (error) {
       if (cursor || !(error instanceof MailApiError) || error.status !== 0) throw error
-      const conversation = await cachedConversation(id, folder).catch(() => undefined)
+      const conversation = await cachedConversation(owner, id, folder).catch(() => undefined)
       if (!conversation) throw error
-      return mergeQueuedConversationDraft(conversation).catch(() => conversation)
+      return mergeQueuedConversationDraft(owner, conversation).catch(() => conversation)
     }
   },
 
@@ -364,64 +416,76 @@ export const mailApi = {
   },
 
   async saveDraft(conversationId: string, draft: DraftInput, offline = false) {
-    const previous = await queuedDraft(conversationId).catch(() => undefined)
+    const owner = await currentUserID()
+    const key = revisionKey(owner, conversationId)
+    const submitted = { ...draft, revision: draftRevisions.get(key) }
+    const queued = await queueDraft(owner, conversationId, submitted)
     if (offline) {
-      await queueDraft(conversationId, draft)
       return { offline: true }
     }
     try {
-      const result = await request(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', draft))
-      if (previous) await removeQueuedDraft(conversationId, previous.revision).catch(() => undefined)
+      const result = await request<ApiDraft>(`/api/v1/drafts/${encodeURIComponent(conversationId)}`, jsonRequest('PUT', submitted))
+      if (result.revision) draftRevisions.set(key, result.revision)
+      await finishQueuedDraft(owner, conversationId, queued.revision, submitted.revision, result.revision).catch(() => undefined)
       return result
     } catch (error) {
       if (!(error instanceof MailApiError) || error.status !== 0) throw error
-      try {
-        await queueDraft(conversationId, draft)
-      } catch {
-        throw new MailApiError('The draft could not be saved on this device.', 0)
-      }
       return { offline: true }
     }
   },
 
   async loadStandaloneDraft(offline = false): Promise<ApiDraft | null> {
-    const queued = await queuedDraft(standaloneDraftKey).catch(() => undefined)
+    const owner = await currentUserID()
+    const key = revisionKey(owner, standaloneDraftKey)
+    const queued = await queuedDraft(owner, standaloneDraftKey).catch(() => undefined)
     if (queued && (offline || !queued.synced)) return { id: standaloneDraftKey, ...queued.value, attachments: queued.attachments, offline }
     if (offline) return null
     const draft = await request<ApiDraft | null>('/api/v1/drafts/new')
     if (draft) {
-      await queueDraft(standaloneDraftKey, draftInput(draft), draft.attachments, true).catch(() => undefined)
+      if (draft.revision) draftRevisions.set(key, draft.revision)
+      if (queued) await finishQueuedDraft(owner, standaloneDraftKey, queued.revision, queued.value.revision, draft.revision,
+        { draft: draftInput(draft), attachments: draft.attachments }).catch(() => undefined)
+      else await queueDraft(owner, standaloneDraftKey, draftInput(draft), draft.attachments, true).catch(() => undefined)
     } else if (queued) {
-      await removeQueuedDraft(standaloneDraftKey, queued.revision).catch(() => undefined)
+      draftRevisions.delete(key)
+      await finishQueuedDraft(owner, standaloneDraftKey, queued.revision).catch(() => undefined)
     }
     return draft
   },
 
   async saveStandaloneDraft(draft: DraftInput, attachments: ApiAttachment[] = [], offline = false) {
+    const owner = await currentUserID()
+    const key = revisionKey(owner, standaloneDraftKey)
+    const submitted = { ...draft, revision: draftRevisions.get(key) }
+    const queued = await queueDraft(owner, standaloneDraftKey, submitted, attachments)
     if (offline) {
-      await queueDraft(standaloneDraftKey, draft, attachments)
-      return { id: standaloneDraftKey, ...draft, attachments, offline: true }
+      return { id: standaloneDraftKey, ...submitted, attachments, offline: true }
     }
     try {
-      const result = await request<ApiDraft>('/api/v1/drafts/new', jsonRequest('PUT', draft))
-      await queueDraft(standaloneDraftKey, draft, result.attachments ?? attachments, true).catch(() => undefined)
+      const result = await request<ApiDraft>('/api/v1/drafts/new', jsonRequest('PUT', submitted))
+      if (result.revision) draftRevisions.set(key, result.revision)
+      await finishQueuedDraft(owner, standaloneDraftKey, queued.revision, submitted.revision, result.revision,
+        { draft: draftInput(result), attachments: result.attachments ?? attachments }).catch(() => undefined)
       return result
     } catch (error) {
       if (!(error instanceof MailApiError) || error.status !== 0) throw error
-      await queueDraft(standaloneDraftKey, draft, attachments)
-      return { id: standaloneDraftKey, ...draft, attachments, offline: true }
+      return { id: standaloneDraftKey, ...submitted, attachments, offline: true }
     }
   },
 
   async flushDrafts() {
+    const owner = await currentUserID()
     let synchronized = 0
-    for (const draft of (await queuedDrafts().catch(() => [])).filter(draft => !draft.synced)) {
-      const path = draft.key === standaloneDraftKey ? '/api/v1/drafts/new' : `/api/v1/drafts/${encodeURIComponent(draft.key)}`
-      await request(path, jsonRequest('PUT', draft.value))
-      if (draft.key === standaloneDraftKey) {
-        await queueDraft(draft.key, draft.value, draft.attachments, true)
+    for (const draft of (await queuedDrafts(owner).catch(() => [])).filter(draft => !draft.synced)) {
+      const path = draft.conversationId === standaloneDraftKey ? '/api/v1/drafts/new' : `/api/v1/drafts/${encodeURIComponent(draft.conversationId)}`
+      const result = await request<ApiDraft>(path, jsonRequest('PUT', draft.value))
+      const key = revisionKey(owner, draft.conversationId)
+      if (result.revision) draftRevisions.set(key, result.revision)
+      if (draft.conversationId === standaloneDraftKey) {
+        await finishQueuedDraft(owner, draft.conversationId, draft.revision, draft.value.revision, result.revision,
+          { draft: draftInput(result), attachments: result.attachments ?? draft.attachments })
       } else {
-        await removeQueuedDraft(draft.key, draft.revision)
+        await finishQueuedDraft(owner, draft.conversationId, draft.revision, draft.value.revision, result.revision)
       }
       synchronized += 1
     }
@@ -438,8 +502,38 @@ export const mailApi = {
     return `/api/v1/attachments/${encodeURIComponent(id)}${inline ? '?inline=true' : ''}`
   },
 
-  createOutgoing(outgoing: OutgoingInput) {
-    return request<OutgoingResult>('/api/v1/outbox', jsonRequest('POST', outgoing))
+  async createOutgoing(outgoing: OutgoingInput) {
+    const owner = await currentUserID()
+    const source = outgoing.standaloneDraft ? standaloneDraftKey : outgoing.conversationId ?? standaloneDraftKey
+    const payload = {
+      ...outgoing,
+      draftRevision: draftRevisions.get(revisionKey(owner, source)),
+    }
+    const fingerprint = await outgoingFingerprint(payload)
+    const storageKey = pendingSubmissionKey(owner)
+    let submissionId = outgoing.submissionId
+    try {
+      const previous = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as { fingerprint?: string; submissionId?: string } | null
+      if (previous?.fingerprint === fingerprint && previous.submissionId) submissionId = previous.submissionId
+      localStorage.setItem(storageKey, JSON.stringify({ fingerprint, submissionId }))
+    } catch {
+      // The server still enforces idempotency for retries made before this page is closed.
+    }
+    try {
+      const result = await request<OutgoingResult>('/api/v1/outbox', jsonRequest('POST', { ...payload, submissionId }))
+      try {
+        const current = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as { submissionId?: string } | null
+        if (current?.submissionId === submissionId) localStorage.removeItem(storageKey)
+      } catch {
+        // Storage is optional.
+      }
+      return result
+    } catch (error) {
+      if (!(error instanceof MailApiError) || error.status !== 0) {
+        try { localStorage.removeItem(storageKey) } catch { /* Storage is optional. */ }
+      }
+      throw error
+    }
   },
 
   cancelOutgoing(outboxId: string) {

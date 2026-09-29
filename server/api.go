@@ -832,6 +832,8 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Check the submitted values.")
 	case errors.Is(err, errLastAccount):
 		writeError(writer, http.StatusConflict, "last_account", "Keep one email account connected so that you can sign in again.")
+	case errors.Is(err, errConflict):
+		writeError(writer, http.StatusConflict, "conflict", "A newer change already exists. Reload it and try again.")
 	case errors.Is(err, errNotConfigured):
 		writeError(writer, http.StatusServiceUnavailable, "service_unavailable", "The service is not configured.")
 	case errors.Is(err, errProviderAuthorization):

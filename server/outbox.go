@@ -33,6 +33,8 @@ type outboxJob struct {
 	ConversationID   string
 	ThreadID         string
 	MessageID        string
+	DraftID          string
+	DraftRevision    string
 	ProviderThreadID string
 	FromName         string
 	FromAddress      string
@@ -191,7 +193,8 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 		FROM candidate c WHERE o.id = c.id RETURNING o.*
 	)
 	SELECT o.id::text, o.user_id::text, o.mail_account_id::text, o.conversation_id::text,
-		o.thread_id::text, o.message_id::text, COALESCE(t.provider_thread_id, ''),
+		o.thread_id::text, o.message_id::text, COALESCE(o.draft_id::text, ''), COALESCE(o.draft_revision::text, ''),
+		COALESCE(t.provider_thread_id, ''),
 		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.cc_recipients, o.bcc_recipients, o.subject, o.text_body, o.html_body,
 		o.attachment_upload_ids::text[],
 		COALESCE(reply.message_id_header, ''), COALESCE(reply.reference_headers, '{}'::text[]), o.created_at
@@ -200,7 +203,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	JOIN threads t ON t.id = o.thread_id
 	JOIN messages m ON m.id = o.message_id
 	LEFT JOIN messages reply ON reply.id = o.reply_to_message_id`).Scan(
-		&job.ID, &job.UserID, &job.AccountID, &job.ConversationID, &job.ThreadID, &job.MessageID,
+		&job.ID, &job.UserID, &job.AccountID, &job.ConversationID, &job.ThreadID, &job.MessageID, &job.DraftID, &job.DraftRevision,
 		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body, &job.HTML, &job.AttachmentIDs,
 		&job.ReplyMessageID, &job.References, &job.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -611,8 +614,13 @@ func (worker *OutboxWorker) complete(ctx context.Context, job outboxJob, sent Pr
 		delivery_state = 'sent', provider_labels = $4 WHERE id = $1`, job.MessageID, sent.ID, messageIDHeader, sent.LabelIDs); err != nil {
 		return fmt.Errorf("complete outgoing message: %w", err)
 	}
-	if _, err := transaction.Exec(ctx, `DELETE FROM drafts WHERE user_id = $1 AND conversation_id = $2`, job.UserID, job.ConversationID); err != nil {
-		return fmt.Errorf("clear sent draft: %w", err)
+	if job.DraftID != "" && job.DraftRevision != "" {
+		if _, err := transaction.Exec(ctx, `DELETE FROM drafts WHERE user_id = $1 AND id = $2 AND revision::text = $3`,
+			job.UserID, job.DraftID, job.DraftRevision); err != nil {
+			return fmt.Errorf("clear sent draft: %w", err)
+		}
+	} else if _, err := transaction.Exec(ctx, `DELETE FROM drafts WHERE user_id = $1 AND conversation_id = $2`, job.UserID, job.ConversationID); err != nil {
+		return fmt.Errorf("clear legacy sent draft: %w", err)
 	}
 	if err := transaction.Commit(ctx); err != nil {
 		return fmt.Errorf("commit outgoing completion: %w", err)
