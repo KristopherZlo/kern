@@ -54,6 +54,8 @@ export type ApiMessage = {
   attachments?: ApiAttachment[]
   readState?: 'unread' | 'read' | 'keep'
   delivery?: 'waiting' | 'sent' | 'failed'
+  unsubscribeUrl?: string
+  oneClickUnsubscribe?: boolean
 }
 
 export type ApiConversation = {

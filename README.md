@@ -38,6 +38,8 @@ Click **Search mail** or press **Ctrl+K** (Cmd+K on macOS) to open mail search. 
 
 Email text follows the selected theme. Kern keeps safe sizes and spacing from HTML mail, including image widths. Remote images load when their message approaches the visible area. After an upgrade, the server re-imports existing Gmail messages in bounded passes so older mail gets the improved layout.
 
+Messages with a safe `List-Unsubscribe` header show **Unsubscribe** beside the sender. Kern confirms the action, sends verified one-click requests without browser credentials, and otherwise opens the sender's HTTPS unsubscribe page.
+
 - Confirm a successful sync in Settings → Accounts.
 - Open a received message and its attachments.
 - Send to an address you control. Confirm the review, wait for provider acceptance, and check the recipient's mailbox.

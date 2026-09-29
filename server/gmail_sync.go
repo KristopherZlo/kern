@@ -312,9 +312,10 @@ func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, a
 	err = transaction.QueryRow(ctx, `INSERT INTO messages (
 		thread_id, mail_account_id, provider_message_id, message_id_header, in_reply_to, reference_headers,
 		sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sanitized_html,
-		sent_at, received_at, read_state, sender_kind, author_name, provider_labels, automated, deleted_at
+		sent_at, received_at, read_state, sender_kind, author_name, provider_labels, automated,
+		unsubscribe_url, one_click_unsubscribe, deleted_at
 	) VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12, NULLIF($13, ''),
-		$14, $15, $16, $17, $18, $19, $20, CASE WHEN $21 THEN now() END)
+		$14, $15, $16, $17, $18, $19, $20, $21, $22, CASE WHEN $23 THEN now() END)
 	ON CONFLICT (mail_account_id, provider_message_id) WHERE provider_message_id IS NOT NULL DO UPDATE SET
 		thread_id = EXCLUDED.thread_id, message_id_header = EXCLUDED.message_id_header, in_reply_to = EXCLUDED.in_reply_to,
 		reference_headers = EXCLUDED.reference_headers, sender_address = EXCLUDED.sender_address,
@@ -323,10 +324,12 @@ func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, a
 		sanitized_html = EXCLUDED.sanitized_html, sent_at = EXCLUDED.sent_at, received_at = EXCLUDED.received_at,
 		read_state = CASE WHEN messages.read_state = 'keep' THEN 'keep' ELSE EXCLUDED.read_state END,
 		sender_kind = EXCLUDED.sender_kind, author_name = EXCLUDED.author_name, provider_labels = EXCLUDED.provider_labels,
-		automated = EXCLUDED.automated, deleted_at = EXCLUDED.deleted_at
+		automated = EXCLUDED.automated, unsubscribe_url = EXCLUDED.unsubscribe_url,
+		one_click_unsubscribe = EXCLUDED.one_click_unsubscribe, deleted_at = EXCLUDED.deleted_at
 	RETURNING id::text`, threadID, accountID, message.ProviderID, message.MessageID, message.InReplyTo, message.References,
 		message.SenderAddress, message.Recipients, message.CC, message.BCC, message.Subject, message.Text, message.HTML,
-		message.SentAt, message.ReceivedAt, readState, senderKind, displayAuthor(message), message.Labels, message.Automated, deleted).Scan(&messageID)
+		message.SentAt, message.ReceivedAt, readState, senderKind, displayAuthor(message), message.Labels, message.Automated,
+		message.UnsubscribeURL, message.OneClick, deleted).Scan(&messageID)
 	if err != nil {
 		return "", fmt.Errorf("save Gmail message: %w", err)
 	}

@@ -49,6 +49,8 @@ type Message struct {
 	Attachments      []Attachment `json:"attachments,omitempty"`
 	ReadState        string       `json:"readState,omitempty"`
 	Delivery         string       `json:"delivery,omitempty"`
+	UnsubscribeURL   string       `json:"unsubscribeUrl,omitempty"`
+	OneClick         bool         `json:"oneClickUnsubscribe,omitempty"`
 }
 
 type Conversation struct {

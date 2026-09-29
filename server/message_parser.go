@@ -46,6 +46,8 @@ type ParsedMessage struct {
 	HTML             string
 	Attachments      []ParsedAttachment
 	Automated        bool
+	UnsubscribeURL   string
+	OneClick         bool
 }
 
 func ParseProviderMessage(message ProviderMessage) (ParsedMessage, error) {
@@ -87,7 +89,57 @@ func ParseProviderMessage(message ProviderMessage) (ParsedMessage, error) {
 		parsed.Subject = "(no subject)"
 	}
 	parsed.Automated = isAutomatedMessage(message.Payload.Headers)
+	parsed.UnsubscribeURL, parsed.OneClick = parseUnsubscribe(message.Payload.Headers)
 	return parsed, nil
+}
+
+func parseUnsubscribe(headers []ProviderHeader) (string, bool) {
+	value := headerValue(headers, "List-Unsubscribe")
+	for {
+		start := strings.IndexByte(value, '<')
+		if start < 0 {
+			return "", false
+		}
+		value = value[start+1:]
+		end := strings.IndexByte(value, '>')
+		if end < 0 {
+			return "", false
+		}
+		candidate := strings.TrimSpace(value[:end])
+		value = value[end+1:]
+		parsed, err := url.Parse(candidate)
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil || len(candidate) > 4096 {
+			continue
+		}
+		parsed.Scheme = "https"
+		oneClick := strings.EqualFold(strings.TrimSpace(headerValue(headers, "List-Unsubscribe-Post")), "List-Unsubscribe=One-Click") && trustedOneClickHeaders(headers)
+		return parsed.String(), oneClick
+	}
+}
+
+func trustedOneClickHeaders(headers []ProviderHeader) bool {
+	authenticated := false
+	covered := false
+	for _, header := range headers {
+		value := strings.ToLower(strings.TrimSpace(header.Value))
+		switch {
+		case strings.EqualFold(header.Name, "Authentication-Results"):
+			authenticated = authenticated || strings.HasPrefix(value, "mx.google.com;") && strings.Contains(value, "dkim=pass")
+		case strings.EqualFold(header.Name, "DKIM-Signature"):
+			for _, parameter := range strings.Split(value, ";") {
+				name, fields, found := strings.Cut(parameter, "=")
+				if !found || strings.TrimSpace(name) != "h" {
+					continue
+				}
+				coveredHeaders := make(map[string]bool)
+				for _, field := range strings.Split(fields, ":") {
+					coveredHeaders[strings.TrimSpace(field)] = true
+				}
+				covered = covered || coveredHeaders["list-unsubscribe"] && coveredHeaders["list-unsubscribe-post"]
+			}
+		}
+	}
+	return authenticated && covered
 }
 
 func headerValue(headers []ProviderHeader, name string) string {

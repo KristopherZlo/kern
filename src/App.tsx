@@ -54,6 +54,7 @@ import {
   Star,
   Trash2,
   Underline,
+  UserMinus,
   UserRound,
   Quote,
   X,
@@ -95,6 +96,8 @@ type MailMessage = {
   attachments?: Attachment[]
   readState?: 'unread' | 'read' | 'keep'
   delivery?: 'waiting' | 'sent' | 'failed'
+  unsubscribeUrl?: string
+  oneClickUnsubscribe?: boolean
 }
 
 type Conversation = {
@@ -860,6 +863,8 @@ const mapApiMessage = (message: ApiMessage): MailMessage => {
     attachments: message.attachments?.map(mapApiAttachment),
     readState: message.readState,
     delivery: message.delivery,
+    unsubscribeUrl: message.unsubscribeUrl,
+    oneClickUnsubscribe: message.oneClickUnsubscribe,
   }
 }
 
@@ -994,6 +999,8 @@ export default function App() {
   const [signatureDraft, setSignatureDraft] = useState('')
   const [folderDraft, setFolderDraft] = useState<{ name: string; iconId: FolderIconId; addCurrent: boolean; rules: FolderRuleDraft[] }>({ name: '', iconId: 'folder', addCurrent: true, rules: [] })
   const [syncError, setSyncError] = useState<string | null>(null)
+  const [unsubscribePending, setUnsubscribePending] = useState<string | null>(null)
+  const [unsubscribeRequests, setUnsubscribeRequests] = useState<Set<string>>(() => new Set())
   const composerFileInput = useRef<HTMLInputElement>(null)
   const composerImageInput = useRef<HTMLInputElement>(null)
   const newMailFileInput = useRef<HTMLInputElement>(null)
@@ -2037,6 +2044,45 @@ export default function App() {
     runServerMutation(() => mailApi.setReadState(messageId, readState))
   }
 
+  const requestUnsubscribe = (message: MailMessage) => {
+    const unsubscribeURL = message.unsubscribeUrl
+    if (!unsubscribeURL) return
+    const oneClick = Boolean(message.oneClickUnsubscribe)
+    const host = new URL(unsubscribeURL).hostname
+    setConfirmation({
+      title: oneClick ? `Unsubscribe from ${message.author}?` : 'Open unsubscribe page?',
+      message: oneClick
+        ? `Kern will send a one-click unsubscribe request to ${host}. The request will not include cookies or account credentials.`
+        : `${message.author} does not provide verified one-click unsubscribe. Kern will open the sender's unsubscribe page.`,
+      confirmLabel: oneClick ? 'Unsubscribe' : 'Open page',
+      action: async () => {
+        if (!oneClick) {
+          window.open(unsubscribeURL, '_blank', 'noopener,noreferrer')
+          return
+        }
+        setUnsubscribePending(message.id)
+        try {
+          await fetch(unsubscribeURL, {
+            method: 'POST',
+            mode: 'no-cors',
+            credentials: 'omit',
+            cache: 'no-store',
+            redirect: 'error',
+            referrerPolicy: 'no-referrer',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: 'List-Unsubscribe=One-Click',
+          })
+          setUnsubscribeRequests(current => new Set(current).add(message.id))
+          setSyncError(null)
+        } catch {
+          setSyncError('The unsubscribe request failed. Use the unsubscribe link in the message instead.')
+        } finally {
+          setUnsubscribePending(null)
+        }
+      },
+    })
+  }
+
   const showOriginalMessage = async (messageId: string) => {
     setOriginalLoadingId(messageId)
     try {
@@ -2518,7 +2564,23 @@ export default function App() {
                   <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.html ? ' rich-message' : ''}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
                     <div className="message-meta">
                       <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
-                      <div><strong>{message.author}</strong><span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : ''}</span></div>
+                      <div>
+                        <div className="message-sender-line">
+                          <strong>{message.author}</strong>
+                          {message.sender === 'them' && message.unsubscribeUrl && (
+                            <button
+                              className="unsubscribe-button"
+                              type="button"
+                              disabled={unsubscribePending === message.id || unsubscribeRequests.has(message.id)}
+                              onClick={() => requestUnsubscribe(message)}
+                            >
+                              <UserMinus size={12} />
+                              {unsubscribeRequests.has(message.id) ? 'Request sent' : unsubscribePending === message.id ? 'Sending…' : 'Unsubscribe'}
+                            </button>
+                          )}
+                        </div>
+                        <span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : ''}</span>
+                      </div>
                       <div className="message-inline-actions">
                         {message.sender === 'them' && (
                           <button className={`read-status ${message.readState ?? 'read'}`} type="button" onClick={() => setStatusMenuId(statusMenuId === message.id ? null : message.id)}>

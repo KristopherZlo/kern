@@ -35,6 +35,9 @@ func TestParseProviderMessageSanitizesHTML(t *testing.T) {
 	if parsed.SentAt.UTC() != time.Unix(1700000000, 0).UTC() || !parsed.Automated || len(parsed.Attachments) != 1 {
 		t.Fatalf("message metadata is %#v", parsed)
 	}
+	if parsed.UnsubscribeURL != "https://example.com/unsubscribe" || parsed.OneClick {
+		t.Fatalf("unsubscribe metadata is %#v", parsed)
+	}
 	for _, unsafe := range []string{"<script", "<style", "onclick", "onerror", "javascript:", ` src="https://`} {
 		if strings.Contains(strings.ToLower(parsed.HTML), unsafe) {
 			t.Fatalf("sanitized HTML contains %q: %s", unsafe, parsed.HTML)
@@ -43,6 +46,27 @@ func TestParseProviderMessageSanitizesHTML(t *testing.T) {
 	if !strings.Contains(parsed.HTML, `data-kern-remote-src="https://tracker.invalid/pixel"`) ||
 		!strings.Contains(parsed.HTML, `href="https://example.com"`) || parsed.Text != "Hello world.\nbadsafe" {
 		t.Fatalf("sanitized content is HTML %q and text %q", parsed.HTML, parsed.Text)
+	}
+}
+
+func TestParseProviderMessageAcceptsSignedOneClickUnsubscribe(t *testing.T) {
+	headers := []ProviderHeader{
+		{Name: "List-Unsubscribe", Value: "<mailto:list@example.com>, <HTTPS://example.com/unsubscribe/opaque>"},
+		{Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click"},
+		{Name: "Authentication-Results", Value: "mx.google.com; dkim=pass header.i=@example.com"},
+		{Name: "DKIM-Signature", Value: "v=1; h=From:To:Subject:List-Unsubscribe:List-Unsubscribe-Post; b=signature"},
+	}
+	address, oneClick := parseUnsubscribe(headers)
+	if address != "https://example.com/unsubscribe/opaque" || !oneClick {
+		t.Fatalf("got address %q and one-click %t", address, oneClick)
+	}
+	headers[2].Value = "mx.google.com; dkim=fail header.i=@example.com"
+	if _, oneClick = parseUnsubscribe(headers); oneClick {
+		t.Fatal("one-click unsubscribe accepted a failed DKIM result")
+	}
+	headers[0].Value = "<http://example.com/unsubscribe>, <mailto:list@example.com>"
+	if address, _ = parseUnsubscribe(headers); address != "" {
+		t.Fatalf("accepted unsafe unsubscribe URL %q", address)
 	}
 }
 

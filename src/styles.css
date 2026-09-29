@@ -1135,6 +1135,45 @@ select:focus-visible {
   font-size: 12.5px;
 }
 
+.message-sender-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+
+.message-sender-line strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unsubscribe-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--accent);
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.unsubscribe-button:hover {
+  background: var(--accent-soft);
+}
+
+.unsubscribe-button:disabled {
+  color: var(--faint);
+  background: transparent;
+  cursor: default;
+}
+
 .message-meta > div:nth-child(2) span {
   margin-top: 2px;
   font-size: 10.5px;
