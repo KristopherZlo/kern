@@ -767,11 +767,17 @@ const splitHTMLMessage = (source: string): MessageSections => {
 
 function MessageContent({ message }: { message: MailMessage }) {
   const [loadRemote, setLoadRemote] = useState(false)
+  const [imageFailed, setImageFailed] = useState(false)
+  const [imageAttempt, setImageAttempt] = useState(0)
   const sections = useMemo(() => message.html ? splitHTMLMessage(message.html) : splitPlainMessage(message.body), [message.body, message.html])
   const blockedImages = useMemo(() => remoteImageCount(message.html), [message.html])
-  const richPart = (html: string) => <div className="message-html" onClick={openRichLink}
+  const richPart = (html: string) => <div key={imageAttempt} className="message-html" onClick={openRichLink}
+    onErrorCapture={event => { if (event.target instanceof HTMLImageElement) { event.target.hidden = true; setImageFailed(true) } }}
     dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? [], loadRemote) }} />
   return <>
+    {imageFailed && <button className="remote-image-control" type="button" onClick={() => { setImageFailed(false); setImageAttempt(value => value + 1) }}>
+      <RefreshCw size={14} /> Some images did not load. Retry
+    </button>}
     {blockedImages > 0 && !loadRemote && <button className="remote-image-control" type="button" onClick={() => setLoadRemote(true)}>
       <ImageIcon size={14} /> Load {blockedImages === 1 ? 'remote image' : `${blockedImages} remote images`}
     </button>}
@@ -1033,7 +1039,7 @@ export default function App() {
     const applyTheme = () => {
       const theme = themePreference === 'system' ? media.matches ? 'dark' : 'light' : themePreference
       document.documentElement.dataset.theme = theme
-      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#151815' : '#f3f1ec')
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#211f22' : '#f3f1ec')
     }
     applyTheme()
     if (themePreference !== 'system') return
