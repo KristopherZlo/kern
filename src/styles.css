@@ -1000,7 +1000,7 @@ select:focus-visible {
   min-width: 0;
   min-height: 0;
   flex: 1;
-  padding: 20px max(22px, calc((100% - 760px) / 2)) 30px;
+  padding: 20px max(22px, calc((100% - 1040px) / 2)) 30px;
   overflow-y: auto;
   overscroll-behavior: contain;
   background-color: #f8f6f2;
@@ -1063,8 +1063,12 @@ select:focus-visible {
 
 .message-block {
   position: relative;
-  max-width: 670px;
+  max-width: 720px;
   margin: 0 0 23px;
+}
+
+.message-block.rich-message {
+  max-width: 960px;
 }
 
 .message-block.you {
