@@ -1008,6 +1008,32 @@ select:focus-visible {
   background-size: 18px 18px;
 }
 
+.jump-to-latest {
+  position: absolute;
+  z-index: 4;
+  right: 18px;
+  bottom: 18px;
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgb(42 45 40 / 18%);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.jump-to-latest:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .topic-divider {
   display: flex;
   align-items: center;
@@ -3891,6 +3917,12 @@ input[aria-invalid='true'] {
   background: #35211f;
 }
 
+:root[data-theme='dark'] .jump-to-latest {
+  border-color: var(--line-strong);
+  background: #37373d;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 38%);
+}
+
 :root[data-theme='dark'] .read-status-menu {
   border-color: var(--line-strong);
   background: #252526;
@@ -4248,6 +4280,11 @@ input[aria-invalid='true'] {
 
   .message-history {
     padding: 16px 11px 26px;
+  }
+
+  .jump-to-latest {
+    right: 12px;
+    bottom: 12px;
   }
 
   .message-block.them,

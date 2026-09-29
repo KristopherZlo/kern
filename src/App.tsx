@@ -945,6 +945,7 @@ export default function App() {
   const [newTopic, setNewTopic] = useState(false)
   const [newSubject, setNewSubject] = useState('')
   const [filesOpen, setFilesOpen] = useState(false)
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [fileFilter, setFileFilter] = useState<'files' | 'images' | 'links'>('files')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [mobilePane, setMobilePane] = useState<'list' | 'conversation'>('list')
@@ -1302,18 +1303,45 @@ export default function App() {
   const visibleMessages = conversationSearchOpen
     ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
     : topicMessages
+  const latestMessageID = visibleMessages.at(-1)?.id
+
+  const updateJumpToLatest = () => {
+    const history = messageHistoryRef.current
+    const latest = latestMessageID ? document.getElementById(`message-${latestMessageID}`) : null
+    if (!history || !latest || !history.contains(latest)) {
+      setShowJumpToLatest(false)
+      return
+    }
+    setShowJumpToLatest(latest.getBoundingClientRect().top > history.getBoundingClientRect().bottom - 24)
+  }
+
+  const scrollToLatest = () => {
+    const history = messageHistoryRef.current
+    const latest = latestMessageID ? document.getElementById(`message-${latestMessageID}`) : null
+    if (!history || !latest || !history.contains(latest)) return
+    history.scrollTo({
+      top: history.scrollTop + latest.getBoundingClientRect().top - history.getBoundingClientRect().top - 20,
+      behavior: 'smooth',
+    })
+  }
 
   useEffect(() => {
     if (!activeId || conversationQuery.data?.id !== activeId || scrolledConversationRef.current === activeId || visibleMessages.length === 0) return
     const frame = window.requestAnimationFrame(() => {
       const history = messageHistoryRef.current
-      const latest = document.getElementById(`message-${visibleMessages.at(-1)?.id}`)
+      const latest = latestMessageID ? document.getElementById(`message-${latestMessageID}`) : null
       if (!history || !latest || !history.contains(latest)) return
       history.scrollTop += latest.getBoundingClientRect().top - history.getBoundingClientRect().top - 20
+      setShowJumpToLatest(false)
       scrolledConversationRef.current = activeId
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [activeId, conversationQuery.data?.id, visibleMessages.length])
+  }, [activeId, conversationQuery.data?.id, latestMessageID, visibleMessages.length])
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(updateJumpToLatest)
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeId, latestMessageID])
 
   const activeReplyTarget = topicMessages.at(-1)
   const replySubject = activeReplyTarget?.topic ?? ''
@@ -2475,7 +2503,7 @@ export default function App() {
         </div>
 
         <div className="conversation-stage">
-          <div className="message-history" ref={messageHistoryRef}>
+          <div className="message-history" ref={messageHistoryRef} onScroll={updateJumpToLatest}>
             {conversationQuery.hasNextPage && <button className="load-more" type="button" disabled={conversationQuery.isFetching || mailboxQuery.data?.offline} onClick={() => void loadOlderMessages()}>{conversationQuery.isFetchingNextPage ? 'Loading…' : 'Load older messages'}</button>}
             {conversationQuery.isError && <p className="form-error" role="alert">{apiErrorMessage(conversationQuery.error)}</p>}
             {activeConversation.draftThread && !activeReplyTarget && <p className="copy-field-hint">Load older messages to continue this draft.</p>}
@@ -2536,6 +2564,10 @@ export default function App() {
               )
             })}
           </div>
+
+          {showJumpToLatest && !filesOpen && <button className="jump-to-latest" type="button" onClick={scrollToLatest} aria-label="Go to latest message">
+            <ChevronDown size={18} /><span>Latest message</span>
+          </button>}
 
           {filesOpen && (
             <aside className="files-panel">
