@@ -46,7 +46,11 @@ func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{}
 	actions := NewProviderActions(fixture.store.pool, provider)
-	if err := actions.SetReadState(t.Context(), fixture.userID, fixture.firstMessageID, "read"); err != nil {
+	var secondMessageID string
+	if err := fixture.store.pool.QueryRow(t.Context(), "SELECT id::text FROM messages WHERE mail_account_id = $1 AND provider_message_id = 'provider-message-2'", fixture.accountID).Scan(&secondMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := actions.SetReadStates(t.Context(), fixture.userID, []string{fixture.firstMessageID, secondMessageID}, "read"); err != nil {
 		t.Fatal(err)
 	}
 	archived := true
@@ -60,7 +64,7 @@ func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 	if len(provider.modifications) != 3 {
 		t.Fatalf("provider modifications are %#v", provider.modifications)
 	}
-	if !containsString(provider.modifications[0].remove, "UNREAD") ||
+	if len(provider.modifications[0].messages) != 2 || !containsString(provider.modifications[0].remove, "UNREAD") ||
 		!containsString(provider.modifications[1].remove, "INBOX") ||
 		!containsString(provider.modifications[2].add, "SPAM") || !containsString(provider.modifications[2].remove, "INBOX") {
 		t.Fatalf("provider modifications are %#v", provider.modifications)

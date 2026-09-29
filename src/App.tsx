@@ -2370,28 +2370,33 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [pendingSend])
 
-  const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) => {
+  const setMessagesReadState = (conversationId: string, messageIds: string[], readState: NonNullable<MailMessage['readState']>) => {
     if (mailboxQuery.data?.offline) {
-      setSyncError('Read status changes need a connection. The message remains unchanged.')
+      setSyncError(`Read status changes need a connection. The ${messageIds.length === 1 ? 'message remains' : 'messages remain'} unchanged.`)
       return
     }
+    const ids = new Set(messageIds)
     setConversations(items => items.map(item => item.id === conversationId
-      ? { ...item, unreadTotal: unreadCount(item) + unreadDelta(item.messages, new Set([messageId]), readState),
-        messages: item.messages.map(message => message.id === messageId ? { ...message, readState } : message) }
+      ? { ...item, unreadTotal: unreadCount(item) + unreadDelta(item.messages, ids, readState),
+        messages: item.messages.map(message => ids.has(message.id) ? { ...message, readState } : message) }
       : item))
     setStatusMenuId(null)
-    runServerMutation(() => mailApi.setReadState(messageId, readState))
+    runServerMutation(() => mailApi.setReadStates(messageIds, readState))
   }
+
+  const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) =>
+    setMessagesReadState(conversationId, [messageId], readState)
 
   useEffect(() => {
     if (mailboxQuery.data?.offline || unreadVisibleMessageIDs.length === 0 || !('IntersectionObserver' in window)) return
     const history = messageHistoryRef.current
     if (!history) return
     const observer = new IntersectionObserver(entries => {
-      entries.filter(entry => entry.isIntersecting).forEach(entry => {
+      const ids = entries.filter(entry => entry.isIntersecting).map(entry => {
         observer.unobserve(entry.target)
-        setMessageReadState(activeConversation.id, entry.target.id.slice('message-'.length), 'read')
+        return entry.target.id.slice('message-'.length)
       })
+      if (ids.length > 0) setMessagesReadState(activeConversation.id, ids, 'read')
     }, { root: history })
     const frame = window.requestAnimationFrame(() => unreadVisibleMessageIDs.forEach(id => {
       const message = document.getElementById(`message-${id}`)
@@ -2666,12 +2671,7 @@ export default function App() {
       setSyncError('Read status changes need a connection. The messages remain unchanged.')
       return
     }
-    const visibleIds = new Set(topicMessages.filter(message => message.sender === 'them').map(message => message.id))
-    setConversations(items => items.map(item => item.id === activeConversation.id
-      ? { ...item, unreadTotal: unreadCount(item) + unreadDelta(item.messages, visibleIds, 'read'),
-        messages: item.messages.map(message => visibleIds.has(message.id) ? { ...message, readState: 'read' } : message) }
-      : item))
-    if (hasMailbox) runServerMutation(() => Promise.all(Array.from(visibleIds, id => mailApi.setReadState(id, 'read'))))
+    setMessagesReadState(activeConversation.id, topicMessages.filter(message => message.sender === 'them').map(message => message.id), 'read')
   }
 
   const account = accounts.find(item => item.id === activeConversation.account) ?? accounts[0]

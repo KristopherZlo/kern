@@ -70,6 +70,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("GET /api/v1/conversations", api.conversations)
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
+	protected.HandleFunc("PATCH /api/v1/messages/read-state", api.setReadStates)
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
 	protected.HandleFunc("GET /api/v1/messages/{id}/original", api.originalMessage)
 	protected.HandleFunc("POST /api/v1/attachments", api.uploadAttachment)
@@ -492,6 +493,47 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	writeData(writer, http.StatusOK, message)
+}
+
+func (api *API) setReadStates(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		IDs   []string `json:"ids"`
+		State string   `json:"state"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	seen := make(map[string]bool, len(input.IDs))
+	ids := make([]string, 0, len(input.IDs))
+	for _, id := range input.IDs {
+		if id == "" {
+			writeError(writer, http.StatusBadRequest, "invalid_request", "Message identifiers cannot be empty.")
+			return
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 || len(ids) > 1000 {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide between 1 and 1000 message identifiers.")
+		return
+	}
+	if api.options.ProviderActions != nil {
+		if err := api.options.ProviderActions.SetReadStates(request.Context(), requestSession(request).UserID, ids, input.State); err != nil {
+			api.writeStoreError(writer, err)
+			return
+		}
+	}
+	for _, id := range ids {
+		if _, err := api.store.SetReadState(request.Context(), requestSession(request).UserID, id, input.State); err != nil {
+			api.writeStoreError(writer, err)
+			return
+		}
+	}
+	writer.WriteHeader(http.StatusNoContent)
 }
 
 func (api *API) originalMessage(writer http.ResponseWriter, request *http.Request) {

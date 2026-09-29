@@ -87,28 +87,53 @@ func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attac
 }
 
 func (actions *ProviderActions) SetReadState(ctx context.Context, userID, messageID, state string) error {
+	return actions.SetReadStates(ctx, userID, []string{messageID}, state)
+}
+
+func (actions *ProviderActions) SetReadStates(ctx context.Context, userID string, messageIDs []string, state string) error {
 	if state != "read" && state != "unread" && state != "keep" {
 		return errInvalid
 	}
-	var accountID, providerMessageID, providerName string
-	err := actions.pool.QueryRow(ctx, `SELECT m.mail_account_id::text, COALESCE(m.provider_message_id, ''), a.provider
+	if len(messageIDs) == 0 || len(messageIDs) > 1000 {
+		return errInvalid
+	}
+	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, COALESCE(m.provider_message_id, ''), a.provider
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		JOIN mail_accounts a ON a.id = m.mail_account_id
-		WHERE c.user_id = $1 AND m.id::text = $2 AND m.sender_kind = 'them' AND m.deleted_at IS NULL`, userID, messageID).Scan(
-		&accountID, &providerMessageID, &providerName)
-	if errors.Is(err, pgx.ErrNoRows) {
+		WHERE c.user_id = $1 AND m.id::text = ANY($2::text[]) AND m.sender_kind = 'them' AND m.deleted_at IS NULL
+		ORDER BY m.mail_account_id, m.id`, userID, messageIDs)
+	if err != nil {
+		return fmt.Errorf("load provider messages: %w", err)
+	}
+	defer rows.Close()
+	messagesByAccount := make(map[string][]string)
+	found := 0
+	for rows.Next() {
+		var accountID, providerMessageID, providerName string
+		if err := rows.Scan(&accountID, &providerMessageID, &providerName); err != nil {
+			return fmt.Errorf("scan provider messages: %w", err)
+		}
+		found++
+		if providerMessageID != "" && providerName == "google" {
+			messagesByAccount[accountID] = append(messagesByAccount[accountID], providerMessageID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("load provider messages: %w", err)
+	}
+	if found != len(messageIDs) {
 		return errNotFound
 	}
-	if err != nil {
-		return fmt.Errorf("load provider message: %w", err)
+	for accountID, ids := range messagesByAccount {
+		addLabels, removeLabels := []string{"UNREAD"}, []string(nil)
+		if state == "read" {
+			addLabels, removeLabels = nil, []string{"UNREAD"}
+		}
+		if err := actions.provider.ModifyMessages(ctx, accountID, ids, addLabels, removeLabels); err != nil {
+			return err
+		}
 	}
-	if providerMessageID == "" || providerName != "google" {
-		return nil
-	}
-	if state == "read" {
-		return actions.provider.ModifyMessages(ctx, accountID, []string{providerMessageID}, nil, []string{"UNREAD"})
-	}
-	return actions.provider.ModifyMessages(ctx, accountID, []string{providerMessageID}, []string{"UNREAD"}, nil)
+	return nil
 }
 
 func (actions *ProviderActions) PatchConversation(ctx context.Context, userID, conversationID string, patch ConversationPatch) error {

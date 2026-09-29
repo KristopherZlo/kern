@@ -115,6 +115,18 @@ func TestReadStateChangesOneMessage(t *testing.T) {
 	}
 }
 
+func TestReadStateChangesManyMessages(t *testing.T) {
+	handler, _, credentials := newTestAPI(t)
+	request := httptest.NewRequest(http.MethodPatch, "/api/v1/messages/read-state", strings.NewReader(`{"ids":["k1","k2"],"state":"read"}`))
+	request.Header.Set("Content-Type", "application/json")
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status is %d, body is %q", response.Code, response.Body.String())
+	}
+}
+
 func TestConversationListContainsSummaries(t *testing.T) {
 	store := NewMemoryStore()
 	conversations := testConversations(t, store, "everything", "all", "")

@@ -355,6 +355,10 @@ export const mailApi = {
     return request<ApiMessage>(`/api/v1/messages/${encodeURIComponent(id)}/read-state`, jsonRequest('PATCH', { state }))
   },
 
+  setReadStates(ids: string[], state: 'unread' | 'read' | 'keep') {
+    return request<void>('/api/v1/messages/read-state', jsonRequest('PATCH', { ids, state }))
+  },
+
   loadOriginal(id: string) {
     return request<{ source: string }>(`/api/v1/messages/${encodeURIComponent(id)}/original`)
   },
