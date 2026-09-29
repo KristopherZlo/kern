@@ -1,15 +1,51 @@
 # Kern Mail
 
-Kern is an email client that groups messages by conversation and topic. The interface keeps reading and writing at the center.
+Kern groups email by conversation and topic. It supports Gmail through the Gmail API. Outlook and IMAP accounts are not supported yet.
 
-## Run locally
+## Run with your Gmail account
+
+Install and start Docker Desktop (Linux containers). Install Node.js 20 or later. A local Go installation is not needed for this Docker setup.
+
+1. Run `npm run setup` in the project directory. This creates an ignored `.env` with a random database password and credential encryption key. It never replaces an existing file. Keep this file private and retain the key when you update or restore Kern.
+2. In [Google Cloud](https://console.cloud.google.com/), create a project and enable the Gmail API. Configure the [OAuth consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent). For personal Gmail, select External and add your address as a test user.
+3. Create an OAuth client of type **Web application**. Add this exact authorized redirect URI:
+
+   ```text
+   http://127.0.0.1:8080/api/v1/auth/google/callback
+   ```
+
+   Kern requests `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/gmail.modify`. Add these scopes to the consent screen. See the [Google web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+4. Open `.env` locally and fill in `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. Keep the generated database password and credential key.
+5. Run `docker compose up -d --build --wait`.
+6. Open <http://127.0.0.1:8080> and select **Continue with Google**. Grant Gmail access. Kern applies migrations and starts synchronization automatically.
+
+Compose loads `.env` and passes settings to the server. The Go executable itself does not read `.env`. Use `127.0.0.1` consistently during sign-in.
+
+Both ports bind only to this computer. Data remains in the `kern_postgres` Docker volume when containers stop. Use `docker compose stop` to stop Kern and `docker compose up -d` to start it. Do not use `docker compose down -v` unless you intend to delete the database.
+
+Check startup with `docker compose ps` and `docker compose logs --tail 50 app`. For a failed Google login, check the credentials, redirect URI, test-user list, and Gmail API configuration.
+
+Google External apps in Testing have a [seven-day refresh-token lifetime](https://developers.google.com/identity/protocols/oauth2). Reconnect when access expires. Public distribution has [restricted-scope verification requirements and personal-use exceptions](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification).
+
+## Check real mail
+
+- Confirm a successful sync in Settings → Accounts.
+- Open a received message and its attachments.
+- Send to an address you control. Confirm the review, wait for provider acceptance, and check the recipient's mailbox.
+- Reply from that mailbox and refresh the account in Kern.
+- Check Undo during the ten-second delay. The message must remain a draft.
+- Write a draft offline, reconnect, and reload. Confirm that its text returns.
+- Restart the containers and confirm that the account and draft remain available.
+
+## Run a demo for development
 
 Install Node.js 20 or later and Go 1.26 or later.
 
 1. Install the client packages:
 
    ```powershell
-   npm install
+   npm ci
    ```
 
 2. Start the API in one terminal:
@@ -23,9 +59,33 @@ Install Node.js 20 or later and Go 1.26 or later.
 3. Start the client in another terminal:
 
    ```powershell
-   npm run dev
+   npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
    ```
 
 4. Open `http://127.0.0.1:5173`.
 
 The client uses local demo data when the API is unavailable. Demo mode does not send email.
+
+Without `DATABASE_URL`, the development server uses temporary data in memory. If Go is installed in this project's `.tools` directory, add that directory's `go/bin` to your terminal's PATH first.
+
+For source development with real mail, start PostgreSQL with Compose, pass database and Google settings to the Go process, and set `KERN_APP_URL=http://127.0.0.1:5173/`. Keep the registered callback on port 8080.
+
+## Use a server with HTTPS
+
+Use the same image and database behind an HTTPS reverse proxy. Set `KERN_ENV=production`, `KERN_APP_URL=https://your-domain/`, and `GOOGLE_OAUTH_REDIRECT_URL=https://your-domain/api/v1/auth/google/callback`. Register that callback with Google. Keep application and database ports private. Forward requests to Kern and disable buffering for `/api/v1/events`.
+
+Production requires PostgreSQL, Google OAuth, the credential key, and a built frontend. The image sets `KERN_WEB_ROOT=/app/web`. Back up PostgreSQL and the credential key together; the database alone cannot restore provider access. Test restoration before relying on a backup.
+
+Push notifications are optional. With Go installed, run `go run ./cmd/keygen` from `server`. Add the generated `KERN_VAPID_PUBLIC_KEY`, `KERN_VAPID_PRIVATE_KEY`, and `KERN_VAPID_SUBJECT=mailto:your-address` to `.env`, then recreate the app container. Keep the existing credential key. Enable notifications in Settings. PWA installation and service-worker caching use the built frontend, not the Vite development server.
+
+## Checks
+
+```powershell
+npm test
+npm run build
+cd server
+go test ./...
+go vet ./...
+```
+
+Set `KERN_TEST_DATABASE_URL` to a separate PostgreSQL test database to run database, OAuth, synchronization, and outbox integration checks. Otherwise those checks are skipped. CI runs them against a temporary PostgreSQL service.

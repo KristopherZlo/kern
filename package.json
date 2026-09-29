@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "test": "node --test tests",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
