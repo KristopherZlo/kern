@@ -3924,6 +3924,11 @@ input[aria-invalid='true'] {
   background: #333337;
 }
 
+:root[data-theme='dark'] .message-inline-actions .icon-button.active {
+  color: var(--accent);
+  background: #37373d;
+}
+
 :root[data-theme='dark'] .conversation-row.selected {
   background: #37373d;
 }
