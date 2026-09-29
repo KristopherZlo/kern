@@ -60,7 +60,7 @@ import {
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
-import { mergePages, unreadDelta } from './mail-pages'
+import { isEmailFillerText, mergePages, unreadDelta } from './mail-pages'
 import { MailSearch } from './MailSearch'
 
 type AccountId = string
@@ -761,6 +761,12 @@ const extractHTMLSection = (document: Document, selector: string) => {
 
 const splitHTMLMessage = (source: string): MessageSections => {
   const document = new DOMParser().parseFromString(source, 'text/html')
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  const fillerNodes: Node[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (isEmailFillerText(node.textContent ?? '')) fillerNodes.push(node)
+  }
+  fillerNodes.forEach(node => node.parentNode?.removeChild(node))
   const quotedHTML = extractHTMLSection(document, '[data-kern-section="quoted"], blockquote')
   const signatureHTML = extractHTMLSection(document, '[data-kern-section="signature"]')
   return { main: [], quoted: [], signature: [], mainHTML: document.body.innerHTML, quotedHTML, signatureHTML }

@@ -11,3 +11,8 @@ export function unreadDelta(messages: { id: string; sender: string; readState?: 
   return messages.reduce((delta, message) => delta + (ids.has(message.id) && message.sender === 'them'
     ? Number(state !== 'read') - Number(message.readState !== 'read') : 0), 0)
 }
+
+export function isEmailFillerText(value: string): boolean {
+  return /[\u00ad\u034f\u200b-\u200d\u2060\ufeff]/u.test(value)
+    && !/[^\s\u00ad\u034f\u200b-\u200d\u2060\ufeff]/u.test(value)
+}
