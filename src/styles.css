@@ -252,6 +252,7 @@ select:focus-visible {
 .custom-select {
   position: relative;
   min-width: 0;
+  font-size: 11px;
 }
 
 .custom-select-trigger {
