@@ -202,6 +202,21 @@ const storePreference = (key: string, value: string) => {
   }
 }
 
+const defaultConversationListWidth = 348
+const minimumConversationListWidth = 280
+const maximumConversationListWidth = 680
+
+const readConversationListWidth = () => {
+  try {
+    const value = Number(window.localStorage.getItem('kern-conversation-list-width'))
+    return Number.isFinite(value) && value > 0
+      ? Math.min(maximumConversationListWidth, Math.max(minimumConversationListWidth, value))
+      : defaultConversationListWidth
+  } catch {
+    return defaultConversationListWidth
+  }
+}
+
 const emptyNewMail: NewMailDraft = { recipients: [], recipientQuery: '', cc: '', bcc: '', subject: '', body: '', html: '', account: 'gmail', attachments: [] }
 
 const seedAccounts: MailAccount[] = [
@@ -1001,6 +1016,7 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null)
   const [unsubscribePending, setUnsubscribePending] = useState<string | null>(null)
   const [unsubscribeRequests, setUnsubscribeRequests] = useState<Set<string>>(() => new Set())
+  const [conversationListWidth, setConversationListWidth] = useState(readConversationListWidth)
   const composerFileInput = useRef<HTMLInputElement>(null)
   const composerImageInput = useRef<HTMLInputElement>(null)
   const newMailFileInput = useRef<HTMLInputElement>(null)
@@ -1013,6 +1029,57 @@ export default function App() {
   const lastLocalStandaloneDraftSave = useRef(0)
   const messageHistoryRef = useRef<HTMLDivElement>(null)
   const scrolledConversationRef = useRef('')
+
+  const availableConversationListWidth = () => {
+    const sidebarWidth = window.innerWidth > 1180 ? (sidebarCollapsed ? 64 : 228) : 0
+    const messageWidth = window.innerWidth > 1180 ? 470 : window.innerWidth > 900 ? 450 : 430
+    return Math.max(minimumConversationListWidth, Math.min(maximumConversationListWidth, window.innerWidth - sidebarWidth - messageWidth))
+  }
+
+  const saveConversationListWidth = (value: number) => {
+    const width = Math.round(Math.min(availableConversationListWidth(), Math.max(minimumConversationListWidth, value)))
+    setConversationListWidth(width)
+    storePreference('kern-conversation-list-width', String(width))
+  }
+
+  const startConversationListResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? conversationListWidth
+    let width = startWidth
+    document.documentElement.classList.add('resizing-panes')
+    const move = (moveEvent: PointerEvent) => {
+      width = Math.min(availableConversationListWidth(), Math.max(minimumConversationListWidth, startWidth + moveEvent.clientX - startX))
+      setConversationListWidth(width)
+    }
+    const stop = () => {
+      document.documentElement.classList.remove('resizing-panes')
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+      saveConversationListWidth(width)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+  }
+
+  const resizeConversationListWithKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const currentWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? conversationListWidth
+    const nextWidth = event.key === 'Home'
+      ? minimumConversationListWidth
+      : event.key === 'End'
+        ? availableConversationListWidth()
+        : event.key === 'ArrowLeft'
+          ? currentWidth - 16
+          : event.key === 'ArrowRight'
+            ? currentWidth + 16
+            : null
+    if (nextWidth === null) return
+    event.preventDefault()
+    saveConversationListWidth(nextWidth)
+  }
   const mailboxQuery = useInfiniteQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
     initialPageParam: '',
@@ -2388,7 +2455,7 @@ export default function App() {
   }
 
   return (
-    <main className={`app-shell pane-${mobilePane}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${densityPreference === 'compact' ? ' density-compact' : ''}${showConversationPreviews ? '' : ' hide-conversation-previews'}`}>
+    <main className={`app-shell pane-${mobilePane}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${densityPreference === 'compact' ? ' density-compact' : ''}${showConversationPreviews ? '' : ' hide-conversation-previews'}`} style={{ '--conversation-list-width': `${conversationListWidth}px` } as React.CSSProperties}>
       {sidebarOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar${sidebarOpen ? ' open' : ''}${sidebarCollapsed ? ' collapsed' : ''}`}>
         <div className="brand-row">
@@ -2504,6 +2571,20 @@ export default function App() {
         </div>
 
         <button className="mobile-compose" type="button" aria-label="New message" onClick={openNewMail}><Pencil size={20} /></button>
+        <button
+          className="pane-resizer"
+          type="button"
+          role="separator"
+          aria-label="Resize conversation list"
+          aria-orientation="vertical"
+          aria-valuemin={minimumConversationListWidth}
+          aria-valuemax={availableConversationListWidth()}
+          aria-valuenow={Math.round(Math.min(conversationListWidth, availableConversationListWidth()))}
+          title="Drag to resize. Double-click to reset."
+          onPointerDown={startConversationListResize}
+          onDoubleClick={() => saveConversationListWidth(defaultConversationListWidth)}
+          onKeyDown={resizeConversationListWithKeyboard}
+        />
       </section>
 
       {rowMenu && rowMenuConversation && createPortal(<>

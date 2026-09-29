@@ -59,8 +59,9 @@ select:focus-visible {
 }
 
 .app-shell {
+  --conversation-list-width: 348px;
   display: grid;
-  grid-template-columns: 228px 348px minmax(470px, 1fr);
+  grid-template-columns: 228px clamp(280px, var(--conversation-list-width), calc(100vw - 698px)) minmax(470px, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -397,6 +398,47 @@ select:focus-visible {
   grid-template-rows: auto auto minmax(0, 1fr);
   background: var(--surface);
   border-right: 1px solid var(--line);
+}
+
+.pane-resizer {
+  position: absolute;
+  z-index: 12;
+  top: 0;
+  right: -5px;
+  bottom: 0;
+  width: 10px;
+  padding: 0;
+  border: 0;
+  touch-action: none;
+  background: transparent;
+  cursor: col-resize;
+}
+
+.pane-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  content: '';
+  background: transparent;
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after {
+  width: 2px;
+  background: var(--accent);
+}
+
+.pane-resizer:focus-visible {
+  outline: 0;
+}
+
+html.resizing-panes,
+html.resizing-panes * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .list-header {
@@ -4119,7 +4161,7 @@ input[aria-invalid='true'] {
 
 @media (min-width: 1181px) {
   .app-shell.sidebar-collapsed {
-    grid-template-columns: 64px 348px minmax(470px, 1fr);
+    grid-template-columns: 64px clamp(280px, var(--conversation-list-width), calc(100vw - 534px)) minmax(470px, 1fr);
   }
 
   .sidebar.collapsed {
@@ -4192,7 +4234,7 @@ input[aria-invalid='true'] {
 
 @media (max-width: 1180px) {
   .app-shell {
-    grid-template-columns: 340px minmax(450px, 1fr);
+    grid-template-columns: clamp(280px, var(--conversation-list-width), calc(100vw - 450px)) minmax(450px, 1fr);
   }
 
   .sidebar {
@@ -4241,7 +4283,7 @@ input[aria-invalid='true'] {
 
 @media (max-width: 900px) {
   .app-shell {
-    grid-template-columns: 320px minmax(430px, 1fr);
+    grid-template-columns: clamp(280px, var(--conversation-list-width), calc(100vw - 430px)) minmax(430px, 1fr);
   }
 
   .files-panel {
@@ -4265,6 +4307,10 @@ input[aria-invalid='true'] {
   .message-panel {
     width: 100%;
     height: 100%;
+  }
+
+  .pane-resizer {
+    display: none;
   }
 
   .pane-conversation .conversation-list,
