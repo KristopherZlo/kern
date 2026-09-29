@@ -15,7 +15,7 @@ func TestEmbeddedMigrationsAreOrderedAndTransactionSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"001_initial.sql", "002_runtime_store.sql", "003_allow_local_threads.sql", "004_session_csrf.sql", "005_google_oauth.sql", "006_sync_fields.sql", "007_sync_classification.sql", "008_folder_rule_matching.sql", "009_outbox_delivery.sql", "010_close_legacy_outbox.sql", "011_outbox_copies.sql", "012_rich_outgoing.sql", "013_attachment_uploads.sql", "014_inline_attachment_uploads.sql", "015_default_sender_invariant.sql", "016_account_signatures.sql", "017_folder_pins.sql", "018_push_subscriptions.sql", "019_standalone_draft.sql", "020_outbox_conversation_origin.sql", "021_mailbox_backfill.sql", "022_mixed_spam_conversations.sql", "023_refresh_email_layout.sql"}
+	want := []string{"001_initial.sql", "002_runtime_store.sql", "003_allow_local_threads.sql", "004_session_csrf.sql", "005_google_oauth.sql", "006_sync_fields.sql", "007_sync_classification.sql", "008_folder_rule_matching.sql", "009_outbox_delivery.sql", "010_close_legacy_outbox.sql", "011_outbox_copies.sql", "012_rich_outgoing.sql", "013_attachment_uploads.sql", "014_inline_attachment_uploads.sql", "015_default_sender_invariant.sql", "016_account_signatures.sql", "017_folder_pins.sql", "018_push_subscriptions.sql", "019_standalone_draft.sql", "020_outbox_conversation_origin.sql", "021_mailbox_backfill.sql", "022_mixed_spam_conversations.sql", "023_refresh_email_layout.sql", "024_remove_hidden_email_filler.sql"}
 	if len(files) != len(want) {
 		t.Fatalf("migration files are %#v", files)
 	}
@@ -81,6 +81,32 @@ func TestLayoutMigrationRestartsImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration, err := migrationFS.ReadFile("migrations/023_refresh_email_layout.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	var cursor, page string
+	var complete bool
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT cursor, backfill_page_token, history_complete
+		FROM provider_sync_states WHERE mail_account_id = $1`, fixture.accountID).Scan(&cursor, &page, &complete); err != nil {
+		t.Fatal(err)
+	}
+	if cursor != "current-history" || page != "" || complete {
+		t.Fatalf("import state is cursor %q, page %q, complete %t", cursor, page, complete)
+	}
+}
+
+func TestHiddenFillerMigrationRestartsImport(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := context.Background()
+	if _, err := fixture.store.pool.Exec(ctx, `INSERT INTO provider_sync_states (
+		mail_account_id, cursor, backfill_page_token, history_complete
+	) VALUES ($1, 'current-history', 'old-page', true)`, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := migrationFS.ReadFile("migrations/024_remove_hidden_email_filler.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

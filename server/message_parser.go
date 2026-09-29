@@ -209,10 +209,13 @@ func sanitizeEmailHTML(source string) string {
 		}
 		switch node.Type {
 		case xhtml.TextNode:
+			if emailFillerText(node.Data) {
+				return
+			}
 			output.WriteString(html.EscapeString(node.Data))
 		case xhtml.ElementNode:
 			tag := strings.ToLower(node.Data)
-			if blockedEmailElements[tag] {
+			if blockedEmailElements[tag] || hiddenEmailElement(node.Attr) {
 				return
 			}
 			if allowedEmailElements[tag] {
@@ -237,6 +240,46 @@ func sanitizeEmailHTML(source string) string {
 	}
 	render(document)
 	return strings.TrimSpace(output.String())
+}
+
+func hiddenEmailElement(attributes []xhtml.Attribute) bool {
+	for _, attribute := range attributes {
+		name := strings.ToLower(attribute.Key)
+		value := strings.ToLower(strings.TrimSpace(attribute.Val))
+		if name == "hidden" || name == "aria-hidden" && value == "true" {
+			return true
+		}
+		if name != "style" {
+			continue
+		}
+		for _, declaration := range strings.Split(value, ";") {
+			property, setting, found := strings.Cut(declaration, ":")
+			if !found {
+				continue
+			}
+			property = strings.TrimSpace(property)
+			setting = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(setting), "!important"))
+			if property == "display" && setting == "none" || property == "visibility" && (setting == "hidden" || setting == "collapse") || property == "mso-hide" && setting == "all" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func emailFillerText(value string) bool {
+	hasMarker := false
+	for _, character := range value {
+		switch character {
+		case '\u00ad', '\u034f', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+			hasMarker = true
+		default:
+			if !unicode.IsSpace(character) {
+				return false
+			}
+		}
+	}
+	return hasMarker
 }
 
 func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []xhtml.Attribute) {

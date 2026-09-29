@@ -106,3 +106,15 @@ func TestSanitizeEmailHTMLKeepsLayoutWithoutRemoteCSS(t *testing.T) {
 		t.Fatalf("second sanitization changed %q to %q", sanitized, again)
 	}
 }
+
+func TestSanitizeEmailHTMLRemovesHiddenPreheaderFiller(t *testing.T) {
+	source := `<div style="display: none !important; max-height: 0">Preview that must stay hidden</div>` +
+		"<span>\u034f \u200c \u00a0 \u2007 \ufeff \u034f \u200c \u00a0 \u2007 \ufeff</span><table><tr><td>Visible message</td></tr></table>"
+	sanitized := sanitizeEmailHTML(source)
+	if sanitized != `<span></span><table><tbody><tr><td>Visible message</td></tr></tbody></table>` {
+		t.Fatalf("hidden preheader remains in %q", sanitized)
+	}
+	if again := sanitizeEmailHTML(sanitized); again != sanitized {
+		t.Fatalf("second sanitization changed %q to %q", sanitized, again)
+	}
+}
