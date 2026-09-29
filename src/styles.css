@@ -1707,12 +1707,51 @@ html.resizing-panes * {
 }
 
 .files-panel {
-  width: 276px;
-  min-width: 276px;
-  overflow-y: auto;
+  position: relative;
+  display: flex;
+  width: var(--shared-content-width, 276px);
+  min-width: var(--shared-content-width, 276px);
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
   border-left: 1px solid var(--line);
   background: #fff;
   animation: panel-enter 160ms ease-out both;
+}
+
+.files-resizer {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 10px;
+  padding: 0;
+  border: 0;
+  touch-action: none;
+  background: transparent;
+  cursor: col-resize;
+}
+
+.files-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  content: '';
+  background: transparent;
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.files-resizer:hover::after,
+.files-resizer:focus-visible::after {
+  width: 2px;
+  background: var(--accent);
+}
+
+.files-resizer:focus-visible {
+  outline: 0;
 }
 
 .files-header {
@@ -1739,7 +1778,10 @@ html.resizing-panes * {
 }
 
 .file-list {
+  min-height: 0;
+  flex: 1;
   padding: 7px;
+  overflow-y: auto;
 }
 
 .file-list-item {
@@ -4614,7 +4656,8 @@ input[aria-invalid='true'] {
     top: 0;
     right: 0;
     bottom: 0;
-    width: 280px;
+    width: min(var(--shared-content-width, 280px), calc(100% - 40px));
+    min-width: min(var(--shared-content-width, 280px), calc(100% - 40px));
     box-shadow: -4px 0 12px rgb(49 43 38 / 9%);
   }
 }
@@ -4776,7 +4819,8 @@ input[aria-invalid='true'] {
   }
 
   .files-panel {
-    width: min(88vw, 310px);
+    width: min(var(--shared-content-width, 280px), calc(100% - 40px));
+    min-width: min(var(--shared-content-width, 280px), calc(100% - 40px));
   }
 
   .modal-backdrop {
@@ -4929,21 +4973,23 @@ input[aria-invalid='true'] {
     margin-bottom: 7px;
   }
 }
-.load-more {
-  display: block;
-  margin: 12px auto;
-  padding: 8px 12px;
-  color: inherit;
-  background: transparent;
-  border: 1px solid currentColor;
-  border-radius: 6px;
-  font: inherit;
-  cursor: pointer;
+.page-loader {
+  display: grid;
+  min-height: 34px;
+  place-items: center;
+  color: var(--accent);
 }
 
-.load-more:disabled {
-  opacity: 0.5;
-  cursor: default;
+.page-loader svg {
+  animation: page-loader-spin 700ms linear infinite;
+}
+
+.history-page-loader {
+  margin-bottom: 4px;
+}
+
+@keyframes page-loader-spin {
+  to { transform: rotate(360deg); }
 }
 
 .search-trigger {

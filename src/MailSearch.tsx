@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { LoaderCircle, Search, X } from 'lucide-react'
 
 type Result = { id: string; name: string; address: string; preview: string; time: string; spam?: boolean; archived?: boolean }
 
@@ -45,16 +45,20 @@ export function MailSearch({ query, onQuery, results, loading, error, hasMore, o
       {error || (loading ? 'Searching…' : query.trim() ? `${results.length}${hasMore ? '+' : ''} conversations` : 'Recent conversations')}
       {offline && ' · Loaded mail on this device'}
     </div>
-    <div className="mail-search-results" id="mail-search-results" role="listbox" aria-label="Matching conversations" aria-busy={loading}>
+    <div className="mail-search-results" id="mail-search-results" role="listbox" aria-label="Matching conversations" aria-busy={loading}
+      onScroll={event => {
+        const list = event.currentTarget
+        if (hasMore && !loading && list.scrollHeight - list.scrollTop - list.clientHeight < 140) onLoadMore()
+      }}>
       {results.map((result, position) => <button key={result.id} id={`search-result-${result.id}`} type="button" role="option"
         aria-selected={position === index} tabIndex={-1} onMouseMove={() => setSelected(position)} onClick={() => onSelect(result.id)}>
         <span className="mail-search-sender"><strong>{result.name}</strong><time>{result.time}</time></span>
         <span className="mail-search-preview">{result.preview || result.address}</span>
         <span className="mail-search-address">{result.address}{result.spam ? ' · Spam' : result.archived ? ' · Archive' : ''}</span>
       </button>)}
+      {hasMore && <div className="page-loader" role="status" aria-label={loading ? 'Loading more results' : undefined}>{loading && <LoaderCircle size={19} />}</div>}
     </div>
     {!loading && !error && results.length === 0 && <p className="mail-search-empty">No matching mail. Try another name or word.</p>}
-    {hasMore && <button className="load-more" type="button" disabled={loading} onClick={onLoadMore}>Load more results</button>}
     <footer><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></footer>
   </dialog>
 }

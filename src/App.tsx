@@ -28,6 +28,7 @@ import {
   Info,
   Italic,
   Link,
+  LoaderCircle,
   Languages,
   List,
   ListOrdered,
@@ -209,6 +210,9 @@ const storePreference = (key: string, value: string) => {
 const defaultConversationListWidth = 348
 const minimumConversationListWidth = 280
 const maximumConversationListWidth = 680
+const defaultSharedContentWidth = 276
+const minimumSharedContentWidth = 220
+const maximumSharedContentWidth = 520
 
 const readConversationListWidth = () => {
   try {
@@ -218,6 +222,17 @@ const readConversationListWidth = () => {
       : defaultConversationListWidth
   } catch {
     return defaultConversationListWidth
+  }
+}
+
+const readSharedContentWidth = () => {
+  try {
+    const value = Number(window.localStorage.getItem('kern-shared-content-width'))
+    return Number.isFinite(value) && value > 0
+      ? Math.min(maximumSharedContentWidth, Math.max(minimumSharedContentWidth, value))
+      : defaultSharedContentWidth
+  } catch {
+    return defaultSharedContentWidth
   }
 }
 
@@ -1033,6 +1048,7 @@ export default function App() {
   const [unsubscribePending, setUnsubscribePending] = useState<string | null>(null)
   const [unsubscribeRequests, setUnsubscribeRequests] = useState<Set<string>>(() => new Set())
   const [conversationListWidth, setConversationListWidth] = useState(readConversationListWidth)
+  const [sharedContentWidth, setSharedContentWidth] = useState(readSharedContentWidth)
   const composerFileInput = useRef<HTMLInputElement>(null)
   const composerImageInput = useRef<HTMLInputElement>(null)
   const newMailFileInput = useRef<HTMLInputElement>(null)
@@ -1096,6 +1112,61 @@ export default function App() {
     if (nextWidth === null) return
     event.preventDefault()
     saveConversationListWidth(nextWidth)
+  }
+
+  const availableSharedContentWidth = (stage?: HTMLElement | null) => {
+    const stageWidth = stage?.getBoundingClientRect().width ?? window.innerWidth
+    const messageSpace = window.innerWidth <= 900 ? 48 : 420
+    return Math.max(minimumSharedContentWidth, Math.min(maximumSharedContentWidth, stageWidth - messageSpace))
+  }
+
+  const saveSharedContentWidth = (value: number, stage?: HTMLElement | null) => {
+    const width = Math.round(Math.min(availableSharedContentWidth(stage), Math.max(minimumSharedContentWidth, value)))
+    setSharedContentWidth(width)
+    storePreference('kern-shared-content-width', String(width))
+  }
+
+  const startSharedContentResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const panel = event.currentTarget.parentElement
+    const stage = panel?.parentElement
+    const startX = event.clientX
+    const startWidth = panel?.getBoundingClientRect().width ?? sharedContentWidth
+    let width = startWidth
+    document.documentElement.classList.add('resizing-panes')
+    const move = (moveEvent: PointerEvent) => {
+      width = Math.min(availableSharedContentWidth(stage), Math.max(minimumSharedContentWidth, startWidth + startX - moveEvent.clientX))
+      setSharedContentWidth(width)
+    }
+    const stop = () => {
+      document.documentElement.classList.remove('resizing-panes')
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+      saveSharedContentWidth(width, stage)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+  }
+
+  const resizeSharedContentWithKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const panel = event.currentTarget.parentElement
+    const stage = panel?.parentElement
+    const currentWidth = panel?.getBoundingClientRect().width ?? sharedContentWidth
+    const nextWidth = event.key === 'Home'
+      ? minimumSharedContentWidth
+      : event.key === 'End'
+        ? availableSharedContentWidth(stage)
+        : event.key === 'ArrowLeft'
+          ? currentWidth + 16
+          : event.key === 'ArrowRight'
+            ? currentWidth - 16
+            : null
+    if (nextWidth === null) return
+    event.preventDefault()
+    saveSharedContentWidth(nextWidth, stage)
   }
   const mailboxQuery = useInfiniteQuery({
     queryKey: ['mailbox', activeFolder, accountFilter],
@@ -1609,6 +1680,19 @@ export default function App() {
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       if (history) history.scrollTop = previousTop + history.scrollHeight - previousHeight
     }))
+  }
+
+  const handleConversationListScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    setRowMenu(null)
+    const list = event.currentTarget
+    if (!mailboxQuery.hasNextPage || mailboxQuery.isFetchingNextPage) return
+    if (list.scrollHeight - list.scrollTop - list.clientHeight < 180) void mailboxQuery.fetchNextPage()
+  }
+
+  const handleMessageHistoryScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    updateJumpToLatest()
+    if (!conversationQuery.hasNextPage || conversationQuery.isFetchingNextPage || mailboxQuery.data?.offline) return
+    if (event.currentTarget.scrollTop < 140) void loadOlderMessages()
   }
 
   const folderCount = (folder: FolderId) => {
@@ -2579,7 +2663,7 @@ export default function App() {
           ))}
         </div>
 
-        <div className="conversation-rows" onScroll={() => setRowMenu(null)}>
+        <div className="conversation-rows" onScroll={handleConversationListScroll}>
           {filteredConversations.length === 0 && (
             <div className="empty-state"><Search size={22} /><strong>No conversations found</strong><span>Try another folder or search your mail.</span></div>
           )}
@@ -2619,7 +2703,7 @@ export default function App() {
               </div>
             </article>
           })}
-          {mailboxQuery.hasNextPage && <button className="load-more" type="button" disabled={mailboxQuery.isFetching} onClick={() => void mailboxQuery.fetchNextPage()}>{mailboxQuery.isFetchingNextPage ? 'Loading…' : 'Load more conversations'}</button>}
+          {mailboxQuery.hasNextPage && <div className="page-loader" role="status" aria-label={mailboxQuery.isFetchingNextPage ? 'Loading more conversations' : undefined}>{mailboxQuery.isFetchingNextPage && <LoaderCircle size={19} />}</div>}
           {mailboxQuery.isFetchNextPageError && <p className="form-error" role="alert">{apiErrorMessage(mailboxQuery.error)}</p>}
         </div>
 
@@ -2683,8 +2767,8 @@ export default function App() {
         </div>
 
         <div className="conversation-stage">
-          <div className="message-history" ref={messageHistoryRef} onScroll={updateJumpToLatest}>
-            {conversationQuery.hasNextPage && <button className="load-more" type="button" disabled={conversationQuery.isFetching || mailboxQuery.data?.offline} onClick={() => void loadOlderMessages()}>{conversationQuery.isFetchingNextPage ? 'Loading…' : 'Load older messages'}</button>}
+          <div className="message-history" ref={messageHistoryRef} onScroll={handleMessageHistoryScroll}>
+            {conversationQuery.hasNextPage && <div className="page-loader history-page-loader" role="status" aria-label={conversationQuery.isFetchingNextPage ? 'Loading older messages' : undefined}>{conversationQuery.isFetchingNextPage && <LoaderCircle size={19} />}</div>}
             {conversationQuery.isError && <p className="form-error" role="alert">{apiErrorMessage(conversationQuery.error)}</p>}
             {activeConversation.draftThread && !activeReplyTarget && <p className="copy-field-hint">Load older messages to continue this draft.</p>}
             {(conversationQuery.hasNextPage || mailboxQuery.data?.offline) && <p className="copy-field-hint">Search, files, and links in this conversation cover the loaded messages.</p>}
@@ -2769,7 +2853,21 @@ export default function App() {
           </button>}
 
           {filesOpen && (
-            <aside className="files-panel">
+            <aside className="files-panel" style={{ '--shared-content-width': `${sharedContentWidth}px` } as React.CSSProperties}>
+              <button
+                className="files-resizer"
+                type="button"
+                role="separator"
+                aria-label="Resize shared content"
+                aria-orientation="vertical"
+                aria-valuemin={minimumSharedContentWidth}
+                aria-valuemax={maximumSharedContentWidth}
+                aria-valuenow={Math.round(sharedContentWidth)}
+                title="Drag to resize. Double-click to reset."
+                onPointerDown={startSharedContentResize}
+                onDoubleClick={event => saveSharedContentWidth(defaultSharedContentWidth, event.currentTarget.parentElement?.parentElement)}
+                onKeyDown={resizeSharedContentWithKeyboard}
+              />
               <div className="files-header"><strong>Shared content</strong><IconButton label="Close files" onClick={() => setFilesOpen(false)}><X size={18} /></IconButton></div>
               <div className="file-tabs" role="tablist" aria-label="Shared content type">
                 <button className={fileFilter === 'files' ? 'selected' : ''} type="button" role="tab" aria-selected={fileFilter === 'files'} onClick={() => setFileFilter('files')}>Files</button>
