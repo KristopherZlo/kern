@@ -30,7 +30,8 @@ func TestWebHandlerServesAssetsAndRoutes(t *testing.T) {
 	}
 	asset := httptest.NewRecorder()
 	handler.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
-	if asset.Code != http.StatusOK || asset.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" || asset.Header().Get("Content-Security-Policy") == "" {
+	policy := asset.Header().Get("Content-Security-Policy")
+	if asset.Code != http.StatusOK || asset.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" || !strings.Contains(policy, "connect-src 'self' https:") {
 		t.Fatalf("asset response is %d with headers %#v", asset.Code, asset.Header())
 	}
 	page := httptest.NewRecorder()
