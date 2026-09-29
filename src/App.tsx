@@ -28,6 +28,7 @@ import {
   Info,
   Italic,
   Link,
+  Languages,
   List,
   ListOrdered,
   Mail,
@@ -63,6 +64,7 @@ import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFol
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
 import { isEmailFillerText, mergePages, unreadDelta } from './mail-pages'
 import { MailSearch } from './MailSearch'
+import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, translateInBrowser, translationTargetName } from './browser-translation'
 
 type AccountId = string
 type FolderId = string
@@ -185,6 +187,7 @@ type DensityPreference = 'compact' | 'comfortable'
 type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
+type MessageTranslation = { status: 'loading' | 'translated' | 'error'; text?: string; error?: string }
 
 const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
   try {
@@ -959,6 +962,9 @@ export default function App() {
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
   const [activeId, setActiveId] = useState(initialConversationID)
   const [activeTopic, setActiveTopic] = useState(messageTopicID(seedConversations[0]?.messages.at(-1)))
+  const [replyTargetId, setReplyTargetId] = useState<string | null>(seedConversations[0]?.messages.at(-1)?.id ?? null)
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
+  const [messageTranslations, setMessageTranslations] = useState<Record<string, MessageTranslation>>({})
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const searchSelectedID = useRef('')
@@ -1039,6 +1045,7 @@ export default function App() {
   const lastLocalStandaloneDraftSave = useRef(0)
   const messageHistoryRef = useRef<HTMLDivElement>(null)
   const scrolledConversationRef = useRef('')
+  const messageHighlightTimer = useRef<number | null>(null)
 
   const availableConversationListWidth = () => {
     const sidebarWidth = window.innerWidth > 1180 ? (sidebarCollapsed ? 64 : 228) : 0
@@ -1198,6 +1205,10 @@ export default function App() {
   useEffect(() => {
     activeIdRef.current = activeId
   }, [activeId])
+
+  useEffect(() => () => {
+    if (messageHighlightTimer.current !== null) window.clearTimeout(messageHighlightTimer.current)
+  }, [])
 
   useEffect(() => {
     if (!mailboxQuery.data) return
@@ -1431,7 +1442,16 @@ export default function App() {
     return () => window.cancelAnimationFrame(frame)
   }, [activeId, latestMessageID])
 
-  const activeReplyTarget = topicMessages.at(-1)
+  useEffect(() => {
+    setReplyTargetId(topicMessages.at(-1)?.id ?? null)
+  }, [activeId, activeConversation.messages.at(-1)?.id])
+
+  const activeReplyTarget = replyTargetId ? activeConversation.messages.find(message => message.id === replyTargetId) : undefined
+  const selectTopic = (topicId: string) => {
+    setActiveTopic(topicId)
+    const messages = topicId === 'all' ? activeConversation.messages : messagesForTopic(activeConversation.messages, topicId)
+    setReplyTargetId(messages.at(-1)?.id ?? null)
+  }
   const replySubject = activeReplyTarget?.topic ?? ''
   const conversationAddresses = uniqueExternalAddresses(splitAddresses(activeConversation.address), accounts)
   const replyAddresses = uniqueExternalAddresses(activeReplyTarget?.sender === 'them'
@@ -1473,6 +1493,7 @@ export default function App() {
     composerConversationRef.current = id
     setActiveId(id)
     setActiveTopic(conversation.draftThread ? `thread:${conversation.draftThread}` : messageTopicID(conversation.messages.at(-1)))
+    setReplyTargetId(conversation.messages.at(-1)?.id ?? null)
     setComposerText(conversation.draft ?? '')
     setComposerHTML(conversation.draftHTML ?? '')
     setComposerAttachments(conversation.draftAttachments ?? [])
@@ -1499,6 +1520,10 @@ export default function App() {
   const openSourceMessage = (messageId: string) => {
     setActiveTopic('all')
     setFilesOpen(false)
+    setConversationSearchOpen(false)
+    setHighlightedMessageId(messageId)
+    if (messageHighlightTimer.current !== null) window.clearTimeout(messageHighlightTimer.current)
+    messageHighlightTimer.current = window.setTimeout(() => setHighlightedMessageId(null), 1500)
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       const message = document.getElementById(`message-${messageId}`)
       message?.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -1798,11 +1823,25 @@ export default function App() {
 
   const startReply = (message: MailMessage, mode: 'reply' | 'reply-all') => {
     setActiveTopic(messageTopicID(message))
+    setReplyTargetId(message.id)
     setNewTopic(false)
     setComposeMode(mode)
     setComposerDetailsOpen(mode === 'reply-all')
     setMetadataId(null)
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus())
+  }
+
+  const translateMessage = (message: MailMessage) => {
+    const text = message.body.join('\n').trim()
+    if (!text) return
+    if (!browserTranslationAvailable()) {
+      window.open(externalTranslationURL(text), '_blank', 'noopener,noreferrer')
+      return
+    }
+    setMessageTranslations(current => ({ ...current, [message.id]: { status: 'loading' } }))
+    void translateInBrowser(text)
+      .then(result => setMessageTranslations(current => ({ ...current, [message.id]: { status: 'translated', text: result.text } })))
+      .catch(() => setMessageTranslations(current => ({ ...current, [message.id]: { status: 'error', error: 'On-device translation is unavailable for this message.' } })))
   }
 
   const forwardMessage = (message: MailMessage) => {
@@ -2636,8 +2675,8 @@ export default function App() {
             ? <label className="conversation-search-field"><Search size={16} /><input autoFocus value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search this conversation" aria-label="Search this conversation" /><span>{visibleMessages.length}</span><button type="button" aria-label="Close conversation search" onClick={() => { setConversationSearchOpen(false); setConversationSearch('') }}><X size={15} /></button></label>
             : <>
               {topics.length > 1 ? <div className="topic-scroll">
-                  <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => setActiveTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
-                  {topics.map(topic => <button key={topic.id} className={activeTopic === topic.id ? 'selected' : ''} type="button" onClick={() => setActiveTopic(topic.id)}>{topic.subject}</button>)}
+                  <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => selectTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
+                  {topics.map(topic => <button key={topic.id} className={activeTopic === topic.id ? 'selected' : ''} type="button" onClick={() => selectTopic(topic.id)}>{topic.subject}</button>)}
                 </div> : <span className="single-topic-title">{topics[0]?.subject ?? 'New conversation'}</span>}
               <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
             </>}
@@ -2656,7 +2695,7 @@ export default function App() {
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
-                  <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.html ? ' rich-message' : ''}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}`}>
+                  <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.html ? ' rich-message' : ''}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}${highlightedMessageId === message.id ? ' reply-highlight' : ''}`}>
                     <div className="message-meta">
                       <span className="sender-avatar" style={{ backgroundColor: message.sender === 'you' ? account.color : activeConversation.color }}>{message.sender === 'you' ? 'You' : activeConversation.initials}</span>
                       <div>
@@ -2683,6 +2722,7 @@ export default function App() {
                             <span>{message.readState === 'keep' ? 'Keep for later' : message.readState === 'unread' ? 'Unread' : 'Read'}</span>
                           </button>
                         )}
+                        {message.sender === 'them' && <button className="translate-button" type="button" disabled={messageTranslations[message.id]?.status === 'loading'} title={`Translate to ${translationTargetName()}`} aria-label={`Translate message to ${translationTargetName()}`} onClick={() => translateMessage(message)}><Languages size={16} /></button>}
                         {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" aria-label={`Reply to ${message.author}`} onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
                         <IconButton label={metadataId === message.id ? 'Hide message details' : 'Show message details'} active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Info size={17} /></IconButton>
                       </div>
@@ -2714,6 +2754,8 @@ export default function App() {
                     )}
                     <div className="message-body">
                       <MessageContent message={message} />
+                      {messageTranslations[message.id]?.status === 'translated' && <div className="message-translation"><header><span><Languages size={14} /> Translated to {translationTargetName(browserTranslationTarget())}</span><button type="button" aria-label="Close translation" onClick={() => setMessageTranslations(current => { const next = { ...current }; delete next[message.id]; return next })}><X size={14} /></button></header><p>{messageTranslations[message.id].text}</p></div>}
+                      {messageTranslations[message.id]?.status === 'error' && <div className="message-translation translation-error"><span>{messageTranslations[message.id].error}</span><a href={externalTranslationURL(message.body.join('\n'))} target="_blank" rel="noreferrer">Open Google Translate</a></div>}
                       {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                   </article>
@@ -2759,8 +2801,15 @@ export default function App() {
 
         <form className="composer" onSubmit={requestSend}>
           <div className="composer-context">
-            <span><Reply size={14} /><strong>{newTopic ? 'New topic for' : 'Reply to'} {activeConversation.name}</strong><i>{newTopic ? newSubject || 'Add a subject' : replySubject}</i></span>
-            <button type="button" onClick={() => { setComposerDetailsOpen(value => !value); if (composerDetailsOpen) setShowCopies(false) }}>Details <ChevronDown className={composerDetailsOpen ? 'expanded' : ''} size={14} /></button>
+            {newTopic
+              ? <span className="new-topic-context"><Reply size={14} /><strong>New topic for {activeConversation.name}</strong><i>{newSubject || 'Add a subject'}</i></span>
+              : activeReplyTarget
+                ? <button className="reply-reference" type="button" onClick={() => openSourceMessage(activeReplyTarget.id)}><Reply size={14} /><span><strong>Replying to {activeReplyTarget.author}</strong><i>{activeReplyTarget.topic} · {activeReplyTarget.date}</i></span></button>
+                : <span className="reply-cancelled"><Reply size={14} /> Reply cancelled. Select Reply on a message to continue.</span>}
+            <span className="composer-context-actions">
+              <button type="button" onClick={() => { setComposerDetailsOpen(value => !value); if (composerDetailsOpen) setShowCopies(false) }}>Details <ChevronDown className={composerDetailsOpen ? 'expanded' : ''} size={14} /></button>
+              {!newTopic && activeReplyTarget && <button type="button" title="Cancel reply" aria-label="Cancel reply" onClick={() => { setReplyTargetId(null); setComposerDetailsOpen(false) }}><X size={14} /></button>}
+            </span>
           </div>
           {(composerDetailsOpen || newTopic || showCopies) && <div className="composer-envelope">
             <div className="composer-recipient-row">

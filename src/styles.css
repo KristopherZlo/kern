@@ -1361,6 +1361,40 @@ html.resizing-panes * {
   background: #f1ede8;
 }
 
+.translate-button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.message-block:hover .translate-button,
+.translate-button:focus-visible,
+.translate-button:disabled {
+  opacity: 1;
+}
+
+.translate-button:hover {
+  color: var(--ink);
+  background: #f1ede8;
+}
+
+.translate-button:disabled {
+  cursor: wait;
+  animation: translate-pulse 800ms ease-in-out infinite alternate;
+}
+
+@keyframes translate-pulse {
+  to { color: var(--accent); }
+}
+
 .message-body {
   padding-left: 40px;
 }
@@ -1378,6 +1412,63 @@ html.resizing-panes * {
 
 .message-body p:last-child {
   margin-bottom: 0;
+}
+
+.message-translation {
+  margin-top: 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface-warm);
+}
+
+.message-translation header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.message-translation header span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.message-translation header button {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.message-translation > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.translation-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+}
+
+.translation-error a {
+  flex: none;
+  color: var(--accent);
 }
 
 .message-html {
@@ -1705,6 +1796,22 @@ html.resizing-panes * {
   outline-offset: -2px;
 }
 
+.message-block.reply-highlight::after {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  content: '';
+  background: var(--accent);
+  animation: reply-highlight 1500ms ease-out both;
+}
+
+@keyframes reply-highlight {
+  from { opacity: 0.18; box-shadow: 0 0 0 3px var(--accent); }
+  to { opacity: 0; box-shadow: 0 0 0 0 transparent; }
+}
+
 .composer {
   position: relative;
   z-index: 3;
@@ -1722,7 +1829,8 @@ html.resizing-panes * {
   color: var(--muted);
 }
 
-.composer-context > span {
+.new-topic-context,
+.reply-cancelled {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -1730,6 +1838,35 @@ html.resizing-panes * {
   overflow: hidden;
   font-size: 10.5px;
   white-space: nowrap;
+}
+
+.reply-reference {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--muted);
+  background: var(--accent-soft);
+  cursor: pointer;
+}
+
+.reply-reference > span {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.reply-reference strong,
+.reply-reference i {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .composer-context strong {
@@ -1746,7 +1883,14 @@ html.resizing-panes * {
   color: var(--faint);
 }
 
-.composer-context > button {
+.composer-context-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-context-actions > button {
   display: flex;
   flex: 0 0 auto;
   height: 26px;
@@ -1761,16 +1905,17 @@ html.resizing-panes * {
   cursor: pointer;
 }
 
-.composer-context > button:hover {
+.composer-context-actions > button:hover,
+.reply-reference:hover {
   color: var(--ink);
   background: #f1efeb;
 }
 
-.composer-context > button svg {
+.composer-context-actions > button svg {
   transition: transform 140ms ease;
 }
 
-.composer-context > button svg.expanded {
+.composer-context-actions > button svg.expanded {
   transform: rotate(180deg);
 }
 
@@ -4212,6 +4357,12 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .spam-link:hover,
 :root[data-theme='dark'] .add-folder:hover,
 :root[data-theme='dark'] .reply-shortcut:hover {
+  background: #333337;
+}
+
+:root[data-theme='dark'] .translate-button:hover,
+:root[data-theme='dark'] .composer-context-actions > button:hover,
+:root[data-theme='dark'] .reply-reference:hover {
   background: #333337;
 }
 
