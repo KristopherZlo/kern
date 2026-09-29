@@ -125,6 +125,18 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || len(ruleMatches) != 1 || ruleMatches[0].ID != fixture.conversationID {
 		t.Fatalf("folder rule matches are %#v, error is %v", ruleMatches, err)
 	}
+	custom, err = fixture.store.UpdateFolder(ctx, fixture.userID, custom.ID, "Client projects", "work", []FolderRule{{Field: "sender_domain", Value: "other.example"}})
+	if err != nil || custom.Name != "Client projects" || custom.Icon != "work" {
+		t.Fatalf("updated folder is %#v, error is %v", custom, err)
+	}
+	ruleMatches, err = fixture.store.Conversations(ctx, fixture.userID, custom.ID, "all", "")
+	if err != nil || len(ruleMatches) != 0 {
+		t.Fatalf("updated folder rule matches are %#v, error is %v", ruleMatches, err)
+	}
+	custom, err = fixture.store.UpdateFolder(ctx, fixture.userID, custom.ID, "Projects", "folder", []FolderRule{{Field: "sender_domain", Value: "example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	excluded, err := fixture.store.CreateFolder(ctx, fixture.userID, "Excluded", "folder", []FolderRule{
 		{Field: "sender_domain", Value: "example.com"}, {Field: "sender", Value: "alex@example.com", Exclude: true},
 	})

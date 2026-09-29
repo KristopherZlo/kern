@@ -66,6 +66,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("POST /api/v1/accounts/{id}/sync", api.syncAccount)
 	protected.HandleFunc("GET /api/v1/folders", api.folders)
 	protected.HandleFunc("POST /api/v1/folders", api.createFolder)
+	protected.HandleFunc("PATCH /api/v1/folders/{id}", api.updateFolder)
 	protected.HandleFunc("GET /api/v1/conversations", api.conversations)
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
@@ -398,6 +399,24 @@ func (api *API) createFolder(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	writeData(writer, http.StatusCreated, folder)
+}
+
+func (api *API) updateFolder(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		Name  string       `json:"name"`
+		Icon  string       `json:"icon"`
+		Rules []FolderRule `json:"rules"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	folder, err := api.store.UpdateFolder(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.Name, input.Icon, input.Rules)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writeData(writer, http.StatusOK, folder)
 }
 
 func (api *API) conversations(writer http.ResponseWriter, request *http.Request) {

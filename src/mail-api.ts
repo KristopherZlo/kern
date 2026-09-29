@@ -277,6 +277,10 @@ export const mailApi = {
     return request<ApiFolder>('/api/v1/folders', jsonRequest('POST', { name, icon, rules }))
   },
 
+  updateFolder(id: string, name: string, icon: string, rules: ApiFolderRule[] = []) {
+    return request<ApiFolder>(`/api/v1/folders/${encodeURIComponent(id)}`, jsonRequest('PATCH', { name, icon, rules }))
+  },
+
   startGoogleAccount() {
     return request<{ authorizationUrl: string }>('/api/v1/accounts/google/start', jsonRequest('POST', {}))
   },

@@ -145,13 +145,12 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	if participantKey != "taylor@example.net" {
 		t.Fatalf("participant key is %q", participantKey)
 	}
-	var folders []string
-	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT COALESCE(array_agg(f.slug ORDER BY f.slug), '{}')
-		FROM folder_conversations fc JOIN folders f ON f.id = fc.folder_id WHERE fc.conversation_id = $1`, conversationID).Scan(&folders); err != nil {
+	conversation, err := fixture.store.Conversation(t.Context(), fixture.userID, conversationID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !containsString(folders, "important") || !containsString(folders, "people") {
-		t.Fatalf("automatic folders are %#v", folders)
+	if !containsString(conversation.Folders, "important") || !containsString(conversation.Folders, "people") {
+		t.Fatalf("automatic folders are %#v", conversation.Folders)
 	}
 	message := provider.messages["sync-message-1"]
 	var attachmentBefore, attachmentAfter string

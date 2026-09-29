@@ -433,6 +433,18 @@ func TestCreateFolderEndpoint(t *testing.T) {
 	if body.Data.Name != "Projects" || body.Data.System {
 		t.Fatalf("folder is %#v", body.Data)
 	}
+	update := httptest.NewRequest(http.MethodPatch, "/api/v1/folders/"+body.Data.ID,
+		bytes.NewBufferString(`{"name":"Clients","icon":"work","rules":[{"field":"automated","value":"false"}]}`))
+	authenticateTestRequest(update, credentials, true)
+	updateResponse := httptest.NewRecorder()
+	server.ServeHTTP(updateResponse, update)
+	var updated struct {
+		Data Folder `json:"data"`
+	}
+	if err := json.Unmarshal(updateResponse.Body.Bytes(), &updated); updateResponse.Code != http.StatusOK || err != nil ||
+		updated.Data.Name != "Clients" || updated.Data.Icon != "work" || len(updated.Data.Rules) != 1 || updated.Data.Rules[0].Field != "automated" {
+		t.Fatalf("updated folder is %#v, status is %d, error is %v", updated.Data, updateResponse.Code, err)
+	}
 }
 
 func TestAccountLifecycleEndpoints(t *testing.T) {

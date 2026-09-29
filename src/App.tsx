@@ -283,6 +283,7 @@ const folderRuleOptions = [
   { field: 'important', label: 'Important', placeholder: 'true or false' },
   { field: 'starred', label: 'Starred', placeholder: 'true or false' },
   { field: 'has_attachment', label: 'Has attachment', placeholder: 'true or false' },
+  { field: 'automated', label: 'Automated sender', placeholder: 'true or false' },
   { field: 'provider_label', label: 'Provider label', placeholder: 'Label name' },
   { field: 'message_category', label: 'Message category', placeholder: 'promotions' },
 ] as const
@@ -295,7 +296,8 @@ const accentOptions: { id: AccentPreference; label: string; color: string }[] = 
   { id: 'green', label: 'Green', color: '#61c49d' },
 ]
 
-const booleanFolderRuleFields = new Set(['unread', 'important', 'starred', 'has_attachment'])
+const booleanFolderRuleFields = new Set(['unread', 'important', 'starred', 'has_attachment', 'automated'])
+const fixedFolderIds = new Set<FolderId>(['all', 'unread', 'archive', 'spam'])
 
 const defaultFolderRuleValue = (field: string, accounts: MailAccount[]) => {
   if (booleanFolderRuleFields.has(field)) return 'true'
@@ -1055,6 +1057,7 @@ export default function App() {
   const [formattingOpen, setFormattingOpen] = useState(false)
   const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
   const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [editingFolderId, setEditingFolderId] = useState<FolderId | null>(null)
   const [folderManagerOpen, setFolderManagerOpen] = useState(false)
   const [folderSelection, setFolderSelection] = useState<FolderId[]>([])
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
@@ -1976,7 +1979,25 @@ export default function App() {
   }
 
   const openNewFolder = () => {
+    setEditingFolderId(null)
     setFolderDraft({ name: '', iconId: 'folder', addCurrent: Boolean(activeConversation.id), rules: [] })
+    setNewFolderOpen(true)
+  }
+
+  const openFolderEditor = (folderId: FolderId) => {
+    if (fixedFolderIds.has(folderId)) return
+    const stored = mailboxQuery.data?.folders.find(folder => folder.id === folderId)
+    const shown = allFolderItems.find(folder => folder.id === folderId)
+    if (!stored && !shown) return
+    const storedIcon = stored?.system ? folderId : stored?.icon ?? customFolders.find(folder => folder.id === folderId)?.iconId ?? folderId
+    setEditingFolderId(folderId)
+    setFolderDraft({
+      name: stored?.name ?? shown?.label ?? '',
+      iconId: Object.prototype.hasOwnProperty.call(folderIconMap, storedIcon) ? storedIcon as FolderIconId : 'folder',
+      addCurrent: false,
+      rules: (stored?.rules ?? []).map((rule, index) => ({ ...rule, id: `saved-${index}` })),
+    })
+    setFolderManagerOpen(false)
     setNewFolderOpen(true)
   }
 
@@ -1995,19 +2016,38 @@ export default function App() {
     setFolderManagerOpen(false)
   }
 
-  const createFolder = async (event: FormEvent) => {
+  const saveFolder = async (event: FormEvent) => {
     event.preventDefault()
     if (!folderDraft.name.trim()) return
     if (mailboxQuery.data?.offline) {
-      setSyncError('Creating a folder needs a connection.')
+      setSyncError(`${editingFolderId ? 'Editing' : 'Creating'} a folder needs a connection.`)
+      return
+    }
+    const rules = folderDraft.rules
+      .filter(rule => rule.value.trim())
+      .map(({ field, value, exclude }) => ({ field, value: value.trim(), exclude }))
+    if (editingFolderId) {
+      try {
+        const folder = hasMailbox
+          ? await mailApi.updateFolder(editingFolderId, folderDraft.name.trim(), folderDraft.iconId, rules)
+          : { id: editingFolderId, name: folderDraft.name.trim(), icon: folderDraft.iconId, system: false }
+        if (!folder.system) {
+          setCustomFolders(items => items.map(item => item.id === editingFolderId
+            ? { ...item, label: folder.name, iconId: Object.prototype.hasOwnProperty.call(folderIconMap, folder.icon) ? folder.icon as FolderIconId : 'folder' }
+            : item))
+        }
+        setNewFolderOpen(false)
+        setEditingFolderId(null)
+        if (hasMailbox) void mailboxQuery.refetch()
+      } catch (error) {
+        setSyncError(apiErrorMessage(error))
+      }
       return
     }
     let id = `custom-${Date.now()}` as FolderId
     if (hasMailbox) {
       try {
-        const folder = await mailApi.createFolder(folderDraft.name.trim(), folderDraft.iconId, folderDraft.rules
-          .filter(rule => rule.value.trim())
-          .map(({ field, value, exclude }) => ({ field, value: value.trim(), exclude })))
+        const folder = await mailApi.createFolder(folderDraft.name.trim(), folderDraft.iconId, rules)
         id = folder.id
       } catch (error) {
         setSyncError(apiErrorMessage(error))
@@ -3130,15 +3170,15 @@ export default function App() {
 
       {newFolderOpen && (
         <div className="modal-backdrop" role="presentation">
-          <form className="new-folder-dialog" role="dialog" aria-modal="true" aria-labelledby="new-folder-title" onSubmit={createFolder}>
-            <header><div><h2 id="new-folder-title">New folder</h2><p>Create a filtered place for conversations.</p></div><IconButton label="Close new folder" onClick={() => setNewFolderOpen(false)}><X size={19} /></IconButton></header>
-            <label className="folder-name-field"><span>Name</span><input autoFocus required maxLength={60} value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
+          <form className="new-folder-dialog" role="dialog" aria-modal="true" aria-labelledby="new-folder-title" onSubmit={saveFolder}>
+            <header><div><h2 id="new-folder-title">{editingFolderId ? 'Edit folder' : 'New folder'}</h2><p>{editingFolderId ? 'Change which conversations belong here.' : 'Create a filtered place for conversations.'}</p></div><IconButton label="Close folder editor" onClick={() => { setNewFolderOpen(false); setEditingFolderId(null) }}><X size={19} /></IconButton></header>
+            <label className="folder-name-field"><span>Name</span><input autoFocus required disabled={Boolean(editingFolderId && mailboxQuery.data?.folders.find(folder => folder.id === editingFolderId)?.system)} maxLength={60} value={folderDraft.name} onChange={event => setFolderDraft(draft => ({ ...draft, name: event.target.value }))} placeholder="Folder name" /></label>
             <fieldset className="folder-icon-picker">
               <legend>Icon</legend>
               <div className="folder-icon-grid">
                 {folderIconOptions.map(option => {
                   const Icon = option.icon
-                  return <button key={option.id} className={folderDraft.iconId === option.id ? 'selected' : ''} type="button" title={option.label} aria-label={option.label} aria-pressed={folderDraft.iconId === option.id} onClick={() => setFolderDraft(draft => ({ ...draft, iconId: option.id }))}><Icon size={19} /></button>
+                  return <button key={option.id} className={folderDraft.iconId === option.id ? 'selected' : ''} type="button" disabled={Boolean(editingFolderId && mailboxQuery.data?.folders.find(folder => folder.id === editingFolderId)?.system)} title={option.label} aria-label={option.label} aria-pressed={folderDraft.iconId === option.id} onClick={() => setFolderDraft(draft => ({ ...draft, iconId: option.id }))}><Icon size={19} /></button>
                 })}
               </div>
             </fieldset>
@@ -3172,8 +3212,8 @@ export default function App() {
               })}
               {folderDraft.rules.some(rule => !rule.value.trim()) && <small className="folder-rule-error">Enter a value for each condition.</small>}
             </section>
-            {activeConversation.id && <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>}
-            <footer><button className="secondary-button" type="button" onClick={() => setNewFolderOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraftValid}><FolderPlus size={16} /> Create folder</button></footer>
+            {!editingFolderId && activeConversation.id && <label className="folder-current"><input type="checkbox" checked={folderDraft.addCurrent} onChange={event => setFolderDraft(draft => ({ ...draft, addCurrent: event.target.checked }))} /><span>Add {activeConversation.name} to this folder</span></label>}
+            <footer><button className="secondary-button" type="button" onClick={() => { setNewFolderOpen(false); setEditingFolderId(null) }}>Cancel</button><button className="confirm-send" type="submit" disabled={!folderDraftValid}>{editingFolderId ? <Pencil size={16} /> : <FolderPlus size={16} />} {editingFolderId ? 'Save filter' : 'Create folder'}</button></footer>
           </form>
         </div>
       )}
@@ -3186,7 +3226,7 @@ export default function App() {
               {allFolderItems.filter(folder => !['all', 'unread'].includes(folder.id)).map(folder => {
                 const Icon = folder.icon
                 const selected = folderSelection.includes(folder.id)
-                return <label key={folder.id}><input type="checkbox" checked={selected} onChange={() => setFolderSelection(items => selected ? items.filter(id => id !== folder.id) : [...items, folder.id])} /><Icon size={17} /><span>{folder.label}</span>{selected && <Check size={16} />}</label>
+                return <div className="folder-manager-row" key={folder.id}><label><input type="checkbox" checked={selected} onChange={() => setFolderSelection(items => selected ? items.filter(id => id !== folder.id) : [...items, folder.id])} /><Icon size={17} /><span>{folder.label}</span>{selected && <Check size={16} />}</label>{!fixedFolderIds.has(folder.id) && <button className="folder-edit-button" type="button" aria-label={`Edit ${folder.label} filter`} title="Edit filter" onClick={() => openFolderEditor(folder.id)}><Pencil size={15} /></button>}</div>
               })}
             </div>
             <footer><button className="secondary-button" type="button" onClick={() => { setFolderManagerOpen(false); openNewFolder() }}><FolderPlus size={15} /> New folder</button><button className="confirm-send" type="button" onClick={saveConversationFolders}>Save folders</button></footer>

@@ -36,6 +36,7 @@ type Store interface {
 	DeleteAccount(context.Context, string, string) error
 	Folders(context.Context, string, string) ([]Folder, error)
 	CreateFolder(context.Context, string, string, string, []FolderRule) (Folder, error)
+	UpdateFolder(context.Context, string, string, string, string, []FolderRule) (Folder, error)
 	Conversations(context.Context, string, string, string, string, ...PageRequest) ([]Conversation, error)
 	Conversation(context.Context, string, string, ...PageRequest) (Conversation, error)
 	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
@@ -70,12 +71,12 @@ func NewMemoryStore() *MemoryStore {
 		folders: []Folder{
 			{ID: "all", Name: "All mail", Icon: "inbox", Order: 0, System: true},
 			{ID: "unread", Name: "Unread", Icon: "mail", Order: 1, System: true},
-			{ID: "important", Name: "Important", Icon: "star", Order: 2, System: true},
-			{ID: "people", Name: "People", Icon: "person", Order: 3, System: true},
+			{ID: "important", Name: "Important", Icon: "star", Order: 2, System: true, Rules: defaultFolderRules("important")},
+			{ID: "people", Name: "People", Icon: "person", Order: 3, System: true, Rules: defaultFolderRules("people")},
 			{ID: "work", Name: "Work", Icon: "briefcase", Order: 4, System: true},
 			{ID: "school", Name: "School", Icon: "school", Order: 5, System: true},
-			{ID: "services", Name: "Services", Icon: "service", Order: 6, System: true},
-			{ID: "newsletters", Name: "Newsletters", Icon: "newsletter", Order: 7, System: true},
+			{ID: "services", Name: "Services", Icon: "service", Order: 6, System: true, Rules: defaultFolderRules("services")},
+			{ID: "newsletters", Name: "Newsletters", Icon: "newsletter", Order: 7, System: true, Rules: defaultFolderRules("newsletters")},
 			{ID: "receipts", Name: "Receipts", Icon: "receipt", Order: 8, System: true},
 			{ID: "archive", Name: "Archive", Icon: "archive", Order: 9, System: true},
 			{ID: "spam", Name: "Spam", Icon: "shield", Order: 10, System: true},
@@ -103,6 +104,21 @@ func NewMemoryStore() *MemoryStore {
 		uploads:     make(map[string]memoryAttachmentUpload),
 		outbox:      make(map[string]memoryOutbox),
 		subscribers: make(map[chan Event]string),
+	}
+}
+
+func defaultFolderRules(folderID string) []FolderRule {
+	switch folderID {
+	case "important":
+		return []FolderRule{{Field: "important", Value: "true"}}
+	case "people":
+		return []FolderRule{{Field: "automated", Value: "false"}}
+	case "services":
+		return []FolderRule{{Field: "automated", Value: "true"}, {Field: "message_category", Value: "updates"}}
+	case "newsletters":
+		return []FolderRule{{Field: "message_category", Value: "promotions"}}
+	default:
+		return nil
 	}
 }
 
@@ -276,11 +292,47 @@ func (s *MemoryStore) CreateFolder(_ context.Context, userID, name, icon string,
 	return folder, nil
 }
 
+func (s *MemoryStore) UpdateFolder(_ context.Context, userID, folderID, name, icon string, rules []FolderRule) (Folder, error) {
+	name = strings.TrimSpace(name)
+	icon = strings.TrimSpace(icon)
+	if name == "" || len(name) > 60 || icon == "" {
+		return Folder{}, errInvalid
+	}
+	for _, rule := range rules {
+		if !validFolderRule(rule) {
+			return Folder{}, errInvalid
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for index := range s.folders {
+		folder := &s.folders[index]
+		if folder.ID != folderID {
+			continue
+		}
+		if folder.System && contains([]string{"all", "unread", "archive", "spam"}, folder.ID) {
+			return Folder{}, errInvalid
+		}
+		if !folder.System {
+			for otherIndex := range s.folders {
+				if otherIndex != index && strings.EqualFold(s.folders[otherIndex].Name, name) {
+					return Folder{}, fmt.Errorf("%w: folder name already exists", errInvalid)
+				}
+			}
+			folder.Name, folder.Icon = name, icon
+		}
+		folder.Rules = append([]FolderRule(nil), rules...)
+		s.publishLocked(userID, Event{Type: "folder.updated", ID: folderID})
+		return *folder, nil
+	}
+	return Folder{}, errNotFound
+}
+
 func validFolderRule(rule FolderRule) bool {
 	allowed := map[string]bool{
 		"account": true, "sender": true, "sender_domain": true, "recipient": true,
 		"unread": true, "important": true, "starred": true, "has_attachment": true,
-		"provider_label": true, "message_category": true,
+		"provider_label": true, "message_category": true, "automated": true,
 	}
 	return allowed[rule.Field] && strings.TrimSpace(rule.Value) != ""
 }

@@ -517,19 +517,6 @@ func refreshConversationState(ctx context.Context, transaction pgx.Tx, userID, c
 	if _, err := transaction.Exec(ctx, `DELETE FROM folder_conversations WHERE conversation_id = $1 AND source = 'automatic'`, conversationID); err != nil {
 		return fmt.Errorf("clear automatic folders: %w", err)
 	}
-	if _, err := transaction.Exec(ctx, `INSERT INTO folder_conversations (folder_id, conversation_id, assignment, source)
-		SELECT f.id, $2, 'include', 'automatic' FROM folders f WHERE f.user_id = $1 AND (
-			(f.slug = 'important' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
-				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND 'IMPORTANT' = ANY(m.provider_labels)))
-			OR (f.slug = 'newsletters' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
-				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND 'CATEGORY_PROMOTIONS' = ANY(m.provider_labels)))
-			OR (f.slug = 'services' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
-				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND (m.automated OR 'CATEGORY_UPDATES' = ANY(m.provider_labels))))
-			OR (f.slug = 'people' AND EXISTS (SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
-				WHERE t.conversation_id = $2 AND m.deleted_at IS NULL AND NOT m.automated))
-		) ON CONFLICT (folder_id, conversation_id) DO NOTHING`, userID, conversationID); err != nil {
-		return fmt.Errorf("apply automatic folders: %w", err)
-	}
 	return nil
 }
 

@@ -2686,6 +2686,13 @@ input[aria-invalid='true'] {
   padding: 8px;
 }
 
+.folder-manager-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
+  border-radius: 6px;
+}
+
 .folder-manager-list label {
   display: grid;
   min-height: 40px;
@@ -2700,6 +2707,32 @@ input[aria-invalid='true'] {
 
 .folder-manager-list label:hover {
   background: #f3f1ed;
+}
+
+.folder-manager-row:has(.folder-edit-button:hover) {
+  background: #f3f1ed;
+}
+
+.folder-edit-button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.folder-edit-button:hover {
+  color: var(--text);
+  background: var(--surface-strong);
+}
+
+.folder-icon-grid button:disabled {
+  opacity: 0.58;
+  cursor: default;
 }
 
 .folder-manager-list input {
@@ -4376,6 +4409,7 @@ input[aria-invalid='true'] {
 
 :root[data-theme='dark'] .conversation-row:hover,
 :root[data-theme='dark'] .folder-manager-list label:hover,
+:root[data-theme='dark'] .folder-manager-row:has(.folder-edit-button:hover),
 :root[data-theme='dark'] .file-list-item:hover,
 :root[data-theme='dark'] .icon-button:hover,
 :root[data-theme='dark'] .rich-editor-toolbar > button:hover,

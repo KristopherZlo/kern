@@ -54,11 +54,26 @@ func ensurePostgresUser(ctx context.Context, pool *pgxpool.Pool, userID, email s
 		{ID: "spam", Name: "Spam", Icon: "shield", Order: 10, System: true},
 	}
 	for _, folder := range defaults {
-		if _, err := transaction.Exec(ctx, `INSERT INTO folders (user_id, name, icon, position, is_system, slug)
+		var databaseID string
+		err := transaction.QueryRow(ctx, `INSERT INTO folders (user_id, name, icon, position, is_system, slug)
 			VALUES ($1, $2, $3, $4, true, $5)
-			ON CONFLICT (user_id, name) DO UPDATE SET slug = EXCLUDED.slug, is_system = true`,
-			userID, folder.Name, folder.Icon, folder.Order, folder.ID); err != nil {
+			ON CONFLICT (user_id, name) DO NOTHING RETURNING id::text`,
+			userID, folder.Name, folder.Icon, folder.Order, folder.ID).Scan(&databaseID)
+		inserted := err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = transaction.QueryRow(ctx, `UPDATE folders SET slug = $3, is_system = true
+				WHERE user_id = $1 AND name = $2 RETURNING id::text`, userID, folder.Name, folder.ID).Scan(&databaseID)
+		}
+		if err != nil {
 			return fmt.Errorf("create system folder %s: %w", folder.ID, err)
+		}
+		if inserted {
+			for _, rule := range defaultFolderRules(folder.ID) {
+				if _, err := transaction.Exec(ctx, `INSERT INTO folder_rules (folder_id, field, value, exclude)
+					VALUES ($1, $2, $3, $4)`, databaseID, rule.Field, rule.Value, rule.Exclude); err != nil {
+					return fmt.Errorf("create system folder rule %s: %w", folder.ID, err)
+				}
+			}
 		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
@@ -292,6 +307,66 @@ func (s *PostgresStore) CreateFolder(ctx context.Context, userID, name, icon str
 	}
 	folder.Rules = append([]FolderRule(nil), rules...)
 	s.publish(userID, Event{Type: "folder.created", ID: folder.ID})
+	return folder, nil
+}
+
+func (s *PostgresStore) UpdateFolder(ctx context.Context, userID, folderID, name, icon string, rules []FolderRule) (Folder, error) {
+	name = strings.TrimSpace(name)
+	icon = strings.TrimSpace(icon)
+	if name == "" || len(name) > 60 || icon == "" {
+		return Folder{}, errInvalid
+	}
+	for _, rule := range rules {
+		if !validFolderRule(rule) {
+			return Folder{}, errInvalid
+		}
+	}
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Folder{}, fmt.Errorf("start folder update: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var databaseID, slug string
+	var folder Folder
+	err = transaction.QueryRow(ctx, `SELECT id::text, COALESCE(slug, ''), COALESCE(slug, id::text), name, icon, position, is_system
+		FROM folders WHERE user_id = $1 AND COALESCE(slug, id::text) = $2 FOR UPDATE`, userID, folderID).Scan(
+		&databaseID, &slug, &folder.ID, &folder.Name, &folder.Icon, &folder.Order, &folder.System)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Folder{}, errNotFound
+	}
+	if err != nil {
+		return Folder{}, fmt.Errorf("load folder for update: %w", err)
+	}
+	if contains([]string{"all", "unread", "archive", "spam"}, slug) {
+		return Folder{}, errInvalid
+	}
+	if !folder.System {
+		if _, err := transaction.Exec(ctx, `UPDATE folders SET name = $3, icon = $4 WHERE user_id = $1 AND id = $2`, userID, databaseID, name, icon); err != nil {
+			var postgresError *pgconn.PgError
+			if errors.As(err, &postgresError) && postgresError.Code == "23505" {
+				return Folder{}, fmt.Errorf("%w: folder name already exists", errInvalid)
+			}
+			return Folder{}, fmt.Errorf("update folder: %w", err)
+		}
+		folder.Name, folder.Icon = name, icon
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM folder_rules WHERE folder_id = $1`, databaseID); err != nil {
+		return Folder{}, fmt.Errorf("replace folder rules: %w", err)
+	}
+	for _, rule := range rules {
+		if _, err := transaction.Exec(ctx, `INSERT INTO folder_rules (folder_id, field, value, exclude) VALUES ($1, $2, $3, $4)`,
+			databaseID, rule.Field, strings.TrimSpace(rule.Value), rule.Exclude); err != nil {
+			return Folder{}, fmt.Errorf("save folder rule: %w", err)
+		}
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM folder_conversations WHERE folder_id = $1 AND source = 'automatic'`, databaseID); err != nil {
+		return Folder{}, fmt.Errorf("clear old folder classification: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return Folder{}, fmt.Errorf("commit folder update: %w", err)
+	}
+	folder.Rules = append([]FolderRule(nil), rules...)
+	s.publish(userID, Event{Type: "folder.updated", ID: folder.ID})
 	return folder, nil
 }
 
