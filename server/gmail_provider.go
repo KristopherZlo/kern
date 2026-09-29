@@ -282,6 +282,9 @@ func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, pa
 			if response.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/history") {
 				return errProviderCursor
 			}
+			if response.StatusCode == http.StatusNotFound {
+				return errNotFound
+			}
 			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 				return errProviderAuthorization
 			}

@@ -3,15 +3,16 @@ package main
 import "time"
 
 type Account struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Address       string     `json:"address"`
-	Provider      string     `json:"provider"`
-	DefaultSender bool       `json:"defaultSender"`
-	Signature     string     `json:"signature,omitempty"`
-	SignatureHTML string     `json:"signatureHtml,omitempty"`
-	LastSyncAt    *time.Time `json:"lastSyncAt,omitempty"`
-	SyncError     string     `json:"syncError,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Address         string     `json:"address"`
+	Provider        string     `json:"provider"`
+	DefaultSender   bool       `json:"defaultSender"`
+	Signature       string     `json:"signature,omitempty"`
+	SignatureHTML   string     `json:"signatureHtml,omitempty"`
+	LastSyncAt      *time.Time `json:"lastSyncAt,omitempty"`
+	SyncError       string     `json:"syncError,omitempty"`
+	HistoryComplete bool       `json:"historyComplete"`
 }
 
 type Attachment struct {

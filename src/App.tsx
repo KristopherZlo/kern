@@ -172,7 +172,7 @@ type SharedLink = { href: string; label: string; message: MailMessage }
 type FolderIconId = 'folder' | 'work' | 'school' | 'important' | 'receipts' | 'people' | 'services' | 'newsletters' | 'documents' | 'archive' | 'images' | 'mail'
 type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
-type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; letter: string; color: string }
+type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; historyComplete?: boolean; letter: string; color: string }
 type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
 type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
@@ -595,6 +595,7 @@ const mapAccount = (account: ApiAccount, index: number): MailAccount => ({
   signatureHTML: account.signatureHtml,
   lastSyncAt: account.lastSyncAt,
   syncError: account.syncError,
+  historyComplete: account.historyComplete,
   letter: account.name.trim().charAt(0).toUpperCase() || '@',
   color: accountColors[index % accountColors.length],
 })
@@ -2601,7 +2602,7 @@ export default function App() {
                       <div className="account-entry" key={account.id}>
                         <article className="account-item">
                           <i style={{ backgroundColor: account.color }}>{account.letter}</i>
-                          <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : formatSyncTime(account.lastSyncAt)}</small></div>
+                          <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : account.historyComplete === false ? 'Importing mail history…' : formatSyncTime(account.lastSyncAt)}</small></div>
                           <div className="account-item-actions">
                             {account.defaultSender
                               ? <span className="default-account"><Check size={14} /> Default sender</span>

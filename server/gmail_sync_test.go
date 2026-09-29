@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strconv"
 	"testing"
 )
 
@@ -51,8 +52,14 @@ func (provider *fakeMailProvider) Profile(context.Context, string) (ProviderProf
 	return provider.profile, nil
 }
 
-func (provider *fakeMailProvider) ListMessages(context.Context, string, string, int) (ProviderMessagePage, error) {
-	return ProviderMessagePage{Messages: provider.list}, nil
+func (provider *fakeMailProvider) ListMessages(_ context.Context, _, token string, limit int) (ProviderMessagePage, error) {
+	start, _ := strconv.Atoi(token)
+	end := min(start+limit, len(provider.list))
+	page := ProviderMessagePage{Messages: provider.list[start:end]}
+	if end < len(provider.list) {
+		page.NextPageToken = strconv.Itoa(end)
+	}
+	return page, nil
 }
 
 func (provider *fakeMailProvider) GetMessage(_ context.Context, _, messageID string) (ProviderMessage, error) {
@@ -190,5 +197,72 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("partial sync did not delete the message")
+	}
+}
+
+func TestGmailHistoryImportResumesAfterFailureAndRestart(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	if _, err := fixture.store.pool.Exec(ctx, "UPDATE mail_accounts SET encrypted_credentials = $2 WHERE id = $1", fixture.accountID, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeMailProvider{
+		profile:  ProviderProfile{Address: "owner@example.com", HistoryID: "100"},
+		messages: make(map[string]ProviderMessage), history: make(map[string]ProviderHistoryPage),
+	}
+	message := func(id string) ProviderMessage {
+		return ProviderMessage{ID: id, ThreadID: id, InternalDate: "1700000000000", LabelIDs: []string{"INBOX", "UNREAD"},
+			Payload: ProviderPart{MimeType: "text/plain", Headers: []ProviderHeader{
+				{Name: "From", Value: "sender@example.net"}, {Name: "To", Value: "owner@example.com"}, {Name: "Subject", Value: "History"},
+			}, Body: ProviderPartBody{Data: base64.RawURLEncoding.EncodeToString([]byte("Imported mail"))}}}
+	}
+	for i := 1; i <= 4; i++ {
+		id := "backfill-" + strconv.Itoa(i)
+		provider.list = append(provider.list, ProviderMessageRef{ID: id, ThreadID: id})
+		provider.messages[id] = message(id)
+	}
+	notifier := &recordingPushNotifier{}
+	worker := func() *GmailSyncer {
+		return NewGmailSyncer(fixture.store.pool, provider, fixture.store, testLogger(), notifier, 2)
+	}
+	check := func(wantCount int, wantToken string, wantComplete bool) {
+		t.Helper()
+		var count int
+		var token string
+		var complete bool
+		if err := fixture.store.pool.QueryRow(ctx, `SELECT backfill_page_token, history_complete,
+			(SELECT count(*) FROM messages WHERE mail_account_id = $1 AND provider_message_id LIKE 'backfill-%')
+			FROM provider_sync_states WHERE mail_account_id = $1`, fixture.accountID).Scan(&token, &complete, &count); err != nil {
+			t.Fatal(err)
+		}
+		if count != wantCount || token != wantToken || complete != wantComplete {
+			t.Fatalf("import progress: count=%d token=%q complete=%v", count, token, complete)
+		}
+	}
+	if err := worker().SyncAccount(ctx, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	check(2, "2", false)
+	provider.messages["live"] = message("live")
+	provider.history["100"] = ProviderHistoryPage{ChangedIDs: []string{"live"}, HistoryID: "101"}
+	delete(provider.messages, "backfill-4")
+	if err := worker().SyncAccount(ctx, fixture.accountID); err == nil {
+		t.Fatal("expected the incomplete page to fail")
+	}
+	check(3, "2", false)
+	if len(notifier.notifications) != 1 {
+		t.Fatal("live mail must notify; historical mail must not")
+	}
+	provider.messages["backfill-4"] = message("backfill-4")
+	if err := worker().SyncAccount(ctx, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	check(4, "", true)
+	accounts, err := fixture.store.Accounts(ctx, fixture.userID)
+	if err != nil || !accounts[0].HistoryComplete {
+		t.Fatal("completed import is not visible in account status")
+	}
+	if len(notifier.notifications) != 1 {
+		t.Fatal("replayed history generated a notification")
 	}
 }

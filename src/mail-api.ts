@@ -24,6 +24,7 @@ export type ApiAccount = {
   signatureHtml?: string
   lastSyncAt?: string
   syncError?: string
+  historyComplete?: boolean
 }
 
 export type ApiAttachment = {

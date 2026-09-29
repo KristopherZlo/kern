@@ -68,7 +68,7 @@ func ensurePostgresUser(ctx context.Context, pool *pgxpool.Pool, userID, email s
 
 func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account, error) {
 	rows, err := s.pool.Query(ctx, `SELECT a.id::text, COALESCE(NULLIF(a.display_name, ''), a.address), a.address, a.provider,
-		a.is_default_sender, a.signature_text, a.signature_html, s.last_success_at, COALESCE(s.last_error_code, '')
+		a.is_default_sender, a.signature_text, a.signature_html, s.last_success_at, COALESCE(s.last_error_code, ''), COALESCE(s.history_complete, false)
 		FROM mail_accounts a LEFT JOIN provider_sync_states s ON s.mail_account_id = a.id
 		WHERE a.user_id = $1 ORDER BY a.is_default_sender DESC, a.created_at`, userID)
 	if err != nil {
@@ -79,7 +79,7 @@ func (s *PostgresStore) Accounts(ctx context.Context, userID string) ([]Account,
 	for rows.Next() {
 		var account Account
 		if err := rows.Scan(&account.ID, &account.Name, &account.Address, &account.Provider, &account.DefaultSender, &account.Signature, &account.SignatureHTML,
-			&account.LastSyncAt, &account.SyncError); err != nil {
+			&account.LastSyncAt, &account.SyncError, &account.HistoryComplete); err != nil {
 			return nil, fmt.Errorf("scan account: %w", err)
 		}
 		accounts = append(accounts, account)

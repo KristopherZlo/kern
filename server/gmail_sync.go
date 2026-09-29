@@ -123,6 +123,8 @@ func (syncer *GmailSyncer) SyncAccount(ctx context.Context, accountID string) er
 		err = syncer.partialSync(ctx, userID, accountID, address, cursor)
 		if errors.Is(err, errProviderCursor) {
 			err = syncer.fullSync(ctx, userID, accountID, address)
+		} else if err == nil {
+			err = syncer.backfill(ctx, userID, accountID, address)
 		}
 	}
 	if err != nil {
@@ -132,6 +134,7 @@ func (syncer *GmailSyncer) SyncAccount(ctx context.Context, accountID string) er
 			accountID, code)
 		return err
 	}
+	syncer.store.publish(userID, Event{Type: "account.synchronized", ID: accountID})
 	return nil
 }
 
@@ -154,7 +157,30 @@ func (syncer *GmailSyncer) fullSync(ctx context.Context, userID, accountID, acco
 	if err != nil {
 		return err
 	}
-	pageToken := ""
+	if profile.HistoryID == "" {
+		return errors.New("Gmail returned an empty history cursor")
+	}
+	if _, err := syncer.pool.Exec(ctx, `INSERT INTO provider_sync_states (mail_account_id, cursor)
+		VALUES ($1, $2) ON CONFLICT (mail_account_id) DO UPDATE SET cursor = EXCLUDED.cursor,
+		backfill_page_token = '', history_complete = false`, accountID, profile.HistoryID); err != nil {
+		return fmt.Errorf("start Gmail import: %w", err)
+	}
+	if err := syncer.backfill(ctx, userID, accountID, accountAddress); err != nil {
+		return err
+	}
+	return syncer.partialSync(ctx, userID, accountID, accountAddress, profile.HistoryID)
+}
+
+func (syncer *GmailSyncer) backfill(ctx context.Context, userID, accountID, accountAddress string) error {
+	var pageToken string
+	var complete bool
+	if err := syncer.pool.QueryRow(ctx, `SELECT backfill_page_token, history_complete FROM provider_sync_states
+		WHERE mail_account_id = $1`, accountID).Scan(&pageToken, &complete); err != nil {
+		return fmt.Errorf("load Gmail import progress: %w", err)
+	}
+	if complete {
+		return nil
+	}
 	remaining := syncer.messageLimit
 	for remaining > 0 {
 		pageSize := min(remaining, 100)
@@ -167,19 +193,22 @@ func (syncer *GmailSyncer) fullSync(ctx context.Context, userID, accountID, acco
 				return err
 			}
 			remaining--
-			if remaining == 0 {
-				break
-			}
 		}
-		if page.NextPageToken == "" || len(page.Messages) == 0 {
-			break
+		complete = page.NextPageToken == ""
+		if !complete && (page.NextPageToken == pageToken || len(page.Messages) == 0) {
+			return errors.New("Gmail import did not advance")
+		}
+		// Commit the page only after every message is stored. A failed page can be replayed safely.
+		if _, err := syncer.pool.Exec(ctx, `UPDATE provider_sync_states SET backfill_page_token = $2,
+			history_complete = $3, updated_at = now() WHERE mail_account_id = $1`, accountID, page.NextPageToken, complete); err != nil {
+			return fmt.Errorf("save Gmail import progress: %w", err)
+		}
+		if complete {
+			return nil
 		}
 		pageToken = page.NextPageToken
 	}
-	if err := syncer.saveCursor(ctx, accountID, profile.HistoryID); err != nil {
-		return err
-	}
-	return syncer.partialSync(ctx, userID, accountID, accountAddress, profile.HistoryID)
+	return nil
 }
 
 func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, accountAddress, cursor string) error {
@@ -218,6 +247,9 @@ func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, 
 		return fmt.Errorf("check synchronized message: %w", err)
 	}
 	message, err := syncer.provider.GetMessage(ctx, accountID, messageID)
+	if errors.Is(err, errNotFound) {
+		return syncer.deleteMessage(ctx, userID, accountID, messageID)
+	}
 	if err != nil {
 		return err
 	}

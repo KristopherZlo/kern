@@ -30,6 +30,8 @@ Google External apps in Testing have a [seven-day refresh-token lifetime](https:
 
 ## Check real mail
 
+The server checks new mail every two minutes and imports up to 200 older messages per pass. It saves import progress between passes and restarts. Settings shows when history is still importing. Search covers the mail imported so far. The Sync button starts another pass.
+
 - Confirm a successful sync in Settings → Accounts.
 - Open a received message and its attachments.
 - Send to an address you control. Confirm the review, wait for provider acceptance, and check the recipient's mailbox.
