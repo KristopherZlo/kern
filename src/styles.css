@@ -2510,16 +2510,15 @@ input[aria-invalid='true'] {
   background: #f7f4f0;
 }
 
-.sending-account i {
+.sending-account-avatar {
+  position: relative;
   display: grid;
   width: 18px;
   height: 18px;
   border-radius: 50%;
   place-items: center;
   font-size: 8px;
-  font-style: normal;
   font-weight: 700;
-  color: #fff;
 }
 
 .send-button {
@@ -4100,6 +4099,7 @@ input[aria-invalid='true'] {
   color: #f8f8f5;
   background: #27302b;
   box-shadow: 0 4px 8px rgb(22 27 24 / 18%);
+  overflow: hidden;
 }
 
 .service-error {
@@ -4154,6 +4154,23 @@ input[aria-invalid='true'] {
   background: #3a463f;
 }
 
+.undo-send .undo-icon strong,
+.undo-send .undo-icon small {
+  display: inline;
+  overflow: visible;
+}
+
+.undo-send .undo-icon strong {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.undo-send .undo-icon small {
+  margin: 0 0 0 1px;
+  font-size: 9px;
+  color: inherit;
+}
+
 .undo-send > span:nth-child(2) {
   min-width: 0;
 }
@@ -4198,6 +4215,18 @@ input[aria-invalid='true'] {
 .undo-send button:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.undo-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  transform: scaleX(var(--undo-progress, 0));
+  transform-origin: left;
+  background: var(--accent);
+  transition: transform 220ms linear;
 }
 
 .sidebar-scrim {
@@ -4832,7 +4861,7 @@ input[aria-invalid='true'] {
 
   .composer .resizable-textarea {
     min-height: 72px;
-    max-height: 150px;
+    max-height: 55vh;
   }
 
   .rich-editor-toolbar > .rich-attach {

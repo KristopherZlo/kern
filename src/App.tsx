@@ -2939,7 +2939,7 @@ export default function App() {
           {(composerDetailsOpen || newTopic || showCopies) && <div className="composer-envelope">
             <div className="composer-recipient-row">
               <span className="field-label">To</span>
-              <span className="recipient-mini" style={{ backgroundColor: activeConversation.color }}>{activeConversation.initials}</span>
+              <AddressAvatar className="recipient-mini" address={activeConversation.address} initials={activeConversation.initials} avatarURL={activeConversation.avatarURL} />
               <span className="recipient-value"><strong>{composerDraftRecipients.map(recipient => recipient.name).join(', ')}</strong><small>{composerDraftRecipients.map(recipient => recipient.address).join(', ')}</small></span>
               <button className="copy-toggle" type="button" onClick={() => setShowCopies(value => !value)}>Cc / Bcc</button>
             </div>
@@ -3053,7 +3053,7 @@ export default function App() {
                     {accounts.map(account => (
                       <div className="account-entry" key={account.id}>
                         <article className="account-item">
-                          <i style={{ backgroundColor: account.color }}>{account.letter}</i>
+                          <AddressAvatar className="settings-account-avatar" address={account.address} initials={account.letter} avatarURL={account.avatarURL} />
                           <div className="account-identity"><strong>{account.name}</strong><span>{account.address}</span><small className={account.syncError ? 'account-sync-error' : ''}>{account.syncError ? 'Synchronization needs attention' : account.historyComplete === false ? 'Importing mail history…' : formatSyncTime(account.lastSyncAt)}</small></div>
                           <div className="account-item-actions">
                             {account.defaultSender
@@ -3252,7 +3252,7 @@ export default function App() {
               placeholder="Write your email…"
               label="Email message"
               initialHeight={210}
-              maxHeight={360}
+              maxHeight={560}
               toolbar
               attachments={newMail.attachments}
               insertImage={newMailInsertImage}
@@ -3311,10 +3311,11 @@ export default function App() {
       )}
 
       {pendingSend && pendingConversation && (
-        <div className="undo-send" role="status">
-          <span className="undo-icon"><Clock3 size={18} /></span>
-          <span><strong>Sending to {pendingConversation.name} in {pendingSeconds}s</strong><small>{pendingSend.message.topic}</small></span>
-          <button type="button" onClick={() => void undoSend()} disabled={sendCanceling}><RotateCcw size={16} /> {sendCanceling ? 'Canceling…' : 'Undo'}</button>
+        <div className="undo-send" role="status" style={{ '--undo-progress': Math.min(1, pendingSeconds / 10) } as React.CSSProperties}>
+          <span className="undo-icon"><strong>{pendingSeconds}</strong><small>s</small></span>
+          <span><strong>Undo send · {pendingSeconds}s</strong><small>To {pendingConversation.name} · {pendingSend.message.topic}</small></span>
+          <button type="button" onClick={() => void undoSend()} disabled={sendCanceling}><RotateCcw size={16} /> {sendCanceling ? 'Canceling…' : 'Undo send'}</button>
+          <i className="undo-progress" aria-hidden="true" />
         </div>
       )}
 
