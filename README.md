@@ -28,7 +28,7 @@ Check startup with `docker compose ps` and `docker compose logs --tail 50 app`. 
 
 Google External apps in Testing have a [seven-day refresh-token lifetime](https://developers.google.com/identity/protocols/oauth2). Reconnect when access expires. Public distribution has [restricted-scope verification requirements and personal-use exceptions](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification).
 
-If an account was connected before contact photos were added, disconnect it in Settings and connect it again to grant the contacts scope. Kern uses generated initials and stable colors when Google has no contact photo.
+If an account was connected before contact photos were added, select **Add Google account** in Settings and choose the same account again to grant the contacts scope. Kern uses generated initials and stable colors when Google has no contact photo.
 
 ## Check real mail
 
