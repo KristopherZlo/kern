@@ -178,7 +178,7 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 }
 
 func (api *API) developmentLogin(writer http.ResponseWriter, request *http.Request) {
-	if !api.options.AllowDevelopmentAuth {
+	if !api.options.AllowDevelopmentAuth || api.google != nil {
 		writeError(writer, http.StatusNotFound, "not_found", "The requested endpoint does not exist.")
 		return
 	}

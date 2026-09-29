@@ -175,6 +175,7 @@ async function ensureDevelopmentSession() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceName: 'Development browser' }),
     }).then(response => {
+      if (response.status === 404) throw new MailApiError('Sign in to continue.', 401)
       if (!response.ok) throw new MailApiError('The development session is unavailable.', response.status)
     })
   }

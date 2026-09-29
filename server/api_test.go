@@ -676,6 +676,16 @@ func TestSessionEndpointRevokesAnotherDevice(t *testing.T) {
 	}
 }
 
+func TestGoogleDisablesDevelopmentLogin(t *testing.T) {
+	server := NewAPI(NewMemoryStore(), NewMemorySessionManager(), &GoogleOAuth{}, APIOptions{AllowDevelopmentAuth: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/development", bytes.NewBufferString(`{}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound || len(response.Result().Cookies()) != 0 {
+		t.Fatal("Google configuration must disable the shared development login")
+	}
+}
+
 func TestDevelopmentLoginSetsSessionCookies(t *testing.T) {
 	sessions := NewMemorySessionManager()
 	server := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{AllowDevelopmentAuth: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
