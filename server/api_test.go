@@ -142,6 +142,28 @@ func TestConversationListContainsSummaries(t *testing.T) {
 	}
 }
 
+func TestFolderCountsDoNotDependOnOpenFolder(t *testing.T) {
+	store := NewMemoryStore()
+	folders, err := store.Folders(context.Background(), developmentUserID, "gmail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := testConversations(t, store, "all", "gmail", "")
+	want := 0
+	for _, conversation := range conversations {
+		want += conversation.Unread
+	}
+	for _, folder := range folders {
+		if folder.ID == "all" {
+			if folder.UnreadCount != want {
+				t.Fatalf("all-mail count is %d, want %d", folder.UnreadCount, want)
+			}
+			return
+		}
+	}
+	t.Fatal("all-mail folder is missing")
+}
+
 func TestConversationSearchUsesMessageText(t *testing.T) {
 	store := NewMemoryStore()
 	conversations := testConversations(t, store, "everything", "all", "we have received")

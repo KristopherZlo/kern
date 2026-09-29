@@ -34,7 +34,7 @@ type Store interface {
 	SetDefaultAccount(context.Context, string, string) (Account, error)
 	SetAccountSignature(context.Context, string, string, string, string) (Account, error)
 	DeleteAccount(context.Context, string, string) error
-	Folders(context.Context, string) ([]Folder, error)
+	Folders(context.Context, string, string) ([]Folder, error)
 	CreateFolder(context.Context, string, string, string, []FolderRule) (Folder, error)
 	Conversations(context.Context, string, string, string, string, ...PageRequest) ([]Conversation, error)
 	Conversation(context.Context, string, string, ...PageRequest) (Conversation, error)
@@ -236,10 +236,18 @@ func (s *MemoryStore) DeleteAccount(_ context.Context, userID, accountID string)
 	return nil
 }
 
-func (s *MemoryStore) Folders(_ context.Context, _ string) ([]Folder, error) {
+func (s *MemoryStore) Folders(_ context.Context, _, accountID string) ([]Folder, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := append([]Folder(nil), s.folders...)
+	for index := range result {
+		for _, conversation := range s.conversations {
+			if accountID != "" && accountID != "all" && conversation.Account != accountID || !conversationInFolder(conversation, result[index].ID) {
+				continue
+			}
+			result[index].UnreadCount += unreadMessageCount(conversation.Messages)
+		}
+	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Order < result[j].Order })
 	return result, nil
 }

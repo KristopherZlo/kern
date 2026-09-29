@@ -81,12 +81,13 @@ type Conversation struct {
 }
 
 type Folder struct {
-	ID     string       `json:"id"`
-	Name   string       `json:"name"`
-	Icon   string       `json:"icon"`
-	Order  int          `json:"order"`
-	System bool         `json:"system"`
-	Rules  []FolderRule `json:"rules,omitempty"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Icon        string       `json:"icon"`
+	Order       int          `json:"order"`
+	System      bool         `json:"system"`
+	UnreadCount int          `json:"unreadCount"`
+	Rules       []FolderRule `json:"rules,omitempty"`
 }
 
 type FolderRule struct {

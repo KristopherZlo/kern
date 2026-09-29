@@ -94,9 +94,12 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || len(accounts) != 1 || accounts[0].ID != fixture.accountID {
 		t.Fatalf("accounts are %#v, error is %v", accounts, err)
 	}
-	folders, err := fixture.store.Folders(ctx, fixture.userID)
+	folders, err := fixture.store.Folders(ctx, fixture.userID, "all")
 	if err != nil || len(folders) != 11 {
 		t.Fatalf("got %d system folders, error is %v", len(folders), err)
+	}
+	if folders[0].ID != "all" || folders[0].UnreadCount != 2 || folders[1].ID != "unread" || folders[1].UnreadCount != 2 {
+		t.Fatalf("folder unread counts are %#v", folders[:2])
 	}
 	summaries, err := fixture.store.Conversations(ctx, fixture.userID, "everything", "all", "search phrase")
 	if err != nil || len(summaries) != 1 || summaries[0].Messages != nil || summaries[0].Unread != 2 {

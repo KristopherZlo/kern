@@ -374,7 +374,7 @@ func (api *API) syncAccount(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (api *API) folders(writer http.ResponseWriter, request *http.Request) {
-	folders, err := api.store.Folders(request.Context(), requestSession(request).UserID)
+	folders, err := api.store.Folders(request.Context(), requestSession(request).UserID, request.URL.Query().Get("account"))
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return

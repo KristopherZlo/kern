@@ -184,9 +184,30 @@ func (s *PostgresStore) DeleteAccount(ctx context.Context, userID, accountID str
 	return nil
 }
 
-func (s *PostgresStore) Folders(ctx context.Context, userID string) ([]Folder, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text, COALESCE(slug, id::text), name, icon, position, is_system
-		FROM folders WHERE user_id = $1 ORDER BY position`, userID)
+func (s *PostgresStore) Folders(ctx context.Context, userID, accountID string) ([]Folder, error) {
+	rows, err := s.pool.Query(ctx, `SELECT f.id::text, COALESCE(f.slug, f.id::text), f.name, f.icon, f.position, f.is_system,
+		(SELECT count(*) FROM messages m
+			JOIN threads t ON t.id = m.thread_id
+			JOIN conversations c ON c.id = t.conversation_id
+			WHERE c.user_id = $1 AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL
+			AND ($2 = '' OR $2 = 'all' OR t.mail_account_id::text = $2)
+			AND CASE
+				WHEN f.slug = 'spam' THEN COALESCE('SPAM' = ANY(m.provider_labels), false)
+				WHEN f.slug = 'archive' THEN c.archived AND NOT c.spam AND NOT COALESCE('SPAM' = ANY(m.provider_labels), false)
+				WHEN f.slug IN ('all', 'unread') THEN NOT c.archived AND NOT c.spam AND NOT COALESCE('SPAM' = ANY(m.provider_labels), false)
+				ELSE NOT c.archived AND NOT c.spam AND NOT COALESCE('SPAM' = ANY(m.provider_labels), false) AND (
+					EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+						AND fc.conversation_id = c.id AND fc.assignment = 'include' AND fc.source = 'manual')
+					OR (NOT EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+						AND fc.conversation_id = c.id AND fc.assignment = 'exclude' AND fc.source = 'manual') AND (
+						EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+							AND fc.conversation_id = c.id AND fc.assignment = 'include' AND fc.source = 'automatic')
+						OR (EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND NOT r.exclude
+							AND folder_rule_matches(c.id, r.field, r.value))
+							AND NOT EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND r.exclude
+								AND folder_rule_matches(c.id, r.field, r.value))))))
+			END) AS unread_count
+		FROM folders f WHERE f.user_id = $1 ORDER BY f.position`, userID, strings.TrimSpace(accountID))
 	if err != nil {
 		return nil, fmt.Errorf("list folders: %w", err)
 	}
@@ -196,7 +217,7 @@ func (s *PostgresStore) Folders(ctx context.Context, userID string) ([]Folder, e
 	for rows.Next() {
 		var databaseID string
 		var folder Folder
-		if err := rows.Scan(&databaseID, &folder.ID, &folder.Name, &folder.Icon, &folder.Order, &folder.System); err != nil {
+		if err := rows.Scan(&databaseID, &folder.ID, &folder.Name, &folder.Icon, &folder.Order, &folder.System, &folder.UnreadCount); err != nil {
 			return nil, fmt.Errorf("scan folder: %w", err)
 		}
 		indexes[databaseID] = len(folders)

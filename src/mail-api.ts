@@ -91,6 +91,7 @@ export type ApiFolder = {
   icon: string
   order: number
   system: boolean
+  unreadCount: number
   rules?: ApiFolderRule[]
 }
 
@@ -252,7 +253,7 @@ export const mailApi = {
     try {
       const [accounts, folders, page] = await Promise.all([
         request<ApiAccount[]>('/api/v1/accounts'),
-        request<ApiFolder[]>('/api/v1/folders'),
+        request<ApiFolder[]>(`/api/v1/folders?account=${encodeURIComponent(account)}`),
         request<ApiConversationPage>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}&cursor=${encodeURIComponent(cursor)}`),
       ])
       const mailbox: ApiMailbox = { accounts, folders, conversations: page.items, nextCursor: page.nextCursor }

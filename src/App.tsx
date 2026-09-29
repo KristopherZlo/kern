@@ -1463,13 +1463,17 @@ export default function App() {
     }))
   }
 
-  const folderCount = (folder: FolderId) => conversations.filter(conversation => {
-    if (conversation.archived || conversation.spam) return false
-    if (accountFilter !== 'all' && conversation.account !== accountFilter) return false
-    if (folder === 'all') return true
-    if (folder === 'unread') return unreadCount(conversation) > 0
-    return conversation.folders.includes(folder) && unreadCount(conversation) > 0
-  }).reduce((sum, conversation) => sum + unreadCount(conversation), 0)
+  const folderCount = (folder: FolderId) => {
+    const serverCount = mailboxQuery.data?.folders.find(item => item.id === folder)?.unreadCount
+    if (serverCount !== undefined) return serverCount
+    return conversations.filter(conversation => {
+      if (conversation.archived || conversation.spam) return false
+      if (accountFilter !== 'all' && conversation.account !== accountFilter) return false
+      if (folder === 'all') return true
+      if (folder === 'unread') return unreadCount(conversation) > 0
+      return conversation.folders.includes(folder) && unreadCount(conversation) > 0
+    }).reduce((sum, conversation) => sum + unreadCount(conversation), 0)
+  }
 
   const changeDraft = (text: string, html: string) => {
     setComposerText(text)
@@ -2329,10 +2333,10 @@ export default function App() {
           {allFolderItems.filter(item => showAllFolders || ['all', 'unread', 'important'].includes(item.id) || item.id === activeFolder
             || customFolders.slice(0, 2).some(folder => folder.id === item.id)).map(item => {
             const Icon = item.icon
-            const count = hasMailbox && item.id !== activeFolder ? 0 : folderCount(item.id)
+            const count = folderCount(item.id)
             return (
               <button key={item.id} title={item.label} className={activeFolder === item.id ? 'selected' : ''} type="button" onClick={() => chooseFolder(item.id)}>
-                <Icon size={18} /><span>{item.label}</span>{count > 0 && <b title="Unread messages in loaded conversations">{count}{mailboxQuery.hasNextPage ? '+' : ''}</b>}
+                <Icon size={18} /><span>{item.label}</span>{count > 0 && <b title="Unread messages">{count}</b>}
               </button>
             )
           })}
@@ -2342,10 +2346,10 @@ export default function App() {
         {showAllFolders && <>
           <div className="sidebar-rule" />
           <button title="Archive" className={`archive-link${activeFolder === 'archive' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('archive')}>
-            <Archive size={18} /><span>Archive</span>
+            <Archive size={18} /><span>Archive</span>{folderCount('archive') > 0 && <b title="Unread messages">{folderCount('archive')}</b>}
           </button>
           <button title="Spam" className={`spam-link${activeFolder === 'spam' ? ' selected' : ''}`} type="button" onClick={() => chooseFolder('spam')}>
-            <ShieldAlert size={18} /><span>Spam</span>
+            <ShieldAlert size={18} /><span>Spam</span>{folderCount('spam') > 0 && <b title="Unread messages">{folderCount('spam')}</b>}
           </button>
           <button className="add-folder" type="button" onClick={openNewFolder}><FolderPlus size={17} /><span>New folder</span></button>
         </>}

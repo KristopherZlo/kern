@@ -312,7 +312,9 @@ select:focus-visible {
   transform: rotate(180deg);
 }
 
-.folder-nav button b {
+.folder-nav button b,
+.archive-link b,
+.spam-link b {
   min-width: 20px;
   font-size: 12px;
   font-weight: 650;
@@ -320,7 +322,9 @@ select:focus-visible {
   color: #efb39d;
 }
 
-.folder-nav button.selected b {
+.folder-nav button.selected b,
+.archive-link.selected b,
+.spam-link.selected b {
   color: #fff;
 }
 
@@ -3992,7 +3996,9 @@ input[aria-invalid='true'] {
   background: #333337;
 }
 
-:root[data-theme='dark'] .folder-nav button b {
+:root[data-theme='dark'] .folder-nav button b,
+:root[data-theme='dark'] .archive-link b,
+:root[data-theme='dark'] .spam-link b {
   color: var(--accent);
 }
 
@@ -4054,7 +4060,9 @@ input[aria-invalid='true'] {
   .sidebar.collapsed .folder-nav button span,
   .sidebar.collapsed .folder-nav button b,
   .sidebar.collapsed .archive-link span,
+  .sidebar.collapsed .archive-link b,
   .sidebar.collapsed .spam-link span,
+  .sidebar.collapsed .spam-link b,
   .sidebar.collapsed .profile-row > span:nth-child(2),
   .sidebar.collapsed .profile-row > svg,
   .sidebar.collapsed .folder-more,
