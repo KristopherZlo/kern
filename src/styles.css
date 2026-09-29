@@ -2718,11 +2718,11 @@ input[aria-invalid='true'] {
   padding: 20px;
   place-items: center;
   background: var(--scrim);
-  animation: backdrop-enter 90ms ease-out both;
+  animation: backdrop-enter 120ms ease-out both;
 }
 
 .modal-backdrop > :is(section, form) {
-  animation: dialog-enter 130ms ease-out both;
+  animation: dialog-enter 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .new-folder-dialog {
@@ -2972,7 +2972,7 @@ input[aria-invalid='true'] {
 }
 
 .settings-pane {
-  animation: settings-pane-enter 120ms ease-out both;
+  animation: settings-pane-enter 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .settings-section + .settings-section {
@@ -3086,12 +3086,12 @@ input[aria-invalid='true'] {
 }
 
 @keyframes dialog-enter {
-  from { opacity: 0; transform: scale(0.985); }
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to { opacity: 1; transform: scale(1); }
 }
 
 @keyframes settings-pane-enter {
-  from { opacity: 0; transform: translateX(5px); }
+  from { opacity: 0; transform: translateX(8px); }
   to { opacity: 1; transform: translateX(0); }
 }
 
@@ -4768,17 +4768,6 @@ input[aria-invalid='true'] {
   --accent-soft: #2d4039;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
 :root[data-theme='dark'] .undo-send {
   border-color: var(--line-strong);
   background: var(--surface);
@@ -5293,9 +5282,9 @@ input[aria-invalid='true'] {
   box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
 }
 
-.mail-search[open] { animation: dialog-enter 130ms ease-out both; }
+.mail-search[open] { animation: dialog-enter 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .mail-search::backdrop { background: var(--scrim); }
-.mail-search[open]::backdrop { animation: backdrop-enter 90ms ease-out both; }
+.mail-search[open]::backdrop { animation: backdrop-enter 120ms ease-out both; }
 .mail-search-input { display: flex; align-items: center; gap: 12px; padding: 18px; border-bottom: 1px solid var(--line); }
 .mail-search-input > svg { flex-shrink: 0; color: var(--muted); }
 .mail-search-input input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; font: inherit; font-size: 18px; color: var(--ink); background: transparent; }
