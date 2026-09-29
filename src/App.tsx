@@ -1042,7 +1042,7 @@ export default function App() {
     const applyTheme = () => {
       const theme = themePreference === 'system' ? media.matches ? 'dark' : 'light' : themePreference
       document.documentElement.dataset.theme = theme
-      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#211f22' : '#f3f1ec')
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#1e1e1e' : '#f3f1ec')
     }
     applyTheme()
     if (themePreference !== 'system') return

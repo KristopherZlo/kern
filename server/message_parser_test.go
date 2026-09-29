@@ -83,3 +83,26 @@ func TestSanitizeEmailHTMLMarksQuotedTextAndSignatures(t *testing.T) {
 		t.Fatalf("second sanitization changed %q to %q", sanitized, sanitizedAgain)
 	}
 }
+
+func TestSanitizeEmailHTMLKeepsLayoutWithoutRemoteCSS(t *testing.T) {
+	source := `<table width="100%" cellpadding="8" style="width:100%; border-collapse:collapse; background-image:url(https://tracker.invalid/a)">` +
+		`<tr><td colspan="2" align="center" style="padding:12px; text-align:center; color:#312a24; font-size:2px">` +
+		`<img width="120" height="80" style="width:120px;height:80px;position:fixed" src="cid:logo@example.com"></td></tr></table>`
+	sanitized := sanitizeEmailHTML(source)
+	for _, wanted := range []string{`<table width="100%" cellpadding="8" style="width:100%;border-collapse:collapse">`,
+		`<td colspan="2" align="center" style="padding:12px;text-align:center">`,
+		`style="padding:12px;text-align:center"`, `width="120" height="80" style="width:120px;height:80px"`,
+		`data-kern-content-id="logo@example.com"`} {
+		if !strings.Contains(sanitized, wanted) {
+			t.Fatalf("sanitized HTML lost %q: %s", wanted, sanitized)
+		}
+	}
+	for _, unsafe := range []string{"tracker.invalid", "background-image", "color:", "font-size", "position:"} {
+		if strings.Contains(sanitized, unsafe) {
+			t.Fatalf("sanitized HTML kept %q: %s", unsafe, sanitized)
+		}
+	}
+	if again := sanitizeEmailHTML(sanitized); again != sanitized {
+		t.Fatalf("second sanitization changed %q to %q", sanitized, again)
+	}
+}

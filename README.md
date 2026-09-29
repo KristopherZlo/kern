@@ -36,6 +36,8 @@ Conversation lists, search results, and message history load 50 items at a time.
 
 Click **Search mail** or press **Ctrl+K** (Cmd+K on macOS) to open mail search. Use the arrow keys to select a result, Enter to open it, and Escape to close search. Spam shows only messages with Gmail's spam label; other messages from the same sender remain in normal mail.
 
+Email text follows the selected theme. Kern keeps safe sizes and spacing from HTML mail, including image widths. Remote images load only when you select the button in a message. After an upgrade, the server re-imports existing Gmail messages in bounded passes so older mail gets the improved layout.
+
 - Confirm a successful sync in Settings → Accounts.
 - Open a received message and its attachments.
 - Send to an address you control. Confirm the review, wait for provider acceptance, and check the recipient's mailbox.

@@ -244,6 +244,10 @@ func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []
 		name := strings.ToLower(attribute.Key)
 		value := strings.TrimSpace(attribute.Val)
 		switch {
+		case name == "style":
+			if style := safeEmailStyle(value); style != "" {
+				writeHTMLAttribute(output, "style", style)
+			}
 		case name == "class":
 			if section := emailSection(value); section != "" {
 				writeHTMLAttribute(output, "data-kern-section", section)
@@ -257,7 +261,19 @@ func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []
 			writeHTMLAttribute(output, "title", value)
 		case tag == "img" && name == "alt" && len(value) <= 500:
 			writeHTMLAttribute(output, "alt", value)
-		case tag == "img" && (name == "width" || name == "height") && safeDimension(value):
+		case (tag == "img" || tag == "table" || tag == "td" || tag == "th") &&
+			(name == "width" || name == "height") && safeDimension(value):
+			writeHTMLAttribute(output, name, value)
+		case (tag == "td" || tag == "th") && (name == "colspan" || name == "rowspan") && safeEmailInteger(value, 20):
+			writeHTMLAttribute(output, name, value)
+		case tag == "table" && (name == "cellpadding" || name == "cellspacing" || name == "border") &&
+			safeEmailInteger(value, 64):
+			writeHTMLAttribute(output, name, value)
+		case (tag == "table" || tag == "td" || tag == "th" || tag == "div" || tag == "p") &&
+			name == "align" && (value == "left" || value == "right" || value == "center"):
+			writeHTMLAttribute(output, name, value)
+		case (tag == "td" || tag == "th") && name == "valign" &&
+			(value == "top" || value == "middle" || value == "bottom"):
 			writeHTMLAttribute(output, name, value)
 		case tag == "img" && name == "src" && strings.HasPrefix(strings.ToLower(value), "cid:"):
 			contentID := strings.TrimSpace(value[4:])
@@ -266,10 +282,100 @@ func writeSafeEmailAttributes(output *strings.Builder, tag string, attributes []
 			}
 		case tag == "img" && name == "data-kern-content-id" && safeContentID(value):
 			writeHTMLAttribute(output, "data-kern-content-id", value)
+		case tag == "img" && name == "data-kern-remote-src" && safeRemoteImage(value):
+			writeHTMLAttribute(output, "data-kern-remote-src", value)
 		case tag == "img" && name == "src" && safeRemoteImage(value):
 			writeHTMLAttribute(output, "data-kern-remote-src", value)
 		}
 	}
+}
+
+func safeEmailStyle(source string) string {
+	styles := make([]string, 0, 4)
+	for _, declaration := range strings.Split(source, ";") {
+		property, value, found := strings.Cut(declaration, ":")
+		if !found {
+			continue
+		}
+		property, value = strings.ToLower(strings.TrimSpace(property)), strings.ToLower(strings.TrimSpace(value))
+		if len(value) > 64 {
+			continue
+		}
+		safe := false
+		switch property {
+		case "width", "height", "max-width", "min-width":
+			safe = value == "auto" || safeEmailLength(value, 4096)
+		case "margin", "margin-left", "margin-right", "margin-top", "margin-bottom",
+			"padding", "padding-left", "padding-right", "padding-top", "padding-bottom":
+			parts := strings.Fields(value)
+			if len(parts) > 0 && len(parts) <= 4 {
+				safe = true
+				for _, part := range parts {
+					safe = safe && (part == "auto" && strings.HasPrefix(property, "margin") || safeEmailLength(part, 64))
+				}
+			}
+		case "font-size":
+			safe = safeEmailFontSize(value)
+		case "text-align":
+			safe = value == "left" || value == "right" || value == "center" || value == "justify"
+		case "vertical-align":
+			safe = value == "top" || value == "middle" || value == "bottom" || value == "baseline"
+		case "border-collapse":
+			safe = value == "collapse" || value == "separate"
+		}
+		if safe {
+			styles = append(styles, property+":"+value)
+		}
+	}
+	return strings.Join(styles, ";")
+}
+
+func safeEmailLength(value string, maxValue float64) bool {
+	if value == "0" {
+		return true
+	}
+	for _, unit := range []string{"px", "%", "em", "rem", "pt"} {
+		if !strings.HasSuffix(value, unit) {
+			continue
+		}
+		number := strings.TrimSuffix(value, unit)
+		if number == "" || strings.ContainsAny(number, "+-eE ") {
+			return false
+		}
+		amount, err := strconv.ParseFloat(number, 64)
+		limit := maxValue
+		if unit == "%" {
+			limit = min(limit, 100)
+		} else if unit == "em" || unit == "rem" {
+			limit = min(limit, 64)
+		}
+		return err == nil && amount >= 0 && amount <= limit &&
+			len(number) <= 7 && !strings.ContainsAny(number, "abcdefghijklmnopqrstuvwxyz")
+	}
+	return false
+}
+
+func safeEmailFontSize(value string) bool {
+	for _, unit := range []string{"px", "%", "em", "rem", "pt"} {
+		if !strings.HasSuffix(value, unit) {
+			continue
+		}
+		amount, err := strconv.ParseFloat(strings.TrimSuffix(value, unit), 64)
+		if err != nil {
+			return false
+		}
+		switch unit {
+		case "px":
+			return amount >= 12 && amount <= 48
+		case "%":
+			return amount >= 80 && amount <= 250
+		case "pt":
+			return amount >= 9 && amount <= 36
+		default:
+			return amount >= 0.8 && amount <= 2.5
+		}
+	}
+	return false
 }
 
 func emailSection(className string) string {
@@ -309,8 +415,24 @@ func safeRemoteImage(value string) bool {
 }
 
 func safeDimension(value string) bool {
+	if strings.HasSuffix(value, "%") {
+		value = strings.TrimSuffix(value, "%")
+		return safeEmailInteger(value, 100) && strings.TrimLeft(value, "0") != ""
+	}
+	return safeEmailInteger(value, 4096) && strings.TrimLeft(value, "0") != ""
+}
+
+func safeEmailInteger(value string, maximum int) bool {
+	if value == "" || len(value) > 4 {
+		return false
+	}
+	for _, character := range value {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
 	number, err := strconv.Atoi(value)
-	return err == nil && number > 0 && number <= 4096
+	return err == nil && number <= maximum
 }
 
 func safeContentID(value string) bool {

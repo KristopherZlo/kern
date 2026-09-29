@@ -1242,13 +1242,13 @@ select:focus-visible {
 
 .message-html {
   overflow-wrap: anywhere;
+  overflow-x: auto;
   color: var(--ink);
   font-size: 15px;
   line-height: 1.65;
 }
 
 .message-html p,
-.message-html div,
 .message-html blockquote,
 .message-html pre,
 .message-html ul,
@@ -1273,7 +1273,6 @@ select:focus-visible {
   max-width: 100%;
 }
 
-.message-html img,
 .rich-editor-input img {
   display: block;
   width: auto;
@@ -1282,6 +1281,11 @@ select:focus-visible {
   max-height: 360px;
   margin: 10px 0;
   object-fit: contain;
+}
+
+.message-html img {
+  max-width: 100%;
+  height: auto;
 }
 
 .message-html img[data-kern-remote-src]:not([src]) {
@@ -1315,8 +1319,7 @@ select:focus-visible {
 }
 
 .message-html table {
-  display: block;
-  overflow-x: auto;
+  border-collapse: collapse;
 }
 
 .attachment-card {
@@ -3769,26 +3772,26 @@ input[aria-invalid='true'] {
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  color: #e6e3e7;
-  background: #211f22;
-  --ink: #e6e3e7;
-  --muted: #bab6bd;
-  --faint: #99949d;
-  --line: #403c43;
-  --line-strong: #514c55;
-  --canvas: #211f22;
-  --surface: #29262c;
-  --surface-warm: #252227;
-  --sidebar: #201e21;
-  --sidebar-muted: #b1abb6;
-  --accent: #e5c07b;
-  --accent-hover: #efd39f;
-  --accent-soft: #3b3430;
+  color: #e4e4e4;
+  background: #1e1e1e;
+  --ink: #e4e4e4;
+  --muted: #b9b9bd;
+  --faint: #96969b;
+  --line: #3e3e42;
+  --line-strong: #55555b;
+  --canvas: #1e1e1e;
+  --surface: #252526;
+  --surface-warm: #202022;
+  --sidebar: #181818;
+  --sidebar-muted: #b0b0b5;
+  --accent: #83beed;
+  --accent-hover: #aed7f6;
+  --accent-soft: #2e3c4d;
   --green: #c6b5df;
-  --green-soft: #38313f;
+  --green-soft: #33303b;
   --amber: #e5c07b;
   --amber-soft: #3b3429;
-  --on-accent: #211f22;
+  --on-accent: #1e1e1e;
   --danger: #e08378;
   --scrim: rgb(0 0 0 / 55%);
 }
@@ -3850,18 +3853,18 @@ input[aria-invalid='true'] {
 }
 
 :root[data-theme='dark'] .message-history {
-  background-color: #211f22;
+  background-color: #1e1e1e;
   background-image: none;
 }
 
 :root[data-theme='dark'] .message-block.them {
   border-color: var(--line);
-  background: #2c292f;
+  background: #252526;
 }
 
 :root[data-theme='dark'] .message-block.you {
-  border-color: #49434e;
-  background: #322d36;
+  border-color: #4b4b51;
+  background: #2b2b30;
 }
 
 :root[data-theme='dark'] .message-block.them.status-keep {
@@ -3895,11 +3898,11 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .secondary-button:hover,
 :root[data-theme='dark'] .notification-setting > button:hover,
 :root[data-theme='dark'] .account-item-actions > button:not(.icon-button):hover {
-  background: #363239;
+  background: #333337;
 }
 
 :root[data-theme='dark'] .conversation-row.selected {
-  background: #3b3540;
+  background: #37373d;
 }
 
 :root[data-theme='dark'] .search-field,
@@ -3910,23 +3913,23 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .settings-note,
 :root[data-theme='dark'] .original-dialog pre {
   color: var(--ink);
-  background: #302c33;
+  background: #2d2d30;
 }
 
 :root[data-theme='dark'] .account-label,
 :root[data-theme='dark'] .recipient-chip {
-  border-color: #514956;
+  border-color: #4d5360;
   color: #d2c6df;
-  background: #38313f;
+  background: #33303b;
 }
 
 :root[data-theme='dark'] .notification-setting > span {
-  background: #363239;
+  background: #333337;
 }
 
 :root[data-theme='dark'] .default-account,
 :root[data-theme='dark'] .account-notice {
-  border-color: #514956;
+  border-color: #4d5360;
   background: var(--green-soft);
 }
 
@@ -3942,7 +3945,7 @@ input[aria-invalid='true'] {
 }
 
 :root[data-theme='dark'] * {
-  scrollbar-color: #514c55 transparent;
+  scrollbar-color: #55555b transparent;
 }
 
 :root[data-theme='dark'] .sidebar,
@@ -3958,7 +3961,7 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .folder-nav button.selected,
 :root[data-theme='dark'] .archive-link.selected,
 :root[data-theme='dark'] .spam-link.selected {
-  background: #3b3540;
+  background: #37373d;
 }
 
 :root[data-theme='dark'] .folder-nav button:hover,
@@ -3967,7 +3970,7 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .spam-link:hover,
 :root[data-theme='dark'] .add-folder:hover,
 :root[data-theme='dark'] .reply-shortcut:hover {
-  background: #363239;
+  background: #333337;
 }
 
 :root[data-theme='dark'] .folder-nav button b {
@@ -3976,7 +3979,7 @@ input[aria-invalid='true'] {
 
 :root[data-theme='dark'] .sidebar .brand-row .icon-button:hover,
 :root[data-theme='dark'] .recipient-chip button:hover {
-  background: #3b3540;
+  background: #37373d;
 }
 
 :root[data-theme='dark'] .mark-topic-read {
@@ -4002,7 +4005,7 @@ input[aria-invalid='true'] {
 :root[data-theme='dark'] .undo-icon,
 :root[data-theme='dark'] .undo-send button:hover {
   color: var(--ink);
-  background: #3b3540;
+  background: #37373d;
 }
 
 :root[data-theme='dark'] .undo-send button {
