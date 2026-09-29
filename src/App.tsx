@@ -1307,8 +1307,9 @@ export default function App() {
     if (!activeId || conversationQuery.data?.id !== activeId || scrolledConversationRef.current === activeId || visibleMessages.length === 0) return
     const frame = window.requestAnimationFrame(() => {
       const history = messageHistoryRef.current
-      if (!history) return
-      history.scrollTop = history.scrollHeight
+      const latest = document.getElementById(`message-${visibleMessages.at(-1)?.id}`)
+      if (!history || !latest || !history.contains(latest)) return
+      history.scrollTop += latest.getBoundingClientRect().top - history.getBoundingClientRect().top - 20
       scrolledConversationRef.current = activeId
     })
     return () => window.cancelAnimationFrame(frame)
@@ -2498,7 +2499,7 @@ export default function App() {
                           </button>
                         )}
                         {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" aria-label={`Reply to ${message.author}`} onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
-                        <IconButton label="Message details" active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Ellipsis size={18} /></IconButton>
+                        <IconButton label={metadataId === message.id ? 'Hide message details' : 'Show message details'} active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Info size={17} /></IconButton>
                       </div>
                     </div>
                     {statusMenuId === message.id && (
@@ -2508,10 +2509,6 @@ export default function App() {
                         <button type="button" onClick={() => setMessageReadState(activeConversation.id, message.id, 'keep')}><Clock3 size={16} /><span><strong>Keep for later</strong><small>Reviewed, but still needs attention</small></span></button>
                       </div>
                     )}
-                    <div className="message-body">
-                      <MessageContent message={message} />
-                      {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
-                    </div>
                     {metadataId === message.id && (
                       <div className="metadata-panel">
                         <div><span>From</span><strong>{message.author} &lt;{message.address}&gt;</strong></div>
@@ -2530,6 +2527,10 @@ export default function App() {
                         </div>
                       </div>
                     )}
+                    <div className="message-body">
+                      <MessageContent message={message} />
+                      {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
+                    </div>
                   </article>
                 </div>
               )

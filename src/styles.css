@@ -1393,7 +1393,7 @@ select:focus-visible {
 }
 
 .metadata-panel {
-  margin: 13px 0 0 40px;
+  margin: 13px 0 13px 40px;
   padding: 11px 12px;
   border: 1px solid var(--line);
   border-radius: 7px;
