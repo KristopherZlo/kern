@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isEmailFillerText, mergePages, unreadDelta } from '../.tools/tests/mail-pages.js'
+import { isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from '../.tools/tests/mail-pages.js'
 
 test('new pages keep their order and a refreshed item replaces its stale duplicate', () => {
   const recent = { id: 'one', read: true }
@@ -19,6 +19,7 @@ test('read actions change the total only for affected inbound messages', () => {
   assert.equal(unreadDelta(messages, new Set(['1', '2', '3', '4', 'unloaded']), 'read'), -2)
   assert.equal(unreadDelta(messages, new Set(['1', '3']), 'keep'), 1)
   assert.equal(unreadDelta(messages, new Set(['1']), 'unread'), 0)
+  assert.deepEqual(unreadInboundMessageIDs(messages), ['1'])
 })
 
 test('email preheader filler has no visible text', () => {

@@ -63,7 +63,7 @@ import {
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
-import { isEmailFillerText, mergePages, unreadDelta } from './mail-pages'
+import { isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch } from './MailSearch'
 import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, translateInBrowser, translationTargetName } from './browser-translation'
 
@@ -1569,6 +1569,8 @@ export default function App() {
   const visibleMessages = conversationSearchOpen
     ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
     : topicMessages
+  const unreadVisibleMessageIDs = unreadInboundMessageIDs(visibleMessages)
+  const unreadVisibleMessageKey = unreadVisibleMessageIDs.join('\u0000')
   const latestMessageID = visibleMessages.at(-1)?.id
 
   const updateJumpToLatest = () => {
@@ -2380,6 +2382,26 @@ export default function App() {
     setStatusMenuId(null)
     runServerMutation(() => mailApi.setReadState(messageId, readState))
   }
+
+  useEffect(() => {
+    if (mailboxQuery.data?.offline || unreadVisibleMessageIDs.length === 0 || !('IntersectionObserver' in window)) return
+    const history = messageHistoryRef.current
+    if (!history) return
+    const observer = new IntersectionObserver(entries => {
+      entries.filter(entry => entry.isIntersecting).forEach(entry => {
+        observer.unobserve(entry.target)
+        setMessageReadState(activeConversation.id, entry.target.id.slice('message-'.length), 'read')
+      })
+    }, { root: history })
+    const frame = window.requestAnimationFrame(() => unreadVisibleMessageIDs.forEach(id => {
+      const message = document.getElementById(`message-${id}`)
+      if (message && history.contains(message)) observer.observe(message)
+    }))
+    return () => {
+      window.cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [activeConversation.id, mailboxQuery.data?.offline, unreadVisibleMessageKey])
 
   const requestUnsubscribe = (message: MailMessage) => {
     const unsubscribeURL = message.unsubscribeUrl
