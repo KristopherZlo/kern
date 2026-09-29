@@ -214,16 +214,16 @@ select:focus-visible {
   min-height: 58px;
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid #465049;
+  border: 1px solid #45454a;
   border-radius: 9px;
   text-align: left;
   color: inherit;
-  background: transparent;
+  background: #252526;
   cursor: pointer;
 }
 
 .account-switcher .custom-select-trigger:hover {
-  background: #29312c;
+  background: #2d2d30;
 }
 
 .account-switcher-copy {
@@ -372,19 +372,23 @@ select:focus-visible {
 }
 
 .sidebar .custom-select-menu {
-  border-color: #465049;
-  color: #f0eee9;
-  background: #202722;
+  border-color: #45454a;
+  color: #f2f2f2;
+  background: #252526;
   box-shadow: 0 4px 8px rgb(0 0 0 / 24%);
 }
 
 .sidebar .custom-select-menu button:hover,
 .sidebar .custom-select-menu button:focus-visible {
-  background: #303833;
+  background: #2d2d30;
 }
 
 .sidebar .custom-select-menu button.selected {
-  background: #3a463f;
+  background: #37373d;
+}
+
+.sidebar .custom-select-menu button.selected > svg {
+  color: var(--accent);
 }
 
 .sidebar .custom-select-menu small {
@@ -403,6 +407,10 @@ select:focus-visible {
   position: relative;
   width: 39px;
   height: 34px;
+}
+
+.account-switcher .account-stack .account-dot {
+  border-color: #252526;
 }
 
 .account-dot {
