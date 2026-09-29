@@ -191,6 +191,7 @@ type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
 type MessageTranslation = { status: 'loading' | 'translated' | 'error'; text?: string; error?: string }
+type SelectOption = { value: string; label: string; detail?: string; color?: string; icon?: React.ReactNode }
 
 const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
   try {
@@ -413,6 +414,70 @@ function Avatar({ conversation, size = 'normal' }: { conversation: Conversation;
 
 function IconButton({ label, children, onClick, active = false, className = '', disabled = false }: { label: string; children: React.ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; active?: boolean; className?: string; disabled?: boolean }) {
   return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>
+}
+
+function CustomSelect({ value, options, onChange, label, className = '', placement = 'bottom', renderValue }: {
+  value: string
+  options: SelectOption[]
+  onChange: (value: string) => void
+  label: string
+  className?: string
+  placement?: 'top' | 'bottom'
+  renderValue?: (option: SelectOption) => React.ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const selected = options.find(option => option.value === value) ?? options[0]
+
+  useEffect(() => {
+    if (!open) return
+    const frame = window.requestAnimationFrame(() => menu.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus())
+    const closeOutside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        trigger.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      document.removeEventListener('pointerdown', closeOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
+
+  const moveFocus = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!open || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])
+    if (items.length === 0) return
+    event.preventDefault()
+    const current = Math.max(0, items.indexOf(document.activeElement as HTMLButtonElement))
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+    items[next].focus()
+  }
+
+  if (!selected) return null
+  return (
+    <div className={`custom-select ${className}${open ? ' open' : ''}`} ref={root} onKeyDown={moveFocus}>
+      <button className="custom-select-trigger" ref={trigger} type="button" aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        {renderValue ? renderValue(selected) : <><span className="custom-select-option-icon">{selected.color ? <i style={{ backgroundColor: selected.color }} /> : selected.icon}</span><span className="custom-select-value"><strong>{selected.label}</strong>{selected.detail && <small>{selected.detail}</small>}</span></>}
+        <ChevronDown className="custom-select-chevron" size={14} />
+      </button>
+      {open && <div className={`custom-select-menu ${placement}`} ref={menu} role="listbox" aria-label={label}>
+        {options.map(option => <button type="button" role="option" aria-selected={option.value === value} className={option.value === value ? 'selected' : ''} key={option.value} onClick={() => { onChange(option.value); setOpen(false); trigger.current?.focus() }}>
+          <span className="custom-select-option-icon">{option.color ? <i style={{ backgroundColor: option.color }} /> : option.icon}</span>
+          <span><strong>{option.label}</strong>{option.detail && <small>{option.detail}</small>}</span>
+          {option.value === value && <Check size={14} />}
+        </button>)}
+      </div>}
+    </div>
+  )
 }
 
 function AttachmentChips({ items, onRemove, disabled }: { items: Attachment[]; onRemove: (id: string | undefined) => void; disabled: boolean }) {
@@ -2670,15 +2735,14 @@ export default function App() {
         </div>
 
         <div className="account-control">
-          <label className="account-switcher">
-            <span className="account-stack">{accounts.slice(0, 2).map(item => <AddressAvatar className="account-dot" address={item.address} initials={item.letter} avatarURL={item.avatarURL} key={item.id} />)}</span>
-            <span><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? `${accounts.length} accounts connected` : accounts.find(item => item.id === accountFilter)?.address}</small></span>
-            <ChevronDown size={16} />
-            <select value={accountFilter} onChange={event => setAccountFilter(event.target.value as 'all' | AccountId)} aria-label="Account">
-              <option value="all">All accounts</option>
-              {accounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>
+          <CustomSelect
+            className="account-switcher"
+            label="Account"
+            value={accountFilter}
+            options={[{ value: 'all', label: 'All accounts', detail: `${accounts.length} accounts connected` }, ...accounts.map(item => ({ value: item.id, label: item.name, detail: item.address, icon: <AddressAvatar className="account-dot menu-avatar" address={item.address} initials={item.letter} avatarURL={item.avatarURL} /> }))]}
+            onChange={value => setAccountFilter(value as 'all' | AccountId)}
+            renderValue={() => <><span className="account-stack">{accounts.slice(0, 2).map(item => <AddressAvatar className="account-dot" address={item.address} initials={item.letter} avatarURL={item.avatarURL} key={item.id} />)}</span><span className="account-switcher-copy"><strong>{accountFilter === 'all' ? 'All accounts' : accounts.find(item => item.id === accountFilter)?.name}</strong><small>{accountFilter === 'all' ? `${accounts.length} accounts connected` : accounts.find(item => item.id === accountFilter)?.address}</small></span></>}
+          />
         </div>
 
         <nav className="folder-nav" aria-label="Mail folders">
@@ -2999,21 +3063,17 @@ export default function App() {
               <button type="button" onClick={() => { setNewTopic(value => !value); setNewSubject('') }}>{newTopic ? 'Use current topic' : 'New topic'}</button>
             </div>
             {!newTopic && <div className="composer-options">
-              <label className="reply-mode">
-                {composeMode === 'reply-all' ? <ReplyAll size={15} /> : <Reply size={15} />}
-                <span>{composeMode === 'reply-all' ? 'Reply all' : 'Reply'}</span><ChevronDown size={14} />
-                <select aria-label="Reply action" value={composeMode} onChange={event => {
-                  if (event.target.value === 'forward') {
+              <CustomSelect className="reply-mode" placement="top" label="Reply action" value={composeMode} options={[
+                { value: 'reply', label: 'Reply', icon: <Reply size={15} /> },
+                { value: 'reply-all', label: 'Reply all', icon: <ReplyAll size={15} /> },
+                { value: 'forward', label: 'Forward', icon: <Forward size={15} /> },
+              ]} onChange={value => {
+                  if (value === 'forward') {
                     if (activeReplyTarget) forwardMessage(activeReplyTarget)
                     return
                   }
-                  setComposeMode(event.target.value as 'reply' | 'reply-all')
-                }}>
-                  <option value="reply">Reply</option>
-                  <option value="reply-all">Reply all</option>
-                  <option value="forward">Forward</option>
-                </select>
-              </label>
+                  setComposeMode(value as 'reply' | 'reply-all')
+                }} />
             </div>}
           </div>}
           <RichTextEditor text={composerText} html={composerHTML} onChange={changeDraft} placeholder="Write your email…" label="Write your email" initialHeight={96} maxHeight={520} toolbar={formattingOpen}
@@ -3028,10 +3088,7 @@ export default function App() {
               <button type="button" className={formattingOpen ? 'active' : ''} onClick={() => setFormattingOpen(value => !value)}><Bold size={16} /><span>Format</span></button>
             </div>
             <div className="send-controls">
-              <label className="sending-account">
-                <AddressAvatar className="sending-account-avatar" address={sendingAccount.address} initials={sendingAccount.letter} avatarURL={sendingAccount.avatarURL} /><span>{sendingAccount.name}</span><ChevronDown size={14} />
-                <select aria-label="Sending account" value={composerAccount} onChange={event => setComposerAccount(event.target.value)}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
-              </label>
+              <CustomSelect className="sending-account" placement="top" label="Sending account" value={composerAccount} onChange={setComposerAccount} options={accounts.map(item => ({ value: item.id, label: item.name, detail: item.address, icon: <AddressAvatar className="sending-account-avatar" address={item.address} initials={item.letter} avatarURL={item.avatarURL} /> }))} />
               <button className="send-button" type="submit" disabled={composerUploading || Boolean(pendingSend) || (!newTopic && !activeReplyTarget) || (hasMailbox && !conversationQuery.data) || composerDraftRecipients.length === 0 || Boolean(composerEnvelopeError) || !composerText.trim() || (newTopic && !newSubject.trim())}><Send size={17} /><span>{pendingSend ? 'Waiting…' : 'Review & send'}</span></button>
             </div>
           </div>
@@ -3066,15 +3123,14 @@ export default function App() {
                 <button className={settingsSection === 'security' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('security')}><ShieldAlert size={16} /> Privacy</button>
               </nav>
               <div className="settings-content">
+                <div className="settings-pane" key={settingsSection}>
                 {settingsSection === 'appearance' && <>
                   <section className="settings-section">
                     <header><h3>Appearance</h3><p>These preferences apply to this browser.</p></header>
                     <div className="settings-preference"><span>Theme</span><div className="settings-choice" role="group" aria-label="Theme">
                       {(['system', 'light', 'dark'] as ThemePreference[]).map(theme => <button className={themePreference === theme ? 'selected' : ''} type="button" aria-pressed={themePreference === theme} key={theme} onClick={() => setThemePreference(theme)}>{theme === 'system' ? 'System' : theme === 'light' ? 'Light' : 'Dark'}</button>)}
                     </div></div>
-                    <div className="settings-preference"><span>Accent color</span><div className="accent-picker" role="radiogroup" aria-label="Accent color">
-                      {accentOptions.map(accent => <button className={accentPreference === accent.id ? 'selected' : ''} type="button" role="radio" aria-checked={accentPreference === accent.id} aria-label={accent.label} title={accent.label} key={accent.id} onClick={() => setAccentPreference(accent.id)}><i style={{ backgroundColor: accent.color }} />{accentPreference === accent.id && <Check size={13} />}</button>)}
-                    </div></div>
+                    <div className="settings-preference"><span>Accent color</span><CustomSelect className="accent-select" label="Accent color" value={accentPreference} options={accentOptions.map(accent => ({ value: accent.id, label: accent.label, color: accent.color }))} onChange={value => setAccentPreference(value as AccentPreference)} /></div>
                     <div className="settings-preference"><span>Conversation density</span><div className="settings-choice" role="group" aria-label="Conversation density">
                       {(['compact', 'comfortable'] as DensityPreference[]).map(density => <button className={densityPreference === density ? 'selected' : ''} type="button" aria-pressed={densityPreference === density} key={density} onClick={() => setDensityPreference(density)}>{density === 'compact' ? 'Compact' : 'Comfortable'}</button>)}
                     </div></div>
@@ -3152,6 +3208,7 @@ export default function App() {
                     </div>
                   </section>
                 </>}
+                </div>
               </div>
             </div>
             <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button>{settingsSection === 'accounts' && <button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button>}</footer>
@@ -3190,21 +3247,17 @@ export default function App() {
                 const option = folderRuleOptions.find(item => item.field === rule.field) ?? folderRuleOptions[0]
                 return (
                   <div className="folder-rule-row" key={rule.id}>
-                    <select aria-label="Rule result" value={rule.exclude ? 'exclude' : 'include'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, exclude: event.target.value === 'exclude' } : item) }))}>
-                      <option value="include">Include when</option><option value="exclude">Exclude when</option>
-                    </select>
-                    <select aria-label="Rule field" value={rule.field} onChange={event => {
-                      const field = event.target.value
+                    <CustomSelect className="folder-rule-select" label="Rule result" value={rule.exclude ? 'exclude' : 'include'} options={[{ value: 'include', label: 'Include when' }, { value: 'exclude', label: 'Exclude when' }]} onChange={value => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, exclude: value === 'exclude' } : item) }))} />
+                    <CustomSelect className="folder-rule-select" label="Rule field" value={rule.field} options={folderRuleOptions.map(item => ({ value: item.field, label: item.label }))} onChange={value => {
+                      const field = value
                       setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, field, value: defaultFolderRuleValue(field, accounts) } : item) }))
-                    }}>
-                      {folderRuleOptions.map(item => <option value={item.field} key={item.field}>{item.label}</option>)}
-                    </select>
+                    }} />
                     {booleanFolderRuleFields.has(rule.field)
-                      ? <select aria-label="Rule value" value={rule.value || 'true'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))}><option value="true">Yes</option><option value="false">No</option></select>
+                      ? <CustomSelect className="folder-rule-select" label="Rule value" value={rule.value || 'true'} options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]} onChange={value => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value } : item) }))} />
                       : rule.field === 'account'
-                        ? <select aria-label="Rule value" value={rule.value} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))}>{accounts.map(account => <option value={account.id} key={account.id}>{account.name} · {account.address}</option>)}</select>
+                        ? <CustomSelect className="folder-rule-select" label="Rule value" value={rule.value} options={accounts.map(account => ({ value: account.id, label: account.name, detail: account.address }))} onChange={value => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value } : item) }))} />
                         : rule.field === 'message_category'
-                          ? <select aria-label="Rule value" value={rule.value || 'promotions'} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))}><option value="promotions">Promotions</option><option value="updates">Updates</option><option value="social">Social</option><option value="forums">Forums</option></select>
+                          ? <CustomSelect className="folder-rule-select" label="Rule value" value={rule.value || 'promotions'} options={['promotions', 'updates', 'social', 'forums'].map(value => ({ value, label: value[0].toUpperCase() + value.slice(1) }))} onChange={value => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value } : item) }))} />
                           : <input aria-label="Rule value" aria-invalid={!rule.value.trim()} maxLength={320} value={rule.value} placeholder={option.placeholder} onChange={event => setFolderDraft(draft => ({ ...draft, rules: draft.rules.map(item => item.id === rule.id ? { ...item, value: event.target.value } : item) }))} />}
                     <button className="folder-rule-remove" type="button" aria-label="Remove rule" onClick={() => setFolderDraft(draft => ({ ...draft, rules: draft.rules.filter(item => item.id !== rule.id) }))}><X size={15} /></button>
                   </div>
@@ -3306,11 +3359,7 @@ export default function App() {
             <input ref={newMailFileInput} className="file-input" type="file" multiple onChange={event => void uploadSelectedFiles('new-mail', event.target.files)} />
             <input ref={newMailImageInput} className="file-input" type="file" accept="image/*" onChange={event => void uploadSelectedFiles('new-mail', event.target.files, true)} />
             <footer>
-              <label className="sending-account">
-                {accounts.find(item => item.id === newMail.account) && <AddressAvatar className="sending-account-avatar" address={accounts.find(item => item.id === newMail.account)!.address} initials={accounts.find(item => item.id === newMail.account)!.letter} avatarURL={accounts.find(item => item.id === newMail.account)!.avatarURL} />}
-                <span>{accounts.find(item => item.id === newMail.account)?.name}</span><ChevronDown size={14} />
-                <select aria-label="Sending account" value={newMail.account} onChange={event => setNewMail(draft => ({ ...draft, account: event.target.value as AccountId }))}>{accounts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
-              </label>
+              <CustomSelect className="sending-account" placement="top" label="Sending account" value={newMail.account} onChange={value => setNewMail(draft => ({ ...draft, account: value as AccountId }))} options={accounts.map(item => ({ value: item.id, label: item.name, detail: item.address, icon: <AddressAvatar className="sending-account-avatar" address={item.address} initials={item.letter} avatarURL={item.avatarURL} /> }))} />
               <div><button className="secondary-button" type="button" disabled={newMailUploading} onClick={() => setNewMailOpen(false)}>Cancel</button><button className="confirm-send" type="submit" disabled={newMailUploading || newMail.recipients.length === 0 || Boolean(newMail.recipientQuery.trim()) || Boolean(newMailEnvelopeError) || !newMail.subject.trim() || !newMail.body.trim() || Boolean(pendingSend)}><Send size={16} /> Review email</button></div>
             </footer>
           </form>
