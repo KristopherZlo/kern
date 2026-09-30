@@ -32,7 +32,7 @@ If an account was connected before contact photos were added, select **Add Googl
 
 ## Check real mail
 
-The server checks new mail every two minutes and imports up to 200 older messages per pass. It saves import progress between passes and restarts. Settings shows when history is still importing. Search covers the mail imported so far. The Sync button starts another pass.
+The server checks new mail every two minutes and imports up to 100 older messages per pass. It saves import progress between passes and restarts. A resumed presence scan does not download messages that Kern already stores. Settings shows when history is still importing. Search covers the mail imported so far. The Sync button starts another pass.
 
 Conversation lists, search results, and message history load 50 items at a time. Reaching the end of a list or the top of a conversation loads the next page automatically. Conversation search and the Shared content panel cover loaded messages; global search covers all imported mail. Offline reading keeps the most recent page of each cached view.
 
