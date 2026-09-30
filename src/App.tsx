@@ -3078,7 +3078,7 @@ export default function App() {
             <div className="list-header-actions">
               <IconButton label="Folder actions" active={listMenuOpen} onClick={() => setListMenuOpen(value => !value)}><Ellipsis size={19} /></IconButton>
               {listMenuOpen && <div className="conversation-menu list-actions-menu" role="menu">
-                {folderCount(activeFolder) > 0 && <button role="menuitem" type="button" disabled={Boolean(bulkAction)} onClick={() => { setListMenuOpen(false); requestMarkFolderRead() }}>{bulkAction === 'folder-read' ? <LoaderCircle className="translation-spinner" size={16} /> : <MailCheck size={16} />}<span>Mark all as read</span></button>}
+                {folderCount(activeFolder) > 0 && <button className="danger-action" role="menuitem" type="button" disabled={Boolean(bulkAction)} onClick={() => { setListMenuOpen(false); requestMarkFolderRead() }}>{bulkAction === 'folder-read' ? <LoaderCircle className="translation-spinner" size={16} /> : <MailCheck size={16} />}<span>Mark all as read</span></button>}
                 <button role="menuitem" type="button" onClick={() => { setListMenuOpen(false); setSelectionMode(value => !value); setSelectedConversationIDs(new Set()) }}>{selectionMode ? <X size={16} /> : <Check size={16} />}<span>{selectionMode ? 'Cancel selection' : 'Select conversations'}</span></button>
               </div>}
             </div>
@@ -3089,7 +3089,7 @@ export default function App() {
                 <strong>{selectedConversationIDs.size} selected</strong>
                 <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as read" aria-label="Mark selected as read" onClick={() => void setSelectedReadState('read')}>{bulkAction === 'read' ? <LoaderCircle className="translation-spinner" size={16} /> : <MailCheck size={16} />}</button>
                 <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as unread" aria-label="Mark selected as unread" onClick={() => void setSelectedReadState('unread')}><Mail size={16} /></button>
-                <button className="bulk-delete" type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Move selected to Trash" aria-label="Move selected to Trash" onClick={() => requestTrashConversations([...selectedConversationIDs])}>{bulkAction === 'trash' ? <LoaderCircle className="translation-spinner" size={16} /> : <Trash2 size={16} />}</button>
+                <button className="bulk-delete danger-action" type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Move selected to Trash" aria-label="Move selected to Trash" onClick={() => requestTrashConversations([...selectedConversationIDs])}>{bulkAction === 'trash' ? <LoaderCircle className="translation-spinner" size={16} /> : <Trash2 size={16} />}</button>
               </div>
             : <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
                 <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
@@ -3172,8 +3172,8 @@ export default function App() {
           <button autoFocus role="menuitem" type="button" onClick={() => { togglePinned(rowMenuConversation.id); setRowMenu(null) }}>{rowMenuConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{rowMenuConversation.pinned ? 'Unpin' : 'Pin'}</span></button>
           <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { archived: !rowMenuConversation.archived }); setRowMenu(null) }}>{rowMenuConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{rowMenuConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
           <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { muted: !rowMenuConversation.muted }); setRowMenu(null) }}>{rowMenuConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{rowMenuConversation.muted ? 'Unmute' : 'Mute notifications'}</span></button>
-          <button role="menuitem" type="button" onClick={() => { toggleSpam(rowMenuConversation.id); setRowMenu(null) }}><ShieldAlert size={16} /><span>{rowMenuConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
-          <button className="danger-menu-item" role="menuitem" type="button" onClick={() => { requestTrashConversations([rowMenuConversation.id]); setRowMenu(null) }}><Trash2 size={16} /><span>Move to Trash</span></button>
+          <button className={rowMenuConversation.spam ? '' : 'danger-action'} role="menuitem" type="button" onClick={() => { toggleSpam(rowMenuConversation.id); setRowMenu(null) }}><ShieldAlert size={16} /><span>{rowMenuConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+          <button className="danger-action" role="menuitem" type="button" onClick={() => { requestTrashConversations([rowMenuConversation.id]); setRowMenu(null) }}><Trash2 size={16} /><span>Move to Trash</span></button>
         </div>
       </>, document.body)}
 
@@ -3192,8 +3192,8 @@ export default function App() {
               <button type="button" onClick={() => { togglePinned(activeConversation.id); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { muted: !activeConversation.muted }); setConversationMenuOpen(false) }}>{activeConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{activeConversation.muted ? 'Unmute notifications' : 'Mute notifications'}</span></button>
-              <button type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
-              <button className="danger-menu-item" type="button" onClick={() => { requestTrashConversations([activeConversation.id]); setConversationMenuOpen(false) }}><Trash2 size={16} /><span>Move to Trash</span></button>
+              <button className={activeConversation.spam ? '' : 'danger-action'} type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+              <button className="danger-action" type="button" onClick={() => { requestTrashConversations([activeConversation.id]); setConversationMenuOpen(false) }}><Trash2 size={16} /><span>Move to Trash</span></button>
             </div>}
           </div>
         </header>
@@ -3233,7 +3233,7 @@ export default function App() {
                           <strong>{message.author}</strong>
                           {message.sender === 'them' && message.unsubscribeUrl && (
                             <button
-                              className="unsubscribe-button"
+                              className="unsubscribe-button danger-action"
                               type="button"
                               disabled={unsubscribePending === message.id || unsubscribeRequests.has(message.id)}
                               onClick={() => requestUnsubscribe(message)}
@@ -3473,7 +3473,7 @@ export default function App() {
                               : <button type="button" disabled={Boolean(accountAction)} onClick={() => void setDefaultAccount(account.id)}>Make default</button>}
                             <button type="button" disabled={Boolean(accountAction)} onClick={() => editAccountSignature(account)}><Pencil size={14} /> Signature</button>
                             <IconButton label={`Synchronize ${account.address}`} disabled={Boolean(accountAction)} onClick={() => void synchronizeAccount(account.id)}><RefreshCw className={accountAction === `sync:${account.id}` ? 'rotating' : ''} size={17} /></IconButton>
-                            <IconButton className="account-delete" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => requestAccountDisconnect(account)}><Trash2 size={17} /></IconButton>
+                            <IconButton className="account-delete danger-action" label={`Disconnect ${account.address}`} disabled={Boolean(accountAction) || accounts.length === 1} onClick={() => requestAccountDisconnect(account)}><Trash2 size={17} /></IconButton>
                           </div>
                         </article>
                         {signatureAccountId === account.id && <div className="account-signature-editor">
@@ -3531,7 +3531,7 @@ export default function App() {
                             ? <p>Sessions are unavailable.</p>
                             : sessionsQuery.data?.map(session => <div className="session-row" key={session.id}>
                               <span><strong>{session.deviceName}</strong><small>{formatSessionTime(session.createdAt)}{session.current ? ' · This device' : ''}</small></span>
-                              <button type="button" disabled={Boolean(sessionAction)} onClick={() => requestSessionRevocation(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
+                              <button className="danger-action" type="button" disabled={Boolean(sessionAction)} onClick={() => requestSessionRevocation(session.id, session.current)}>{sessionAction === session.id ? 'Signing out…' : 'Sign out'}</button>
                             </div>)}
                     </div>
                   </section>

@@ -23,6 +23,8 @@
   --amber: #9a6a22;
   --amber-soft: #f5ecda;
   --danger: #9b342a;
+  --danger-soft: #f9e8e3;
+  --danger-hover: #f3d8d1;
   --focus-ring: #5f6660;
   --on-accent: #fff;
   --scrim: rgb(27 31 28 / 46%);
@@ -697,10 +699,24 @@ html.resizing-panes * {
   background: var(--accent-soft);
 }
 
-.bulk-toolbar .bulk-delete:hover:not(:disabled),
-.danger-menu-item:hover {
-  color: #9f3f32;
-  background: #f9e8e3;
+.danger-action,
+.unsubscribe-button.danger-action,
+.session-row button.danger-action,
+.bulk-toolbar button.danger-action,
+.row-menu button.danger-action,
+.conversation-menu button.danger-action {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.danger-action:hover:not(:disabled),
+.unsubscribe-button.danger-action:hover:not(:disabled),
+.session-row button.danger-action:hover:not(:disabled),
+.bulk-toolbar button.danger-action:hover:not(:disabled),
+.row-menu button.danger-action:hover:not(:disabled),
+.conversation-menu button.danger-action:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-hover);
 }
 
 .bulk-toolbar button:disabled {
@@ -4593,6 +4609,8 @@ button.ai-action:disabled {
   --focus-ring: #a8ada8;
   --on-accent: #1e1e1e;
   --danger: #e08378;
+  --danger-soft: #3a2725;
+  --danger-hover: #4a2d29;
   --scrim: rgb(0 0 0 / 55%);
 }
 
@@ -4718,6 +4736,26 @@ button.ai-action:disabled {
 :root[data-theme='dark'] .notification-setting > button:hover,
 :root[data-theme='dark'] .account-item-actions > button:not(.icon-button):hover {
   background: #333337;
+}
+
+:root[data-theme='dark'] .danger-action,
+:root[data-theme='dark'] .unsubscribe-button.danger-action,
+:root[data-theme='dark'] .session-row button.danger-action,
+:root[data-theme='dark'] .bulk-toolbar button.danger-action,
+:root[data-theme='dark'] .row-menu button.danger-action,
+:root[data-theme='dark'] .conversation-menu button.danger-action {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+:root[data-theme='dark'] .danger-action:hover:not(:disabled),
+:root[data-theme='dark'] .unsubscribe-button.danger-action:hover:not(:disabled),
+:root[data-theme='dark'] .session-row button.danger-action:hover:not(:disabled),
+:root[data-theme='dark'] .bulk-toolbar button.danger-action:hover:not(:disabled),
+:root[data-theme='dark'] .row-menu button.danger-action:hover:not(:disabled),
+:root[data-theme='dark'] .conversation-menu button.danger-action:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-hover);
 }
 
 :root[data-theme='dark'] .icon-button.active {
