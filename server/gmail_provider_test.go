@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -98,6 +101,10 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 				t.Error(err)
 			}
 			raw, decodeErr := base64.RawURLEncoding.DecodeString(body.Raw)
+			if string(raw) == "Subject: Unknown\r\n\r\nBody" {
+				writer.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if decodeErr != nil || string(raw) != "Subject: Test\r\n\r\nBody" || body.ThreadID != "t1" {
 				t.Error("send request is invalid")
 			}
@@ -105,6 +112,7 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 		case "/gmail/v1/users/me/messages/m1/attachments/a1":
 			writeTestJSON(writer, map[string]any{"data": base64.URLEncoding.EncodeToString([]byte("file")), "size": 4})
 		case "/gmail/v1/users/me/messages/m1/attachments/limited":
+			writer.Header().Set("Retry-After", "17")
 			writer.WriteHeader(http.StatusForbidden)
 			writeTestJSON(writer, map[string]any{"error": map[string]any{"errors": []map[string]string{{"reason": "userRateLimitExceeded"}}}})
 		default:
@@ -154,12 +162,15 @@ func TestGmailProviderUsesTheRESTContract(t *testing.T) {
 	if err != nil || sent.ID != "sent-1" {
 		t.Fatalf("sent message is %#v, error is %v", sent, err)
 	}
+	if _, err := provider.SendMessage(t.Context(), fixture.accountID, "t1", []byte("Subject: Unknown\r\n\r\nBody")); !errors.Is(err, errProviderDeliveryUnknown) {
+		t.Fatalf("ambiguous send error is %v", err)
+	}
 	attachment, err := provider.GetAttachment(t.Context(), fixture.accountID, "m1", "a1")
 	if err != nil || string(attachment) != "file" {
 		t.Fatalf("attachment is %q, error is %v", attachment, err)
 	}
-	if _, err := provider.GetAttachment(t.Context(), fixture.accountID, "m1", "limited"); err != errProviderRateLimit {
-		t.Fatalf("quota failure must not request reauthorization: %v", err)
+	if _, err := provider.GetAttachment(t.Context(), fixture.accountID, "m1", "limited"); !errors.Is(err, errProviderRateLimit) || providerRetryAfter(err) != 17*time.Second {
+		t.Fatalf("quota failure must preserve its retry delay: %v", err)
 	}
 	var saved []byte
 	if err := fixture.store.pool.QueryRow(t.Context(), "SELECT encrypted_credentials FROM mail_accounts WHERE id = $1", fixture.accountID).Scan(&saved); err != nil {
@@ -181,6 +192,57 @@ func TestGmailProviderRequiresHTTPS(t *testing.T) {
 		ClientID: "client-id", ClientSecret: "client-secret", BaseURL: "http://mail.invalid", TokenURL: "https://token.invalid", RequireHTTPS: true,
 	}); err == nil {
 		t.Fatal("production Gmail provider accepted HTTP")
+	}
+}
+
+func TestGmailProviderSerializesConcurrentTokenRefresh(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	cipher, err := NewCredentialCipher(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := cipher.Encrypt(GoogleCredentials{AccessToken: "expired", RefreshToken: "refresh-token", TokenType: "Bearer",
+		Scope: googleMailScope, ExpiresAt: time.Now().Add(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(t.Context(), `UPDATE mail_accounts SET encrypted_credentials = $2 WHERE id = $1`, fixture.accountID, encrypted); err != nil {
+		t.Fatal(err)
+	}
+	var refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/token" {
+			refreshes.Add(1)
+			time.Sleep(25 * time.Millisecond)
+			writeTestJSON(writer, map[string]any{"access_token": "fresh", "token_type": "Bearer", "expires_in": 3600})
+			return
+		}
+		if request.Header.Get("Authorization") != "Bearer fresh" {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writeTestJSON(writer, map[string]string{"emailAddress": "owner@example.com", "historyId": "100"})
+	}))
+	defer server.Close()
+	provider, err := NewGmailProvider(fixture.store.pool, cipher, GmailConfig{ClientID: "client-id", ClientSecret: "client-secret",
+		BaseURL: server.URL, PeopleBaseURL: server.URL, TokenURL: server.URL + "/token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	errorsByCall := make(chan error, 8)
+	for range 8 {
+		go func() {
+			_, err := provider.Profile(context.Background(), fixture.accountID)
+			errorsByCall <- err
+		}()
+	}
+	for range 8 {
+		if err := <-errorsByCall; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if refreshes.Load() != 1 {
+		t.Fatalf("token refresh count is %d", refreshes.Load())
 	}
 }
 

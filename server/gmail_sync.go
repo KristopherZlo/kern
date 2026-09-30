@@ -321,18 +321,36 @@ func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, a
 		return "", fmt.Errorf("start Gmail message save: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	conversationID, err := resolveSyncConversation(ctx, transaction, userID, accountID, accountAddress, message)
-	if err != nil {
-		return "", err
+	var conversationID, threadID, localMessageID string
+	if strings.EqualFold(message.SenderAddress, accountAddress) && message.MessageID != "" {
+		err = transaction.QueryRow(ctx, `SELECT c.id::text, t.id::text, m.id::text FROM messages m
+			JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
+			WHERE c.user_id = $1 AND m.mail_account_id = $2 AND m.message_id_header = $3
+			AND m.sender_kind = 'you' AND m.provider_message_id IS NULL AND m.deleted_at IS NULL
+			ORDER BY m.sent_at DESC LIMIT 1 FOR UPDATE OF m, t`, userID, accountID, message.MessageID).Scan(
+			&conversationID, &threadID, &localMessageID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("find local outgoing message: %w", err)
+		}
 	}
-	var threadID string
-	err = transaction.QueryRow(ctx, `INSERT INTO threads (conversation_id, mail_account_id, provider_thread_id, subject, normalized_subject)
-		VALUES ($1, $2, $3, $4, lower($4))
-		ON CONFLICT (mail_account_id, provider_thread_id) WHERE provider_thread_id IS NOT NULL
-		DO UPDATE SET subject = EXCLUDED.subject, normalized_subject = EXCLUDED.normalized_subject
-		RETURNING id::text`, conversationID, accountID, message.ProviderThreadID, message.Subject).Scan(&threadID)
-	if err != nil {
-		return "", fmt.Errorf("save Gmail thread: %w", err)
+	if localMessageID != "" {
+		if _, err := transaction.Exec(ctx, `UPDATE threads SET provider_thread_id = COALESCE(provider_thread_id, $2),
+			subject = $3, normalized_subject = lower($3) WHERE id = $1`, threadID, message.ProviderThreadID, message.Subject); err != nil {
+			return "", fmt.Errorf("reconcile Gmail thread: %w", err)
+		}
+	} else {
+		conversationID, err = resolveSyncConversation(ctx, transaction, userID, accountID, accountAddress, message)
+		if err != nil {
+			return "", err
+		}
+		err = transaction.QueryRow(ctx, `INSERT INTO threads (conversation_id, mail_account_id, provider_thread_id, subject, normalized_subject)
+			VALUES ($1, $2, $3, $4, lower($4))
+			ON CONFLICT (mail_account_id, provider_thread_id) WHERE provider_thread_id IS NOT NULL
+			DO UPDATE SET subject = EXCLUDED.subject, normalized_subject = EXCLUDED.normalized_subject
+			RETURNING id::text`, conversationID, accountID, message.ProviderThreadID, message.Subject).Scan(&threadID)
+		if err != nil {
+			return "", fmt.Errorf("save Gmail thread: %w", err)
+		}
 	}
 	readState := "read"
 	if containsString(message.Labels, "UNREAD") {
@@ -345,7 +363,21 @@ func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, a
 	}
 	deleted := containsString(message.Labels, "TRASH")
 	var messageID string
-	err = transaction.QueryRow(ctx, `INSERT INTO messages (
+	if localMessageID != "" {
+		messageID = localMessageID
+		_, err = transaction.Exec(ctx, `UPDATE messages SET thread_id = $2, provider_message_id = $3,
+			message_id_header = NULLIF($4, ''), in_reply_to = NULLIF($5, ''), reference_headers = COALESCE($6, '{}'::text[]),
+			sender_address = $7, recipient_addresses = COALESCE($8, '{}'::text[]), cc_addresses = COALESCE($9, '{}'::text[]), bcc_addresses = COALESCE($10, '{}'::text[]),
+			subject = $11, text_body = $12, sanitized_html = NULLIF($13, ''), sent_at = $14, received_at = $15,
+			read_state = $16, delivery_state = 'sent', sender_kind = $17, author_name = $18,
+			provider_labels = COALESCE($19, '{}'::text[]), automated = $20, unsubscribe_url = $21, one_click_unsubscribe = $22,
+			deleted_at = CASE WHEN $23 THEN now() END
+			WHERE id = $1`, messageID, threadID, message.ProviderID, message.MessageID, message.InReplyTo, message.References,
+			message.SenderAddress, message.Recipients, message.CC, message.BCC, message.Subject, message.Text, message.HTML,
+			message.SentAt, message.ReceivedAt, readState, senderKind, displayAuthor(message), message.Labels, message.Automated,
+			message.UnsubscribeURL, message.OneClick, deleted)
+	} else {
+		err = transaction.QueryRow(ctx, `INSERT INTO messages (
 		thread_id, mail_account_id, provider_message_id, message_id_header, in_reply_to, reference_headers,
 		sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sanitized_html,
 		sent_at, received_at, read_state, sender_kind, author_name, provider_labels, automated,
@@ -363,11 +395,23 @@ func (syncer *GmailSyncer) saveMessage(ctx context.Context, userID, accountID, a
 		automated = EXCLUDED.automated, unsubscribe_url = EXCLUDED.unsubscribe_url,
 		one_click_unsubscribe = EXCLUDED.one_click_unsubscribe, deleted_at = EXCLUDED.deleted_at
 	RETURNING id::text`, threadID, accountID, message.ProviderID, message.MessageID, message.InReplyTo, message.References,
-		message.SenderAddress, message.Recipients, message.CC, message.BCC, message.Subject, message.Text, message.HTML,
-		message.SentAt, message.ReceivedAt, readState, senderKind, displayAuthor(message), message.Labels, message.Automated,
-		message.UnsubscribeURL, message.OneClick, deleted).Scan(&messageID)
+			message.SenderAddress, message.Recipients, message.CC, message.BCC, message.Subject, message.Text, message.HTML,
+			message.SentAt, message.ReceivedAt, readState, senderKind, displayAuthor(message), message.Labels, message.Automated,
+			message.UnsubscribeURL, message.OneClick, deleted).Scan(&messageID)
+	}
 	if err != nil {
 		return "", fmt.Errorf("save Gmail message: %w", err)
+	}
+	if localMessageID != "" {
+		if _, err := transaction.Exec(ctx, `WITH matched AS (
+			UPDATE outbox SET state = 'sent', provider_message_id = $2, last_error_code = NULL, updated_at = now()
+			WHERE message_id = $1 RETURNING draft_id, draft_revision
+		), cleared AS (
+			DELETE FROM drafts d USING matched o WHERE d.id = o.draft_id AND d.revision = o.draft_revision
+		)
+		SELECT count(*) FROM matched`, messageID, message.ProviderID); err != nil {
+			return "", fmt.Errorf("reconcile outgoing delivery: %w", err)
+		}
 	}
 	attachmentIDs := make([]string, 0, len(message.Attachments))
 	for _, attachment := range message.Attachments {

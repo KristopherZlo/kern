@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"testing"
+	"time"
 )
 
 type fakeMailProvider struct {
@@ -205,6 +206,67 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("partial sync did not delete the message")
+	}
+}
+
+func TestGmailSyncerReconcilesUnknownOutgoingByMessageID(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	initial, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "Sent body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		SubmissionID: "submission-reconcile-send", DraftRevision: initial.Revision,
+		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, AccountID: fixture.accountID,
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Sent body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := fixture.store.Conversation(ctx, fixture.userID, fixture.conversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
+		AccountID: fixture.accountID, ThreadID: fixture.threadID, Recipients: []Recipient{{Address: "alex@example.com"}},
+		Subject: "Project status", Body: "Newer draft", Revision: conversation.DraftRevision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE messages SET message_id_header = '<kern-reconcile@example.com>', delivery_state = 'unknown'
+		WHERE id = $1`, queued.Message.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE outbox SET state = 'failed', last_error_code = 'delivery_unknown' WHERE id = $1`, queued.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	syncer := NewGmailSyncer(fixture.store.pool, &fakeMailProvider{}, fixture.store, testLogger(), nil, 20)
+	conversationID, err := syncer.saveMessage(ctx, fixture.userID, fixture.accountID, "owner@example.com", ParsedMessage{
+		ProviderID: "gmail-reconciled", ProviderThreadID: "provider-thread-1", MessageID: "<kern-reconcile@example.com>",
+		SenderAddress: "owner@example.com", Recipients: []string{"alex@example.com"}, Subject: "Project status", Text: "Sent body",
+		SentAt: time.Now().UTC(), ReceivedAt: time.Now().UTC(), Labels: []string{"SENT"},
+	})
+	if err != nil || conversationID != fixture.conversationID {
+		t.Fatalf("reconciled conversation is %q, error is %v", conversationID, err)
+	}
+	var outboxState, delivery, providerID, draftBody string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT o.state, m.delivery_state, m.provider_message_id,
+		(SELECT text_body FROM drafts WHERE user_id = $3 AND conversation_id = $4)
+		FROM outbox o JOIN messages m ON m.id = o.message_id WHERE o.id = $1 AND m.id = $2`,
+		queued.OutboxID, queued.Message.ID, fixture.userID, fixture.conversationID).Scan(&outboxState, &delivery, &providerID, &draftBody); err != nil {
+		t.Fatal(err)
+	}
+	if outboxState != "sent" || delivery != "sent" || providerID != "gmail-reconciled" || draftBody != "Newer draft" {
+		t.Fatalf("reconciled state is outbox=%q delivery=%q provider=%q draft=%q", outboxState, delivery, providerID, draftBody)
+	}
+	var messageCount int
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE id = $1 OR
+		(mail_account_id = $2 AND provider_message_id = 'gmail-reconciled')`, queued.Message.ID, fixture.accountID).Scan(&messageCount); err != nil || messageCount != 1 {
+		t.Fatalf("reconciled message count is %d, error is %v", messageCount, err)
 	}
 }
 

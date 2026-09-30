@@ -316,10 +316,11 @@ func (actions *ProviderActions) completeReadStateJobs(ctx context.Context, jobs 
 
 func (actions *ProviderActions) retryReadStateJobs(ctx context.Context, jobs []readStateJob, providerErr error) error {
 	ids, generations := readStateJobKeys(jobs)
+	retryAfter := max(int(providerRetryAfter(providerErr).Seconds()), 0)
 	_, err := actions.pool.Exec(ctx, `UPDATE read_state_jobs job SET state = 'waiting', attempt_count = attempt_count + 1,
-		next_attempt_at = now() + make_interval(secs => LEAST(3600, power(2, LEAST(attempt_count + 1, 11))::int)),
+		next_attempt_at = now() + make_interval(secs => GREATEST($4, LEAST(3600, power(2, LEAST(attempt_count + 1, 11))::int))),
 		last_error = $3, updated_at = now() FROM unnest($1::text[], $2::text[]) AS failed(id, generation)
-		WHERE job.id::text = failed.id AND job.generation::text = failed.generation`, ids, generations, deliveryErrorCode(providerErr))
+		WHERE job.id::text = failed.id AND job.generation::text = failed.generation`, ids, generations, deliveryErrorCode(providerErr), retryAfter)
 	if err != nil {
 		return fmt.Errorf("retry provider read states: %w", err)
 	}

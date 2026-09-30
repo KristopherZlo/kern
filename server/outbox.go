@@ -170,7 +170,11 @@ func (worker *OutboxWorker) SendNext(ctx context.Context) (bool, error) {
 	}
 	sent, err := worker.provider.SendMessage(ctx, job.AccountID, job.ProviderThreadID, raw)
 	if err != nil {
-		if failErr := worker.fail(ctx, job, deliveryErrorCode(err)); failErr != nil {
+		markFailure := worker.fail
+		if errors.Is(err, errProviderDeliveryUnknown) {
+			markFailure = worker.markUnknown
+		}
+		if failErr := markFailure(ctx, job, deliveryErrorCode(err)); failErr != nil {
 			return true, errors.Join(err, failErr)
 		}
 		return true, err
@@ -180,6 +184,26 @@ func (worker *OutboxWorker) SendNext(ctx context.Context) (bool, error) {
 	}
 	worker.store.publish(job.UserID, Event{Type: "outbox.sent", ID: job.ConversationID})
 	return true, nil
+}
+
+func (worker *OutboxWorker) markUnknown(ctx context.Context, job outboxJob, code string) error {
+	transaction, err := worker.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start unknown outgoing delivery: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	if _, err := transaction.Exec(ctx, `UPDATE outbox SET state = 'failed', last_error_code = $2, updated_at = now()
+		WHERE id = $1 AND state = 'sending'`, job.ID, code); err != nil {
+		return fmt.Errorf("mark unknown outgoing queue item: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE messages SET delivery_state = 'unknown' WHERE id = $1`, job.MessageID); err != nil {
+		return fmt.Errorf("mark unknown outgoing message: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit unknown outgoing delivery: %w", err)
+	}
+	worker.store.publish(job.UserID, Event{Type: "outbox.unknown", ID: job.ConversationID})
+	return nil
 }
 
 func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) {
@@ -654,7 +678,7 @@ func (worker *OutboxWorker) failUnknownDeliveries(ctx context.Context) {
 		WHERE state = 'sending' AND updated_at < now() - ($1 * interval '1 second')
 		RETURNING user_id, conversation_id, message_id
 	), messages AS (
-		UPDATE messages m SET delivery_state = 'failed' FROM failed f WHERE m.id = f.message_id
+		UPDATE messages m SET delivery_state = 'unknown' FROM failed f WHERE m.id = f.message_id
 	)
 	SELECT user_id::text, conversation_id::text FROM failed`, int(outboxUnknownAfter.Seconds()))
 	if err != nil {
@@ -676,8 +700,12 @@ func (worker *OutboxWorker) failUnknownDeliveries(ctx context.Context) {
 
 func deliveryErrorCode(err error) string {
 	switch {
+	case errors.Is(err, errProviderDeliveryUnknown):
+		return "delivery_unknown"
 	case errors.Is(err, errProviderAuthorization):
 		return "authorization"
+	case errors.Is(err, errProviderRateLimit):
+		return "rate_limit"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):

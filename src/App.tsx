@@ -98,7 +98,7 @@ type MailMessage = {
   html?: string
   attachments?: Attachment[]
   readState?: 'unread' | 'read' | 'keep'
-  delivery?: 'waiting' | 'sent' | 'failed'
+  delivery?: 'waiting' | 'sent' | 'failed' | 'unknown'
   unsubscribeUrl?: string
   oneClickUnsubscribe?: boolean
   avatarURL?: string
@@ -2936,7 +2936,7 @@ export default function App() {
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
-                  <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.html ? ' rich-message' : ''}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' ? ' failed' : ''}${highlightedMessageId === message.id ? ' reply-highlight' : ''}`}>
+                  <article id={`message-${message.id}`} tabIndex={-1} className={`message-block ${message.sender}${message.html ? ' rich-message' : ''}${message.readState && message.readState !== 'read' ? ` status-${message.readState}` : ''}${message.delivery === 'waiting' ? ' sending' : ''}${message.delivery === 'failed' || message.delivery === 'unknown' ? ' failed' : ''}${highlightedMessageId === message.id ? ' reply-highlight' : ''}`}>
                     <div className="message-meta">
                       <AddressAvatar className="sender-avatar" address={message.address} initials={message.sender === 'you' ? 'You' : activeConversation.initials} avatarURL={message.sender === 'you' ? account.avatarURL : message.avatarURL ?? activeConversation.avatarURL} />
                       <div>
@@ -2954,7 +2954,7 @@ export default function App() {
                             </button>
                           )}
                         </div>
-                        <span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : ''}</span>
+                        <span>{message.date} · {message.time}{message.delivery === 'waiting' ? ' · Waiting for the provider' : message.delivery === 'failed' ? ' · Send failed' : message.delivery === 'unknown' ? ' · Delivery unknown — check Sent' : ''}</span>
                       </div>
                       <div className="message-inline-actions">
                         {message.sender === 'them' && (

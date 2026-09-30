@@ -22,11 +22,45 @@ const googleGmailEndpoint = "https://gmail.googleapis.com/gmail/v1"
 const googlePeopleEndpoint = "https://people.googleapis.com/v1"
 
 var (
-	errProviderAuthorization = errors.New("provider authorization failed")
-	errProviderCursor        = errors.New("provider cursor expired")
-	errProviderRateLimit     = errors.New("provider rate limit exceeded")
-	errProviderContacts      = errors.New("provider contacts unavailable")
+	errProviderAuthorization   = errors.New("provider authorization failed")
+	errProviderCursor          = errors.New("provider cursor expired")
+	errProviderRateLimit       = errors.New("provider rate limit exceeded")
+	errProviderContacts        = errors.New("provider contacts unavailable")
+	errProviderDeliveryUnknown = errors.New("provider delivery is unknown")
 )
+
+type providerRequestError struct {
+	cause      error
+	retryAfter time.Duration
+	ambiguous  bool
+}
+
+func (failure *providerRequestError) Error() string { return failure.cause.Error() }
+func (failure *providerRequestError) Unwrap() error { return failure.cause }
+
+func responseRetryAfter(response *http.Response) time.Duration {
+	value := strings.TrimSpace(response.Header.Get("Retry-After"))
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if deadline, err := http.ParseTime(value); err == nil && deadline.After(time.Now()) {
+		return time.Until(deadline)
+	}
+	return 0
+}
+
+func providerRetryAfter(err error) time.Duration {
+	var failure *providerRequestError
+	if errors.As(err, &failure) {
+		return failure.retryAfter
+	}
+	return 0
+}
+
+func ambiguousProviderDelivery(err error) bool {
+	var failure *providerRequestError
+	return errors.As(err, &failure) && failure.ambiguous
+}
 
 type GmailConfig struct {
 	ClientID      string
@@ -319,6 +353,9 @@ func (provider *GmailProvider) SendMessage(ctx context.Context, accountID, threa
 	}{Raw: base64.RawURLEncoding.EncodeToString(raw), ThreadID: threadID}
 	var result ProviderSentMessage
 	if err := provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/send", nil, body, &result); err != nil {
+		if ambiguousProviderDelivery(err) {
+			return ProviderSentMessage{}, errors.Join(errProviderDeliveryUnknown, err)
+		}
 		return ProviderSentMessage{}, err
 	}
 	if result.ID == "" || result.ThreadID == "" {
@@ -378,7 +415,7 @@ func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, pa
 		}
 		response, err := provider.config.HTTPClient.Do(request)
 		if err != nil {
-			return fmt.Errorf("call Gmail: %w", err)
+			return &providerRequestError{cause: fmt.Errorf("call Gmail: %w", err), ambiguous: true}
 		}
 		if response.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
@@ -396,11 +433,11 @@ func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, pa
 			_ = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure)
 			response.Body.Close()
 			if response.StatusCode == http.StatusTooManyRequests {
-				return errProviderRateLimit
+				return &providerRequestError{cause: errProviderRateLimit, retryAfter: responseRetryAfter(response)}
 			}
 			for _, detail := range failure.Error.Errors {
 				if detail.Reason == "rateLimitExceeded" || detail.Reason == "userRateLimitExceeded" || detail.Reason == "dailyLimitExceeded" {
-					return errProviderRateLimit
+					return &providerRequestError{cause: errProviderRateLimit, retryAfter: responseRetryAfter(response)}
 				}
 			}
 			if response.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/history") {
@@ -411,6 +448,10 @@ func (provider *GmailProvider) doJSON(ctx context.Context, accountID, method, pa
 			}
 			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 				return errProviderAuthorization
+			}
+			if response.StatusCode >= http.StatusInternalServerError {
+				return &providerRequestError{cause: fmt.Errorf("Gmail returned status %d", response.StatusCode),
+					retryAfter: responseRetryAfter(response), ambiguous: true}
 			}
 			return fmt.Errorf("Gmail returned status %d", response.StatusCode)
 		}
@@ -448,6 +489,35 @@ func (provider *GmailProvider) accessToken(ctx context.Context, accountID string
 	if !forceRefresh && credentials.AccessToken != "" && time.Until(credentials.ExpiresAt) > time.Minute {
 		return credentials.AccessToken, nil
 	}
+	if credentials.RefreshToken == "" {
+		return "", errProviderAuthorization
+	}
+	transaction, err := provider.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("start Google token refresh: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "gmail-token:"+accountID); err != nil {
+		return "", fmt.Errorf("lock Google token refresh: %w", err)
+	}
+	var currentEncrypted []byte
+	if err := transaction.QueryRow(ctx, `SELECT encrypted_credentials FROM mail_accounts
+		WHERE id::text = $1 AND provider = 'google'`, accountID).Scan(&currentEncrypted); errors.Is(err, pgx.ErrNoRows) {
+		return "", errProviderAuthorization
+	} else if err != nil {
+		return "", fmt.Errorf("reload Gmail credentials: %w", err)
+	}
+	var current GoogleCredentials
+	if err := provider.cipher.Decrypt(currentEncrypted, &current); err != nil {
+		return "", err
+	}
+	if current.AccessToken != "" && time.Until(current.ExpiresAt) > time.Minute && (!forceRefresh || !bytes.Equal(currentEncrypted, encrypted)) {
+		if err := transaction.Commit(ctx); err != nil {
+			return "", fmt.Errorf("finish Google token refresh check: %w", err)
+		}
+		return current.AccessToken, nil
+	}
+	credentials = current
 	if credentials.RefreshToken == "" {
 		return "", errProviderAuthorization
 	}
@@ -489,13 +559,28 @@ func (provider *GmailProvider) accessToken(ctx context.Context, accountID string
 	if err != nil {
 		return "", err
 	}
-	command, err := provider.pool.Exec(ctx, `UPDATE mail_accounts SET encrypted_credentials = $2
-		WHERE id::text = $1 AND provider = 'google'`, accountID, encrypted)
+	command, err := transaction.Exec(ctx, `UPDATE mail_accounts SET encrypted_credentials = $2
+		WHERE id::text = $1 AND provider = 'google' AND encrypted_credentials = $3`, accountID, encrypted, currentEncrypted)
 	if err != nil {
 		return "", fmt.Errorf("store refreshed Google token: %w", err)
 	}
 	if command.RowsAffected() != 1 {
-		return "", errProviderAuthorization
+		var latestEncrypted []byte
+		if err := transaction.QueryRow(ctx, `SELECT encrypted_credentials FROM mail_accounts
+			WHERE id::text = $1 AND provider = 'google'`, accountID).Scan(&latestEncrypted); err != nil {
+			return "", errProviderAuthorization
+		}
+		var latest GoogleCredentials
+		if err := provider.cipher.Decrypt(latestEncrypted, &latest); err != nil || latest.AccessToken == "" || time.Until(latest.ExpiresAt) <= time.Minute {
+			return "", errProviderAuthorization
+		}
+		if err := transaction.Commit(ctx); err != nil {
+			return "", fmt.Errorf("finish concurrent Google token refresh: %w", err)
+		}
+		return latest.AccessToken, nil
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit refreshed Google token: %w", err)
 	}
 	return credentials.AccessToken, nil
 }

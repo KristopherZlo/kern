@@ -355,6 +355,37 @@ func TestOutboxWorkerKeepsDraftAfterProviderFailure(t *testing.T) {
 	if outboxState != "failed" || unknownCode != "delivery_unknown" {
 		t.Fatalf("unknown delivery is state=%q code=%q", outboxState, unknownCode)
 	}
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT delivery_state FROM messages WHERE id = $1`, queued.Message.ID).Scan(&deliveryState); err != nil || deliveryState != "unknown" {
+		t.Fatalf("unknown message delivery is %q, error is %v", deliveryState, err)
+	}
+}
+
+func TestOutboxWorkerMarksAmbiguousProviderFailureUnknown(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	queued, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		SubmissionID: "submission-unknown-send", ConversationID: fixture.conversationID, ThreadID: fixture.threadID,
+		AccountID: fixture.accountID, Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Project status", Body: "Reply body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE outbox SET send_at = now() - interval '1 second' WHERE id = $1`, queued.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeMailProvider{sendErr: errors.Join(errProviderDeliveryUnknown, errors.New("connection ended without a response"))}
+	worker := NewOutboxWorker(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if processed, err := worker.SendNext(ctx); !processed || !errors.Is(err, errProviderDeliveryUnknown) {
+		t.Fatalf("processed is %t, error is %v", processed, err)
+	}
+	var state, code, delivery string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT o.state, o.last_error_code, m.delivery_state
+		FROM outbox o JOIN messages m ON m.id = o.message_id WHERE o.id = $1`, queued.OutboxID).Scan(&state, &code, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || code != "delivery_unknown" || delivery != "unknown" {
+		t.Fatalf("unknown delivery is state=%q code=%q delivery=%q", state, code, delivery)
+	}
 }
 
 func TestOutboxWorkerKeepsDraftSavedAfterQueueing(t *testing.T) {

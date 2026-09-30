@@ -54,7 +54,7 @@ export type ApiMessage = {
   html?: string
   attachments?: ApiAttachment[]
   readState?: 'unread' | 'read' | 'keep'
-  delivery?: 'waiting' | 'sent' | 'failed'
+  delivery?: 'waiting' | 'sent' | 'failed' | 'unknown'
   unsubscribeUrl?: string
   oneClickUnsubscribe?: boolean
   avatarUrl?: string
