@@ -95,7 +95,7 @@ export function TopicSpotlight({ sender, topics, active, onSelect, onClose }: {
       <Search size={21} />
       <input autoFocus role="combobox" aria-label={`Find a topic with ${sender}`} aria-expanded="true" aria-controls="topic-spotlight-results"
         aria-autocomplete="list" aria-activedescendant={results[index] ? `topic-result-${results[index].id}` : undefined}
-        placeholder={`Find a topic with ${sender}...`} value={query} onChange={event => setQuery(event.target.value)}
+        placeholder="Search topics" value={query} onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault()

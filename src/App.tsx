@@ -2985,7 +2985,7 @@ export default function App() {
             ? <label className="conversation-search-field"><Search size={16} /><input autoFocus value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search this conversation" aria-label="Search this conversation" /><span>{visibleMessages.length}</span><button type="button" aria-label="Close conversation search" onClick={() => { setConversationSearchOpen(false); setConversationSearch('') }}><X size={15} /></button></label>
             : <>
               <button className="topic-picker-button" type="button" aria-haspopup="dialog" aria-expanded={topicSpotlightOpen} onClick={() => setTopicSpotlightOpen(true)}>
-                <List size={15} /><span>{activeTopicLabel}</span><small>{topics.length}</small><ChevronDown size={14} />
+                <List size={16} /><strong>Topics</strong><span>{activeTopicLabel}</span><b>{topics.length}</b><ChevronDown size={14} />
               </button>
               <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
             </>}
