@@ -30,7 +30,7 @@ export function MailSearch({ query, onQuery, results, loading, error, hasMore, o
       <Search size={21} />
       <input autoFocus role="combobox" aria-label="Search all mail" aria-expanded="true" aria-controls="mail-search-results"
         aria-autocomplete="list" aria-activedescendant={results[index] ? `search-result-${results[index].id}` : undefined}
-        placeholder="Search sender, subject, or message…" value={query} onChange={event => onQuery(event.target.value)}
+        placeholder="Search mail" value={query} onChange={event => onQuery(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault()
