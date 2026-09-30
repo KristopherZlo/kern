@@ -18,11 +18,12 @@ import (
 )
 
 var (
-	errNotFound      = errors.New("not found")
-	errInvalid       = errors.New("invalid input")
-	errLastAccount   = errors.New("last email account")
-	errNotConfigured = errors.New("not configured")
-	errConflict      = errors.New("conflict")
+	errNotFound        = errors.New("not found")
+	errInvalid         = errors.New("invalid input")
+	errLastAccount     = errors.New("last email account")
+	errNotConfigured   = errors.New("not configured")
+	errConflict        = errors.New("conflict")
+	errPendingDelivery = errors.New("pending delivery")
 )
 
 const outboxUndoWindow = 10 * time.Second
@@ -43,6 +44,7 @@ type Store interface {
 	Conversations(context.Context, string, string, string, string, ...PageRequest) ([]Conversation, error)
 	Conversation(context.Context, string, string, ...PageRequest) (Conversation, error)
 	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
+	TrashConversations(context.Context, string, []string) error
 	MessageIDs(context.Context, string, MessageSelection) ([]string, error)
 	SetReadState(context.Context, string, string, string) (Message, error)
 	CreateAttachmentUpload(context.Context, string, string, string, []byte, bool) (Attachment, error)
@@ -551,6 +553,40 @@ func memoryConversationInFolder(conversation Conversation, folderID, accountID s
 	default:
 		return !conversation.Archived && !conversation.Spam && slices.Contains(conversation.Folders, folderID)
 	}
+}
+
+func (s *MemoryStore) TrashConversations(_ context.Context, userID string, ids []string) error {
+	if len(ids) == 0 || len(ids) > 100 {
+		return errInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || selected[id] {
+			return errInvalid
+		}
+		selected[id] = true
+	}
+	found := 0
+	for _, conversation := range s.conversations {
+		if selected[conversation.ID] {
+			found++
+		}
+	}
+	if found != len(selected) {
+		return errNotFound
+	}
+	for _, queued := range s.outbox {
+		if selected[queued.ConversationID] && !queued.Canceled && queued.SendAt.After(time.Now()) {
+			return errPendingDelivery
+		}
+	}
+	s.conversations = slices.DeleteFunc(s.conversations, func(conversation Conversation) bool { return selected[conversation.ID] })
+	for id := range selected {
+		s.publishLocked(userID, Event{Type: "conversation.trashed", ID: id})
+	}
+	return nil
 }
 
 func (s *MemoryStore) PatchConversation(_ context.Context, userID, id string, patch ConversationPatch) (Conversation, error) {

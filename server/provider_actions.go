@@ -388,6 +388,58 @@ func (actions *ProviderActions) PatchConversation(ctx context.Context, userID, c
 	return nil
 }
 
+func (actions *ProviderActions) TrashConversations(ctx context.Context, userID string, conversationIDs []string) error {
+	if len(conversationIDs) == 0 || len(conversationIDs) > 100 {
+		return errInvalid
+	}
+	var owned int
+	if err := actions.pool.QueryRow(ctx, `SELECT count(*) FROM conversations
+		WHERE user_id = $1 AND id::text = ANY($2::text[])`, userID, conversationIDs).Scan(&owned); err != nil {
+		return fmt.Errorf("check provider conversations for trash: %w", err)
+	}
+	if owned != len(conversationIDs) {
+		return errNotFound
+	}
+	var sending bool
+	if err := actions.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox
+		WHERE user_id = $1 AND conversation_id::text = ANY($2::text[]) AND state IN ('waiting', 'sending'))`, userID, conversationIDs).Scan(&sending); err != nil {
+		return fmt.Errorf("check provider conversation delivery before trash: %w", err)
+	}
+	if sending {
+		return errPendingDelivery
+	}
+	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, m.provider_message_id
+		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
+		JOIN mail_accounts a ON a.id = m.mail_account_id
+		WHERE c.user_id = $1 AND c.id::text = ANY($2::text[]) AND m.provider_message_id IS NOT NULL
+		AND m.deleted_at IS NULL AND NOT ('TRASH' = ANY(m.provider_labels)) AND a.provider = 'google'
+		ORDER BY m.mail_account_id, m.id`, userID, conversationIDs)
+	if err != nil {
+		return fmt.Errorf("load provider conversations for trash: %w", err)
+	}
+	defer rows.Close()
+	messagesByAccount := make(map[string][]string)
+	for rows.Next() {
+		var accountID, providerMessageID string
+		if err := rows.Scan(&accountID, &providerMessageID); err != nil {
+			return fmt.Errorf("scan provider conversations for trash: %w", err)
+		}
+		messagesByAccount[accountID] = append(messagesByAccount[accountID], providerMessageID)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("load provider conversations for trash: %w", err)
+	}
+	for accountID, messageIDs := range messagesByAccount {
+		for start := 0; start < len(messageIDs); start += 1000 {
+			end := min(start+1000, len(messageIDs))
+			if err := actions.provider.ModifyMessages(ctx, accountID, messageIDs[start:end], []string{"TRASH"}, []string{"INBOX", "SPAM"}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func conversationLabelChanges(patch ConversationPatch) ([]string, []string) {
 	add := make(map[string]bool)
 	remove := make(map[string]bool)

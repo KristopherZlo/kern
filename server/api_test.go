@@ -177,6 +177,27 @@ func TestReadStateChangesSelectedConversationsAndWholeFolder(t *testing.T) {
 	}
 }
 
+func TestTrashSelectedConversations(t *testing.T) {
+	store := NewMemoryStore()
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(context.Background(), developmentUserID, "Test browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(store, sessions, nil, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/conversations", strings.NewReader(`{"ids":["kela"]}`))
+	request.Header.Set("Content-Type", "application/json")
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status is %d, body is %q", response.Code, response.Body.String())
+	}
+	if _, err := store.Conversation(context.Background(), developmentUserID, "kela"); !errors.Is(err, errNotFound) {
+		t.Fatalf("trashed conversation error is %v", err)
+	}
+}
+
 func TestConversationListContainsSummaries(t *testing.T) {
 	store := NewMemoryStore()
 	conversations := testConversations(t, store, "everything", "all", "")

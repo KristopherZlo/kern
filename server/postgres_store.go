@@ -206,6 +206,7 @@ func (s *PostgresStore) Folders(ctx context.Context, userID, accountID string) (
 			JOIN threads t ON t.id = m.thread_id
 			JOIN conversations c ON c.id = t.conversation_id
 			WHERE c.user_id = $1 AND m.sender_kind = 'them' AND m.read_state <> 'read' AND m.deleted_at IS NULL
+			AND NOT COALESCE('TRASH' = ANY(m.provider_labels), false)
 			AND ($2 = '' OR $2 = 'all' OR t.mail_account_id::text = $2)
 			AND CASE
 				WHEN f.slug = 'spam' THEN COALESCE('SPAM' = ANY(m.provider_labels), false)
@@ -403,7 +404,7 @@ const conversationColumns = `c.id::text, c.display_name, c.display_address, c.in
 
 // Folder membership belongs to messages; a sender can have both normal mail and spam.
 func scopedConversationColumns(folderParameter string) string {
-	scope := `(` + folderParameter + ` = 'everything' OR ('SPAM' = ANY(m.provider_labels)) = (` + folderParameter + ` = 'spam'))`
+	scope := `NOT ('TRASH' = ANY(m.provider_labels)) AND (` + folderParameter + ` = 'everything' OR ('SPAM' = ANY(m.provider_labels)) = (` + folderParameter + ` = 'spam'))`
 	columns := strings.Replace(conversationColumns, "c.preview", `COALESCE((SELECT left(m.text_body, 500) FROM messages m
 		JOIN threads t ON t.id = m.thread_id WHERE t.conversation_id = c.id AND m.deleted_at IS NULL AND `+scope+`
 		ORDER BY m.sent_at DESC, m.id DESC LIMIT 1), '')`, 1)
@@ -437,6 +438,11 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 		FROM conversations c
 		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
 		WHERE c.user_id = $1
+		AND (NOT EXISTS (SELECT 1 FROM messages vm JOIN threads vt ON vt.id = vm.thread_id
+			WHERE vt.conversation_id = c.id AND vm.deleted_at IS NULL)
+			OR EXISTS (SELECT 1 FROM messages vm JOIN threads vt ON vt.id = vm.thread_id
+				WHERE vt.conversation_id = c.id AND vm.deleted_at IS NULL AND NOT ('TRASH' = ANY(vm.provider_labels))
+				AND ($2 = 'everything' OR ('SPAM' = ANY(vm.provider_labels)) = ($2 = 'spam'))))
 		AND ($7 = '' OR (EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
 			WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END),
 			c.updated_at, c.id::text) < ($5::boolean, $6::timestamptz, $7::text))
@@ -471,9 +477,11 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 		)
 		AND ($4 = '' OR lower(c.display_name || ' ' || c.display_address || ' ' || c.preview) LIKE '%' || lower($4) || '%'
 			OR EXISTS (SELECT 1 FROM messages sm JOIN threads st ON st.id = sm.thread_id
-				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND sm.search_document @@ plainto_tsquery('simple', $4))
+				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND NOT ('TRASH' = ANY(sm.provider_labels))
+				AND sm.search_document @@ plainto_tsquery('simple', $4))
 			OR EXISTS (SELECT 1 FROM attachments sa JOIN messages sm ON sm.id = sa.message_id JOIN threads st ON st.id = sm.thread_id
-				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND lower(sa.file_name) LIKE '%' || lower($4) || '%'))
+				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND NOT ('TRASH' = ANY(sm.provider_labels))
+				AND lower(sa.file_name) LIKE '%' || lower($4) || '%'))
 		ORDER BY EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
 			WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END) DESC,
 			c.updated_at DESC, c.id::text DESC LIMIT $8`, userID, folderID, accountID, query,
@@ -523,7 +531,7 @@ func (s *PostgresStore) Conversation(ctx context.Context, userID, id string, opt
 		COALESCE((SELECT contact.avatar_url FROM contacts contact JOIN contact_identities identity ON identity.contact_id = contact.id
 			WHERE contact.user_id = c.user_id AND lower(identity.address) = lower(m.sender_address) AND contact.avatar_url <> '' LIMIT 1), '')
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
-		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL
+		WHERE t.conversation_id = $1 AND m.deleted_at IS NULL AND NOT ('TRASH' = ANY(m.provider_labels))
 		AND ($5 = 'everything' OR ('SPAM' = ANY(m.provider_labels)) = ($5 = 'spam'))
 		AND ($3 = '' OR (m.sent_at, m.id::text) < ($2::timestamptz, $3::text))
 		ORDER BY m.sent_at DESC, m.id::text DESC LIMIT $4`, conversation.ID, page.Before.At, page.Before.ID, page.Limit+1, page.Folder)
@@ -800,6 +808,50 @@ func (s *PostgresStore) MessageIDs(ctx context.Context, userID string, selection
 			)
 		) ORDER BY m.id`, userID, folderID, strings.TrimSpace(selection.AccountID), selection.UnreadOnly)
 	return stringRows(rows, err, "list folder messages")
+}
+
+func (s *PostgresStore) TrashConversations(ctx context.Context, userID string, ids []string) error {
+	if len(ids) == 0 || len(ids) > 100 {
+		return errInvalid
+	}
+	transaction, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start conversation trash: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var owned int
+	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM conversations WHERE user_id = $1 AND id::text = ANY($2::text[])`, userID, ids).Scan(&owned); err != nil {
+		return fmt.Errorf("check conversations for trash: %w", err)
+	}
+	if owned != len(ids) {
+		return errNotFound
+	}
+	var sending bool
+	if err := transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox
+		WHERE user_id = $1 AND conversation_id::text = ANY($2::text[]) AND state IN ('waiting', 'sending'))`, userID, ids).Scan(&sending); err != nil {
+		return fmt.Errorf("check conversation delivery before trash: %w", err)
+	}
+	if sending {
+		return errPendingDelivery
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE messages m SET provider_labels =
+		array_append(array_remove(array_remove(array_remove(m.provider_labels, 'TRASH'), 'INBOX'), 'SPAM'), 'TRASH')
+		FROM threads t, conversations c WHERE m.thread_id = t.id AND t.conversation_id = c.id
+		AND c.user_id = $1 AND c.id::text = ANY($2::text[]) AND m.deleted_at IS NULL`, userID, ids); err != nil {
+		return fmt.Errorf("store trashed conversations: %w", err)
+	}
+	if _, err := transaction.Exec(ctx, `DELETE FROM read_state_jobs job USING messages m, threads t, conversations c
+		WHERE job.message_id = m.id AND m.thread_id = t.id AND t.conversation_id = c.id
+		AND c.user_id = $1 AND c.id::text = ANY($2::text[])`, userID, ids); err != nil {
+		return fmt.Errorf("remove trashed read state jobs: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit conversation trash: %w", err)
+	}
+	for _, id := range ids {
+		s.publish(userID, Event{Type: "conversation.trashed", ID: id})
+	}
+	return nil
 }
 
 func stringRows(rows pgx.Rows, err error, operation string) ([]string, error) {

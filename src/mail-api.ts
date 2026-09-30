@@ -419,6 +419,10 @@ export const mailApi = {
     return request<void>(`/api/v1/folders/${encodeURIComponent(folderId)}/read-state`, jsonRequest('PATCH', { accountId, state: 'read' }))
   },
 
+  trashConversations(ids: string[]) {
+    return request<void>('/api/v1/conversations', jsonRequest('DELETE', { ids }))
+  },
+
   loadOriginal(id: string) {
     return request<{ source: string }>(`/api/v1/messages/${encodeURIComponent(id)}/original`)
   },

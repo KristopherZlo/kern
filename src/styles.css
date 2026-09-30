@@ -661,7 +661,7 @@ html.resizing-panes * {
 .bulk-toolbar {
   display: grid;
   height: 37px;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 4px;
   padding: 0 5px;
@@ -688,6 +688,12 @@ html.resizing-panes * {
 .bulk-toolbar button:hover:not(:disabled) {
   color: var(--ink);
   background: var(--accent-soft);
+}
+
+.bulk-toolbar .bulk-delete:hover:not(:disabled),
+.danger-menu-item:hover {
+  color: #9f3f32;
+  background: #f9e8e3;
 }
 
 .bulk-toolbar button:disabled {

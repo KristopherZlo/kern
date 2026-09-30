@@ -75,6 +75,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/read-state", api.setConversationReadStates)
+	protected.HandleFunc("DELETE /api/v1/conversations", api.trashConversations)
 	protected.HandleFunc("PATCH /api/v1/folders/{id}/read-state", api.setFolderReadState)
 	protected.HandleFunc("PATCH /api/v1/messages/read-state", api.setReadStates)
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
@@ -589,6 +590,41 @@ func (api *API) setFolderReadState(writer http.ResponseWriter, request *http.Req
 	writer.WriteHeader(http.StatusNoContent)
 }
 
+func (api *API) trashConversations(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	seen := make(map[string]bool, len(input.IDs))
+	ids := make([]string, 0, len(input.IDs))
+	for _, id := range input.IDs {
+		if id == "" || seen[id] {
+			writeError(writer, http.StatusBadRequest, "invalid_request", "Conversation identifiers must be unique and non-empty.")
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 || len(ids) > 100 {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide between 1 and 100 conversation identifiers.")
+		return
+	}
+	if api.options.ProviderActions != nil {
+		if err := api.options.ProviderActions.TrashConversations(request.Context(), requestSession(request).UserID, ids); err != nil {
+			api.writeStoreError(writer, err)
+			return
+		}
+	}
+	if err := api.store.TrashConversations(request.Context(), requestSession(request).UserID, ids); err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
 func (api *API) applyReadStates(ctx context.Context, userID string, ids []string, state string) error {
 	if state != "read" && state != "unread" && state != "keep" {
 		return errInvalid
@@ -923,6 +959,8 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusConflict, "last_account", "Keep one email account connected so that you can sign in again.")
 	case errors.Is(err, errConflict):
 		writeError(writer, http.StatusConflict, "conflict", "A newer change already exists. Reload it and try again.")
+	case errors.Is(err, errPendingDelivery):
+		writeError(writer, http.StatusConflict, "pending_delivery", "Cancel the pending send or wait for delivery before moving this conversation to Trash.")
 	case errors.Is(err, errNotConfigured):
 		writeError(writer, http.StatusServiceUnavailable, "service_unavailable", "The service is not configured.")
 	case errors.Is(err, errProviderAuthorization):

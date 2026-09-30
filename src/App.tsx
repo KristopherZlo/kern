@@ -1119,7 +1119,7 @@ export default function App() {
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedConversationIDs, setSelectedConversationIDs] = useState<Set<string>>(() => new Set())
-  const [bulkAction, setBulkAction] = useState<'read' | 'unread' | 'folder-read' | null>(null)
+  const [bulkAction, setBulkAction] = useState<'read' | 'unread' | 'trash' | 'folder-read' | null>(null)
   const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
   const [composerDetailsOpen, setComposerDetailsOpen] = useState(false)
   const [formattingOpen, setFormattingOpen] = useState(false)
@@ -1812,7 +1812,7 @@ export default function App() {
     setRowMenu({
       conversationId,
       left: Math.max(8, Math.min(bounds.right - 170, window.innerWidth - 178)),
-      top: Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 150)),
+      top: Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 190)),
     })
   }
 
@@ -1893,6 +1893,41 @@ export default function App() {
     message: 'Every unread message in this folder will be marked as read, including messages that are not loaded yet. The previous unread selection cannot be restored.',
     confirmLabel: 'Mark all as read',
     action: markFolderRead,
+  })
+
+  const trashConversations = async (ids: string[]) => {
+    if (ids.length === 0 || bulkAction) return
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Moving messages to Trash needs a connection. Nothing was deleted.')
+      return
+    }
+    setBulkAction('trash')
+    try {
+      await mailApi.trashConversations(ids)
+      const selected = new Set(ids)
+      setConversations(items => items.filter(conversation => !selected.has(conversation.id)))
+      setSelectedConversationIDs(new Set())
+      setSelectionMode(false)
+      if (selected.has(activeIdRef.current)) {
+        closedConversationIDRef.current = activeIdRef.current
+        activeIdRef.current = ''
+        setActiveId('')
+        setMobilePane('list')
+      }
+      setSyncError(null)
+      await mailboxQuery.refetch()
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setBulkAction(null)
+    }
+  }
+
+  const requestTrashConversations = (ids: string[]) => setConfirmation({
+    title: `Move ${ids.length === 1 ? 'this conversation' : `${ids.length} conversations`} to Trash?`,
+    message: 'Every message in the selected conversations will move to Gmail Trash. You can restore them from Trash in Gmail.',
+    confirmLabel: 'Move to Trash',
+    action: () => trashConversations(ids),
   })
 
   const loadOlderMessages = async () => {
@@ -3017,6 +3052,7 @@ export default function App() {
                 <strong>{selectedConversationIDs.size} selected</strong>
                 <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as read" aria-label="Mark selected as read" onClick={() => void setSelectedReadState('read')}>{bulkAction === 'read' ? <LoaderCircle className="translation-spinner" size={16} /> : <MailCheck size={16} />}</button>
                 <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as unread" aria-label="Mark selected as unread" onClick={() => void setSelectedReadState('unread')}><Mail size={16} /></button>
+                <button className="bulk-delete" type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Move selected to Trash" aria-label="Move selected to Trash" onClick={() => requestTrashConversations([...selectedConversationIDs])}>{bulkAction === 'trash' ? <LoaderCircle className="translation-spinner" size={16} /> : <Trash2 size={16} />}</button>
               </div>
             : <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
                 <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
@@ -3100,6 +3136,7 @@ export default function App() {
           <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { archived: !rowMenuConversation.archived }); setRowMenu(null) }}>{rowMenuConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{rowMenuConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
           <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { muted: !rowMenuConversation.muted }); setRowMenu(null) }}>{rowMenuConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{rowMenuConversation.muted ? 'Unmute' : 'Mute notifications'}</span></button>
           <button role="menuitem" type="button" onClick={() => { toggleSpam(rowMenuConversation.id); setRowMenu(null) }}><ShieldAlert size={16} /><span>{rowMenuConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+          <button className="danger-menu-item" role="menuitem" type="button" onClick={() => { requestTrashConversations([rowMenuConversation.id]); setRowMenu(null) }}><Trash2 size={16} /><span>Move to Trash</span></button>
         </div>
       </>, document.body)}
 
@@ -3119,6 +3156,7 @@ export default function App() {
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { muted: !activeConversation.muted }); setConversationMenuOpen(false) }}>{activeConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{activeConversation.muted ? 'Unmute notifications' : 'Mute notifications'}</span></button>
               <button type="button" onClick={() => { toggleSpam(activeConversation.id); setConversationMenuOpen(false) }}><ShieldAlert size={16} /><span>{activeConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
+              <button className="danger-menu-item" type="button" onClick={() => { requestTrashConversations([activeConversation.id]); setConversationMenuOpen(false) }}><Trash2 size={16} /><span>Move to Trash</span></button>
             </div>}
           </div>
         </header>

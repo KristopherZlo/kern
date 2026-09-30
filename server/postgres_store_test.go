@@ -340,6 +340,22 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreHidesTrashedConversations(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	if err := fixture.store.TrashConversations(t.Context(), fixture.userID, []string{fixture.conversationID}); err != nil {
+		t.Fatal(err)
+	}
+	conversations, err := fixture.store.Conversations(t.Context(), fixture.userID, "everything", "all", "")
+	if err != nil || len(conversations) != 0 {
+		t.Fatalf("visible conversations are %#v, error is %v", conversations, err)
+	}
+	var trashed int
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+		WHERE t.conversation_id = $1 AND 'TRASH' = ANY(m.provider_labels)`, fixture.conversationID).Scan(&trashed); err != nil || trashed != 2 {
+		t.Fatalf("trashed message count is %d, error is %v", trashed, err)
+	}
+}
+
 func TestPostgresAccountLifecyclePreservesSharedConversation(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	ctx := t.Context()

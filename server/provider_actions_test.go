@@ -66,12 +66,17 @@ func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 	if err := actions.PatchConversation(t.Context(), fixture.userID, fixture.conversationID, ConversationPatch{Spam: &spam}); err != nil {
 		t.Fatal(err)
 	}
-	if len(provider.modifications) != 3 {
+	if err := actions.TrashConversations(t.Context(), fixture.userID, []string{fixture.conversationID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(provider.modifications) != 4 {
 		t.Fatalf("provider modifications are %#v", provider.modifications)
 	}
 	if len(provider.modifications[0].messages) != 2 || !containsString(provider.modifications[0].remove, "UNREAD") ||
 		!containsString(provider.modifications[1].remove, "INBOX") ||
-		!containsString(provider.modifications[2].add, "SPAM") || !containsString(provider.modifications[2].remove, "INBOX") {
+		!containsString(provider.modifications[2].add, "SPAM") || !containsString(provider.modifications[2].remove, "INBOX") ||
+		!containsString(provider.modifications[3].add, "TRASH") || !containsString(provider.modifications[3].remove, "INBOX") ||
+		!containsString(provider.modifications[3].remove, "SPAM") {
 		t.Fatalf("provider modifications are %#v", provider.modifications)
 	}
 }
