@@ -1168,6 +1168,10 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
+	undoWindow, err := outgoingUndoWindow(outgoing.SendDelaySeconds)
+	if err != nil {
+		return OutgoingResult{}, err
+	}
 	if outgoing.SubmissionID == "" {
 		outgoing.SubmissionID = newID("submission")
 	}
@@ -1266,7 +1270,7 @@ func (s *PostgresStore) CreateOutgoing(ctx context.Context, userID string, outgo
 	if err := transaction.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
 		return OutgoingResult{}, fmt.Errorf("get outgoing time: %w", err)
 	}
-	sendAt := now.Add(outboxUndoWindow)
+	sendAt := now.Add(undoWindow)
 	var messageID string
 	if err := transaction.QueryRow(ctx, `INSERT INTO messages (
 		thread_id, mail_account_id, sender_address, recipient_addresses, cc_addresses, bcc_addresses, subject, text_body, sanitized_html, sent_at, received_at,

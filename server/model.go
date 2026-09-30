@@ -125,20 +125,21 @@ type Draft struct {
 }
 
 type OutgoingMessage struct {
-	SubmissionID    string      `json:"submissionId,omitempty"`
-	DraftRevision   string      `json:"draftRevision,omitempty"`
-	StandaloneDraft bool        `json:"standaloneDraft,omitempty"`
-	ConversationID  string      `json:"conversationId,omitempty"`
-	ThreadID        string      `json:"threadId,omitempty"`
-	ReplyToID       string      `json:"replyToMessageId,omitempty"`
-	AccountID       string      `json:"accountId"`
-	Recipients      []Recipient `json:"recipients"`
-	CC              []Recipient `json:"cc,omitempty"`
-	BCC             []Recipient `json:"bcc,omitempty"`
-	Subject         string      `json:"subject"`
-	Body            string      `json:"body"`
-	HTML            string      `json:"html,omitempty"`
-	AttachmentIDs   []string    `json:"attachmentIds,omitempty"`
+	SubmissionID     string      `json:"submissionId,omitempty"`
+	DraftRevision    string      `json:"draftRevision,omitempty"`
+	StandaloneDraft  bool        `json:"standaloneDraft,omitempty"`
+	ConversationID   string      `json:"conversationId,omitempty"`
+	ThreadID         string      `json:"threadId,omitempty"`
+	ReplyToID        string      `json:"replyToMessageId,omitempty"`
+	AccountID        string      `json:"accountId"`
+	Recipients       []Recipient `json:"recipients"`
+	CC               []Recipient `json:"cc,omitempty"`
+	BCC              []Recipient `json:"bcc,omitempty"`
+	Subject          string      `json:"subject"`
+	Body             string      `json:"body"`
+	HTML             string      `json:"html,omitempty"`
+	AttachmentIDs    []string    `json:"attachmentIds,omitempty"`
+	SendDelaySeconds int         `json:"sendDelaySeconds,omitempty"`
 }
 
 type OutgoingResult struct {

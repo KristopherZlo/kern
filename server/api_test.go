@@ -434,6 +434,26 @@ func TestOutgoingMessageRejectsDuplicateCopyRecipient(t *testing.T) {
 	}
 }
 
+func TestOutgoingMessageUsesValidatedUndoWindow(t *testing.T) {
+	store := NewMemoryStore()
+	message := OutgoingMessage{
+		AccountID: "gmail", Subject: "Status report", Body: "The report is ready.",
+		Recipients: []Recipient{{Address: "alex@example.com"}}, SendDelaySeconds: 30,
+	}
+	result, err := store.CreateOutgoing(context.Background(), developmentUserID, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SendAt.Sub(result.QueuedAt) != 30*time.Second {
+		t.Fatalf("undo window is %s", result.SendAt.Sub(result.QueuedAt))
+	}
+	message.SubmissionID = "different-submission"
+	message.SendDelaySeconds = 12
+	if _, err := store.CreateOutgoing(context.Background(), developmentUserID, message); !errors.Is(err, errInvalid) {
+		t.Fatalf("invalid undo window error is %v", err)
+	}
+}
+
 func TestOutgoingMessageReusesKnownConversation(t *testing.T) {
 	store := NewMemoryStore()
 	result, err := store.CreateOutgoing(context.Background(), developmentUserID, OutgoingMessage{

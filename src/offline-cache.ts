@@ -203,6 +203,15 @@ export const clearOfflineData = async () => {
   })
 }
 
+export const clearReadingCache = async () => {
+  if (!('indexedDB' in window)) return
+  const database = await openDatabase()
+  const transaction = database.transaction(['mailboxes', 'conversations'], 'readwrite')
+  transaction.objectStore('mailboxes').clear()
+  transaction.objectStore('conversations').clear()
+  await transactionDone(transaction)
+}
+
 export const clearOfflineAccount = async (owner: string, accountId: string) => {
   const database = await openDatabase()
   const transaction = database.transaction(['mailboxes', 'conversations', 'drafts'], 'readwrite')

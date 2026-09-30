@@ -28,6 +28,16 @@ var (
 
 const outboxUndoWindow = 10 * time.Second
 
+func outgoingUndoWindow(seconds int) (time.Duration, error) {
+	if seconds == 0 {
+		return outboxUndoWindow, nil
+	}
+	if seconds != 5 && seconds != 10 && seconds != 30 && seconds != 60 {
+		return 0, errInvalid
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
 const (
 	maxOutgoingAttachments    = 10
 	maxOutgoingAttachmentSize = 18 << 20
@@ -760,6 +770,10 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 	if !validHeaderValue(outgoing.Subject) || len(outgoing.Subject) > 998 || outgoing.Body == "" || len(outgoing.Body) > 1_000_000 || len(outgoing.HTML) > 1_000_000 || !validEnvelope(outgoing.Recipients, outgoing.CC, outgoing.BCC) {
 		return OutgoingResult{}, errInvalid
 	}
+	undoWindow, err := outgoingUndoWindow(outgoing.SendDelaySeconds)
+	if err != nil {
+		return OutgoingResult{}, err
+	}
 	if outgoing.SubmissionID == "" {
 		outgoing.SubmissionID = newID("submission")
 	}
@@ -783,7 +797,7 @@ func (s *MemoryStore) CreateOutgoing(_ context.Context, userID string, outgoing 
 		return OutgoingResult{}, err
 	}
 	now := time.Now().UTC()
-	sendAt := now.Add(outboxUndoWindow)
+	sendAt := now.Add(undoWindow)
 	outboxID := newID("outbox")
 	message := Message{
 		ID: newID("message"), ThreadID: outgoing.ThreadID, Sender: "you", Author: "You",

@@ -11,6 +11,7 @@ import {
   queuedDrafts,
   finishQueuedDraft,
   clearOfflineData,
+  clearReadingCache,
   clearOfflineAccount as clearCachedAccount,
 } from './offline-cache'
 
@@ -149,6 +150,7 @@ export type OutgoingInput = {
   body: string
   html?: string
   attachmentIds?: string[]
+  sendDelaySeconds?: number
 }
 
 export type OutgoingResult = {
@@ -365,6 +367,10 @@ export const mailApi = {
     localStorage.removeItem(cachedOwnerKey)
     draftRevisions.clear()
     return clearOfflineData()
+  },
+
+  clearReadingCache() {
+    return clearReadingCache()
   },
 
   async clearOfflineAccount(id: string) {

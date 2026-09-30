@@ -187,10 +187,13 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; historyComplete?: boolean; avatarURL?: string; letter: string; color: string }
 type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
-type SettingsSection = 'appearance' | 'accounts' | 'folders' | 'notifications' | 'application' | 'security'
+type SettingsSection = 'appearance' | 'accounts' | 'composer' | 'folders' | 'notifications' | 'language' | 'application' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
 type DensityPreference = 'compact' | 'comfortable'
 type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
+type ReplyPreference = 'reply' | 'reply-all'
+type SendDelayPreference = '5' | '10' | '30' | '60'
+type RemoteImagePreference = 'ask' | 'always'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
 type MessageTranslation = { status: 'loading' | 'translated'; text?: string }
@@ -919,13 +922,14 @@ const splitHTMLMessage = (source: string): MessageSections => {
   return { main: [], quoted: [], signature: [], mainHTML: document.body.innerHTML, quotedHTML, signatureHTML }
 }
 
-function MessageContent({ message }: { message: MailMessage }) {
-  const [loadRemote, setLoadRemote] = useState(false)
+function MessageContent({ message, loadRemoteByDefault }: { message: MailMessage; loadRemoteByDefault: boolean }) {
+  const [loadRemote, setLoadRemote] = useState(loadRemoteByDefault)
   const [imageFailed, setImageFailed] = useState(false)
   const [imageAttempt, setImageAttempt] = useState(0)
   const contentRef = useRef<HTMLDivElement>(null)
   const sections = useMemo(() => message.html ? splitHTMLMessage(message.html) : splitPlainMessage(message.body), [message.body, message.html])
   const blockedImages = useMemo(() => remoteImageCount(message.html), [message.html])
+  useEffect(() => setLoadRemote(loadRemoteByDefault), [loadRemoteByDefault])
   const richPart = (html: string) => <div key={imageAttempt} className="message-html" onClick={openRichLink}
     onErrorCapture={event => { if (event.target instanceof HTMLImageElement) { event.target.hidden = true; setImageFailed(true) } }}
     dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? [], loadRemote) }} />
@@ -1074,6 +1078,9 @@ export default function App() {
   const [messageTranslations, setMessageTranslations] = useState<Record<string, MessageTranslation>>({})
   const [visibleTranslationTargets, setVisibleTranslationTargets] = useState<Record<string, string>>({})
   const [translationTarget, setTranslationTarget] = useState(() => readPreference('kern-translation-target', supportedTranslationLanguages, browserTranslationTarget()))
+  const [defaultReplyAction, setDefaultReplyAction] = useState<ReplyPreference>(() => readPreference('kern-default-reply', ['reply', 'reply-all'], 'reply'))
+  const [sendDelay, setSendDelay] = useState<SendDelayPreference>(() => readPreference('kern-send-delay', ['5', '10', '30', '60'], '10'))
+  const [remoteImagePreference, setRemoteImagePreference] = useState<RemoteImagePreference>(() => readPreference('kern-remote-images', ['ask', 'always'], 'ask'))
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [topicSpotlightOpen, setTopicSpotlightOpen] = useState(false)
@@ -1138,6 +1145,7 @@ export default function App() {
   const [showConversationPreviews, setShowConversationPreviews] = useState(() => readPreference('kern-previews', ['show', 'hide'], 'show') === 'show')
   const [accountAction, setAccountAction] = useState<string | null>(null)
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null)
   const [pushStatus, setPushStatus] = useState<PushStatus>('checking')
   const [pushAction, setPushAction] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
@@ -1348,6 +1356,9 @@ export default function App() {
   useEffect(() => storePreference('kern-density', densityPreference), [densityPreference])
   useEffect(() => storePreference('kern-previews', showConversationPreviews ? 'show' : 'hide'), [showConversationPreviews])
   useEffect(() => storePreference('kern-translation-target', translationTarget), [translationTarget])
+  useEffect(() => storePreference('kern-default-reply', defaultReplyAction), [defaultReplyAction])
+  useEffect(() => storePreference('kern-send-delay', sendDelay), [sendDelay])
+  useEffect(() => storePreference('kern-remote-images', remoteImagePreference), [remoteImagePreference])
 
   useEffect(() => {
     const ready = (event: Event) => {
@@ -2186,7 +2197,7 @@ export default function App() {
 
   const removeRecipient = (address: string) => setNewMail(draft => ({ ...draft, recipients: draft.recipients.filter(recipient => recipient.address !== address) }))
 
-  const startReply = (message: MailMessage, mode: 'reply' | 'reply-all') => {
+  const startReply = (message: MailMessage, mode: ReplyPreference = defaultReplyAction) => {
     setActiveTopic(messageTopicID(message))
     setReplyTargetId(message.id)
     setNewTopic(false)
@@ -2438,12 +2449,13 @@ export default function App() {
             body: review.draft,
             html: review.message.html,
             attachmentIds: review.attachments.flatMap(attachment => attachment.id ? [attachment.id] : []),
+            sendDelaySeconds: Number(sendDelay),
           })
         : {
             conversationId: review.conversationId,
             outboxId: undefined,
             queuedAt: new Date(requestStartedAt).toISOString(),
-            sendAt: new Date(requestStartedAt + 10_000).toISOString(),
+            sendAt: new Date(requestStartedAt + Number(sendDelay) * 1_000).toISOString(),
             message: undefined,
           }
       const queuedMessage = result.message ? mapApiMessage(result.message) : review.message
@@ -2880,6 +2892,19 @@ export default function App() {
     }
   }
 
+  const clearCachedMail = async () => {
+    setAccountAction('clear-cache')
+    setSettingsNotice(null)
+    try {
+      await mailApi.clearReadingCache()
+      setSettingsNotice('Saved mailbox and conversation copies were removed. Drafts were kept.')
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : 'The reading cache could not be cleared.')
+    } finally {
+      setAccountAction(null)
+    }
+  }
+
   const revokeDeviceSession = async (id: string, current = false) => {
     setSessionAction(id)
     setAccountNotice(null)
@@ -3256,7 +3281,7 @@ export default function App() {
                           {supportedTranslationLanguages.map(language => <option value={language} key={language}>{translationTargetName(language)}</option>)}
                         </select>}
                         {message.sender === 'them' && <button className={`translate-button${visibleTranslation?.status === 'translated' ? ' active' : ''}`} type="button" disabled={currentTranslation?.status === 'loading'} aria-pressed={visibleTranslation?.status === 'translated'} title={visibleTranslation?.status === 'translated' ? 'Show original message' : `Translate to ${translationTargetName(translationTarget)}`} aria-label={visibleTranslation?.status === 'translated' ? 'Show original message' : `Translate message to ${translationTargetName(translationTarget)}`} onClick={() => translateMessage(message)}>{currentTranslation?.status === 'loading' ? <LoaderCircle className="translation-spinner" size={17} /> : <Languages size={16} />}</button>}
-                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" aria-label={`Reply to ${message.author}`} onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
+                        {message.sender === 'them' && <button className="reply-shortcut" type="button" title={defaultReplyAction === 'reply-all' ? 'Reply all' : 'Reply'} aria-label={`${defaultReplyAction === 'reply-all' ? 'Reply all' : 'Reply'} to ${message.author}`} onClick={() => startReply(message)}>{defaultReplyAction === 'reply-all' ? <ReplyAll size={16} /> : <Reply size={16} />}</button>}
                         <IconButton label={metadataId === message.id ? 'Hide message details' : 'Show message details'} active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Info size={17} /></IconButton>
                       </div>
                     </div>
@@ -3288,7 +3313,7 @@ export default function App() {
                     <div className="message-body">
                       {visibleTranslation?.status === 'translated'
                         ? <div className="message-content translated-message" lang={visibleTranslationTarget}>{visibleTranslation.text}</div>
-                        : <MessageContent message={message} />}
+                        : <MessageContent message={message} loadRemoteByDefault={remoteImagePreference === 'always'} />}
                       {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                   </article>
@@ -3438,8 +3463,10 @@ export default function App() {
               <nav className="settings-nav" aria-label="Settings sections">
                 <button className={settingsSection === 'appearance' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('appearance')}><Settings size={16} /> Appearance</button>
                 <button className={settingsSection === 'accounts' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('accounts')}><AtSign size={16} /> Accounts</button>
+                <button className={settingsSection === 'composer' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('composer')}><Send size={16} /> Composer</button>
                 <button className={settingsSection === 'folders' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('folders')}><Folder size={16} /> Folders</button>
                 <button className={settingsSection === 'notifications' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('notifications')}><Bell size={16} /> Notifications</button>
+                <button className={settingsSection === 'language' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('language')}><Languages size={16} /> Language</button>
                 <button className={settingsSection === 'application' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('application')}><Download size={16} /> Application</button>
                 <button className={settingsSection === 'security' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('security')}><ShieldAlert size={16} /> Privacy</button>
               </nav>
@@ -3488,6 +3515,16 @@ export default function App() {
                   {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
                 </section>}
 
+                {settingsSection === 'composer' && <section className="settings-section">
+                  <header><h3>Writing and sending</h3><p>Choose how reply shortcuts work and how long Kern keeps a message available to undo.</p></header>
+                  <div className="settings-preference"><span>Default reply action</span><div className="settings-choice" role="group" aria-label="Default reply action">
+                    {(['reply', 'reply-all'] as ReplyPreference[]).map(action => <button className={defaultReplyAction === action ? 'selected' : ''} type="button" aria-pressed={defaultReplyAction === action} key={action} onClick={() => setDefaultReplyAction(action)}>{action === 'reply' ? 'Reply' : 'Reply all'}</button>)}
+                  </div></div>
+                  <div className="settings-preference"><span>Undo send</span><div className="settings-choice" role="group" aria-label="Undo send delay">
+                    {(['5', '10', '30', '60'] as SendDelayPreference[]).map(seconds => <button className={sendDelay === seconds ? 'selected' : ''} type="button" aria-pressed={sendDelay === seconds} key={seconds} onClick={() => setSendDelay(seconds)}>{seconds}s</button>)}
+                  </div></div>
+                </section>}
+
                 {settingsSection === 'folders' && <section className="settings-section">
                   <header><h3>Folders</h3><p>Create folders and change the automatic rules that organize conversations.</p></header>
                   <div className="settings-preference"><span>{customFolders.length} custom {customFolders.length === 1 ? 'folder' : 'folders'}</span><button className="secondary-button" type="button" onClick={() => { setAccountSettingsOpen(false); openFolderManager('settings') }}><Folder size={15} /> Manage folders</button></div>
@@ -3507,6 +3544,11 @@ export default function App() {
                   {pushStatus === 'unavailable' && <p className="settings-note">Notifications are not configured on this server. Mail still updates while Kern is open.</p>}
                 </section>}
 
+                {settingsSection === 'language' && <section className="settings-section">
+                  <header><h3>Language</h3><p>Choose the language used when you translate a message.</p></header>
+                  <div className="settings-preference"><span>Default translation</span><CustomSelect className="accent-select" label="Default translation language" value={translationTarget} options={supportedTranslationLanguages.map(language => ({ value: language, label: translationTargetName(language) }))} onChange={changeTranslationTarget} /></div>
+                </section>}
+
                 {settingsSection === 'application' && <section className="settings-section">
                   <header><h3>Application</h3><p>Install Kern in its own window with an app icon and desktop notifications.</p></header>
                   <div className="settings-preference"><span>Desktop app</span>{appInstalled
@@ -3518,7 +3560,12 @@ export default function App() {
 
                 {settingsSection === 'security' && <>
                   <section className="settings-section">
-                    <header><h3>Privacy</h3><p>Remote images are blocked. You can load them for each message while reading.</p></header>
+                    <header><h3>Privacy and storage</h3><p>Control external message content and mail copies stored on this device.</p></header>
+                    <div className="settings-preference"><span>External images</span><div className="settings-choice" role="group" aria-label="External images">
+                      {(['ask', 'always'] as RemoteImagePreference[]).map(preference => <button className={remoteImagePreference === preference ? 'selected' : ''} type="button" aria-pressed={remoteImagePreference === preference} key={preference} onClick={() => setRemoteImagePreference(preference)}>{preference === 'ask' ? 'Ask first' : 'Always load'}</button>)}
+                    </div></div>
+                    <div className="settings-preference"><span>Reading cache</span><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => void clearCachedMail()}>{accountAction === 'clear-cache' ? 'Clearing…' : 'Clear saved mail'}</button></div>
+                    {settingsNotice && <p className="account-notice" role="status">{settingsNotice}</p>}
                   </section>
                   <section className="settings-section">
                     <header><h3>Active sessions</h3><p>Sign out a device that you no longer use.</p></header>
