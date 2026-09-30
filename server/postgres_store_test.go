@@ -314,6 +314,9 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	if err != nil || found.ID != credentials.Session.ID {
 		t.Fatalf("found session is %#v, error is %v", found, err)
 	}
+	if active, err := sessionManager.IsActive(ctx, fixture.userID, found.ID); err != nil || !active {
+		t.Fatalf("active session is %v, error is %v", active, err)
+	}
 	sessions, err := sessionManager.List(ctx, fixture.userID, found.ID)
 	if err != nil || len(sessions) != 1 || !sessions[0].Current {
 		t.Fatalf("sessions are %#v, error is %v", sessions, err)
@@ -323,6 +326,9 @@ func TestPostgresStoreMailFlow(t *testing.T) {
 	}
 	if _, err := sessionManager.Find(ctx, credentials.Token); !errors.Is(err, errNotFound) {
 		t.Fatalf("revoked session error is %v", err)
+	}
+	if active, err := sessionManager.IsActive(ctx, fixture.userID, found.ID); err != nil || active {
+		t.Fatalf("revoked session is active: %v, error is %v", active, err)
 	}
 }
 

@@ -40,11 +40,15 @@ type APIOptions struct {
 	TriggerOutbox        func()
 	ProviderActions      *ProviderActions
 	PushSubscriptions    PushSubscriptions
+	eventKeepAlive       time.Duration
 }
 
 type sessionContextKey struct{}
 
 func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options APIOptions, logger *slog.Logger) http.Handler {
+	if options.eventKeepAlive <= 0 {
+		options.eventKeepAlive = 25 * time.Second
+	}
 	api := &API{store: store, sessions: sessions, google: google, options: options, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
@@ -740,19 +744,34 @@ func (api *API) events(writer http.ResponseWriter, request *http.Request) {
 	writer.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(writer, ": connected\n\n")
 	flusher.Flush()
-	events, unsubscribe := api.store.Subscribe(requestSession(request).UserID)
+	session := requestSession(request)
+	events, unsubscribe := api.store.Subscribe(session.UserID)
 	defer unsubscribe()
-	keepAlive := time.NewTicker(25 * time.Second)
+	keepAlive := time.NewTicker(api.options.eventKeepAlive)
 	defer keepAlive.Stop()
+	sessionActive := func() bool {
+		active, err := api.sessions.IsActive(request.Context(), session.UserID, session.ID)
+		if err != nil {
+			api.logger.Warn("live session check failed", "error", err)
+			return false
+		}
+		return active
+	}
 	for {
 		select {
 		case <-request.Context().Done():
 			return
 		case event := <-events:
+			if !sessionActive() {
+				return
+			}
 			data, _ := json.Marshal(event)
 			_, _ = fmt.Fprintf(writer, "event: change\ndata: %s\n\n", data)
 			flusher.Flush()
 		case <-keepAlive.C:
+			if !sessionActive() {
+				return
+			}
 			_, _ = fmt.Fprint(writer, ": keep-alive\n\n")
 			flusher.Flush()
 		}

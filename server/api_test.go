@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func newTestAPI(t *testing.T) (http.Handler, *SessionManager, SessionCredentials) {
@@ -39,6 +41,17 @@ type testPushSubscriptions struct {
 	deleted       string
 	userID        string
 	sessionID     string
+}
+
+type flushRecorder struct {
+	*httptest.ResponseRecorder
+	flushed chan struct{}
+	once    sync.Once
+}
+
+func (writer *flushRecorder) Flush() {
+	writer.ResponseRecorder.Flush()
+	writer.once.Do(func() { close(writer.flushed) })
 }
 
 func (subscriptions *testPushSubscriptions) Configuration() PushConfiguration {
@@ -701,6 +714,36 @@ func TestRevokedSessionCannotAccessMail(t *testing.T) {
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestRevokedSessionEndsEventStream(t *testing.T) {
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(t.Context(), developmentUserID, "Event browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{eventKeepAlive: 10 * time.Millisecond}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+	authenticateTestRequest(request, credentials, false)
+	response := &flushRecorder{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		server.ServeHTTP(response, request)
+		close(done)
+	}()
+	select {
+	case <-response.flushed:
+	case <-time.After(time.Second):
+		t.Fatal("event stream did not start")
+	}
+	if err := sessions.Revoke(t.Context(), developmentUserID, credentials.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("event stream stayed open after session revocation")
 	}
 }
 

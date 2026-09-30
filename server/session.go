@@ -107,6 +107,27 @@ func (manager *SessionManager) Find(ctx context.Context, token string) (Session,
 	return session, nil
 }
 
+func (manager *SessionManager) IsActive(ctx context.Context, userID, sessionID string) (bool, error) {
+	if manager.pool == nil {
+		manager.mu.RLock()
+		defer manager.mu.RUnlock()
+		for _, record := range manager.sessions {
+			if record.UserID == userID && record.ID == sessionID && record.ExpiresAt.After(time.Now()) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	var active bool
+	if err := manager.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM device_sessions
+		WHERE user_id = $1 AND id::text = $2 AND revoked_at IS NULL AND expires_at > now()
+	)`, userID, sessionID).Scan(&active); err != nil {
+		return false, fmt.Errorf("check session: %w", err)
+	}
+	return active, nil
+}
+
 func (manager *SessionManager) List(ctx context.Context, userID, currentID string) ([]Session, error) {
 	if manager.pool == nil {
 		manager.mu.RLock()
