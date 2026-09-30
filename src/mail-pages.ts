@@ -32,6 +32,9 @@ export function automaticReadMessageIDs(messageIDs: string[], manualUnreadMessag
 
 export const autoReadDelayMilliseconds = (delay: string): number | null => delay === 'off' ? null : Number(delay) * 1_000
 
+export const scrollAnimationDuration = (distance: number, reducedMotion = false): number =>
+  reducedMotion || distance === 0 ? 0 : Math.min(900, Math.max(120, Math.abs(distance) / 2))
+
 export function isEmailFillerText(value: string): boolean {
   return /[\u00ad\u034f\u200b-\u200d\u2060\ufeff]/u.test(value)
     && !/[^\s\u00ad\u034f\u200b-\u200d\u2060\ufeff]/u.test(value)

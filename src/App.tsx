@@ -67,7 +67,7 @@ import {
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, ConversationOrder, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic, resolveTopicSelection } from './thread-topics'
-import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
+import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, scrollAnimationDuration, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
 import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateMessageInBrowser, translationErrorMessage, translationTargetName } from './browser-translation'
@@ -228,10 +228,33 @@ const defaultSharedContentWidth = 276
 const minimumSharedContentWidth = 220
 const maximumSharedContentWidth = 520
 const emptyMessageIDs = new Set<string>()
+const scrollAnimations = new WeakMap<HTMLElement, number>()
 const conversationOrderOptions: SelectOption[] = [
   { value: 'newest', label: 'Newest first', detail: 'Latest activity at the top', icon: <ArrowDown size={15} /> },
   { value: 'oldest', label: 'Oldest first', detail: 'Earliest activity at the top', icon: <ArrowUp size={15} /> },
 ]
+
+const animateScroll = (element: HTMLElement, requestedTop: number) => {
+  const previous = scrollAnimations.get(element)
+  if (previous !== undefined) window.cancelAnimationFrame(previous)
+  const top = Math.max(0, Math.min(requestedTop, element.scrollHeight - element.clientHeight))
+  const start = element.scrollTop
+  const distance = top - start
+  const duration = scrollAnimationDuration(distance, window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  if (duration === 0) {
+    element.scrollTop = top
+    scrollAnimations.delete(element)
+    return
+  }
+  const startedAt = window.performance.now()
+  const step = (now: number) => {
+    const progress = Math.min(1, (now - startedAt) / duration)
+    element.scrollTop = start + distance * (1 - (1 - progress) ** 3)
+    if (progress < 1) scrollAnimations.set(element, window.requestAnimationFrame(step))
+    else scrollAnimations.delete(element)
+  }
+  scrollAnimations.set(element, window.requestAnimationFrame(step))
+}
 
 const readConversationListWidth = () => {
   try {
@@ -1082,7 +1105,7 @@ export default function App() {
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
   const [conversationOrder, setConversationOrder] = useState<ConversationOrder>(() => readPreference('kern-conversation-order', ['newest', 'oldest'], 'newest'))
   const [activeId, setActiveId] = useState(initialConversationID)
-  const [activeTopic, setActiveTopic] = useState(messageTopicID(seedConversations[0]?.messages.at(-1)))
+  const [activeTopic, setActiveTopic] = useState('all')
   const [replyTargetId, setReplyTargetId] = useState<string | null>(seedConversations[0]?.messages.at(-1)?.id ?? null)
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const [messageTranslations, setMessageTranslations] = useState<Record<string, MessageTranslation>>({})
@@ -1502,7 +1525,7 @@ export default function App() {
         setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
         if (selected.id !== activeId) {
           const unreadView = activeFolder === 'unread'
-          setActiveTopic(unreadView ? 'unread' : messageTopicID(selected.messages.at(-1)))
+          setActiveTopic(unreadView ? 'unread' : selected.draftThread ? `thread:${selected.draftThread}` : 'all')
           setRetainedUnreadMessages({ conversationId: unreadView ? selected.id : '', ids: new Set(unreadView ? unreadInboundMessageIDs(selected.messages) : []) })
         }
       }
@@ -1642,7 +1665,8 @@ export default function App() {
       return { id: topic.id, subject: topic.subject, count: messages.length, latest: messages.at(-1)?.date ?? '', kind: 'topic' as const }
     }),
   ], [activeConversation.messages, retainedUnreadIDs, topics])
-  const activeTopicLabel = topicOptions.find(topic => topic.id === activeTopic)?.subject ?? 'All messages'
+  const selectedTopic = topicOptions.some(topic => topic.id === activeTopic) ? activeTopic : 'all'
+  const activeTopicLabel = topicOptions.find(topic => topic.id === selectedTopic)?.subject ?? 'All messages'
   const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
   const recipientSuggestions = useMemo(() => {
     const query = newMail.recipientQuery.trim().toLowerCase()
@@ -1677,7 +1701,7 @@ export default function App() {
   const folderIsLoading = mailboxQuery.isPlaceholderData && mailboxQuery.isFetching
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
-  const topicMessages = messagesForTopic(activeConversation.messages, activeTopic, retainedUnreadIDs)
+  const topicMessages = messagesForTopic(activeConversation.messages, selectedTopic, retainedUnreadIDs)
   const normalizedConversationSearch = conversationSearch.trim().toLowerCase()
   const visibleMessages = conversationSearchOpen
     ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
@@ -1700,10 +1724,7 @@ export default function App() {
     const history = messageHistoryRef.current
     const latest = latestMessageID ? document.getElementById(`message-${latestMessageID}`) : null
     if (!history || !latest || !history.contains(latest)) return
-    history.scrollTo({
-      top: history.scrollTop + latest.getBoundingClientRect().top - history.getBoundingClientRect().top - 20,
-      behavior: 'smooth',
-    })
+    animateScroll(history, history.scrollTop + latest.getBoundingClientRect().top - history.getBoundingClientRect().top - 20)
   }
 
   useEffect(() => {
@@ -1779,7 +1800,7 @@ export default function App() {
     composerConversationRef.current = id
     setActiveId(id)
     const unreadView = activeFolder === 'unread' && !searchResult
-    setActiveTopic(unreadView ? 'unread' : conversation.draftThread ? `thread:${conversation.draftThread}` : messageTopicID(conversation.messages.at(-1)))
+    setActiveTopic(unreadView ? 'unread' : conversation.draftThread ? `thread:${conversation.draftThread}` : 'all')
     setRetainedUnreadMessages({ conversationId: unreadView ? id : '', ids: new Set(unreadView ? unreadInboundMessageIDs(conversation.messages) : []) })
     setReplyTargetId(conversation.messages.at(-1)?.id ?? null)
     setComposerText(conversation.draft ?? '')
@@ -1815,7 +1836,9 @@ export default function App() {
     messageHighlightTimer.current = window.setTimeout(() => setHighlightedMessageId(null), 1500)
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       const message = document.getElementById(`message-${messageId}`)
-      message?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      const history = messageHistoryRef.current
+      if (message && history?.contains(message)) animateScroll(history,
+        history.scrollTop + message.getBoundingClientRect().top - history.getBoundingClientRect().top - (history.clientHeight - message.clientHeight) / 2)
       message?.focus({ preventScroll: true })
     }))
   }
@@ -3326,7 +3349,7 @@ export default function App() {
             {visibleMessages.length === 0 && <div className="empty-state conversation-search-empty"><Search size={22} /><strong>No matching messages</strong><span>Try a different word or search all topics.</span></div>}
             {visibleMessages.map((message, index) => {
               const previous = visibleMessages[index - 1]
-              const showTopic = (activeTopic === 'all' || conversationSearchOpen) && messageTopicID(previous) !== messageTopicID(message)
+              const showTopic = (selectedTopic === 'all' || conversationSearchOpen) && messageTopicID(previous) !== messageTopicID(message)
               const visibleTranslationTarget = visibleTranslationTargets[message.id]
               const visibleTranslation = visibleTranslationTarget ? messageTranslations[translationKey(message.id, visibleTranslationTarget)] : undefined
               const currentTranslation = messageTranslations[translationKey(message.id, translationTarget)]
@@ -3898,7 +3921,7 @@ export default function App() {
           selectConversation(id, result)
           setSearchOpen(false)
         }} />}
-      {topicSpotlightOpen && <TopicSpotlight sender={activeConversation.name} topics={topicOptions} active={activeTopic}
+      {topicSpotlightOpen && <TopicSpotlight sender={activeConversation.name} topics={topicOptions} active={selectedTopic}
         onClose={() => setTopicSpotlightOpen(false)} onSelect={selectTopic} />}
     </main>
   )

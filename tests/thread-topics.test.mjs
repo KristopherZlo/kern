@@ -25,6 +25,7 @@ test('all messages stays selected when a draft belongs to one topic', () => {
   ]
   assert.equal(resolveTopicSelection(messages, 'all', 'one'), 'all')
   assert.equal(resolveTopicSelection(messages, 'thread:missing', 'one'), 'thread:one')
+  assert.equal(resolveTopicSelection(messages, 'thread:missing'), 'all')
 })
 
 test('message views separate unread and kept mail and retain mail read while open', () => {

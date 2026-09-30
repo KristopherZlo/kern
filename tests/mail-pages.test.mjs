@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, unreadDelta, unreadInboundMessageIDs } from '../.tools/tests/mail-pages.js'
+import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, scrollAnimationDuration, unreadDelta, unreadInboundMessageIDs } from '../.tools/tests/mail-pages.js'
 
 test('new pages keep their order and a refreshed item replaces its stale duplicate', () => {
   const recent = { id: 'one', read: true }
@@ -33,6 +33,14 @@ test('automatic read does not override messages manually kept unread', () => {
   assert.deepEqual(automaticReadMessageIDs(['1', '2', '3'], new Set(['2'])), ['1', '3'])
   assert.equal(autoReadDelayMilliseconds('off'), null)
   assert.equal(autoReadDelayMilliseconds('3'), 3_000)
+})
+
+test('message scrolling never animates longer than one second', () => {
+  assert.equal(scrollAnimationDuration(0), 0)
+  assert.equal(scrollAnimationDuration(100), 120)
+  assert.equal(scrollAnimationDuration(100_000), 900)
+  assert.equal(scrollAnimationDuration(-100_000), 900)
+  assert.equal(scrollAnimationDuration(500, true), 0)
 })
 
 test('email preheader filler has no visible text', () => {

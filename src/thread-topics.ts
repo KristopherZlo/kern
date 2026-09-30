@@ -24,5 +24,5 @@ export const messagesForTopic = <T extends TopicMessage>(messages: T[], id: stri
 
 export const resolveTopicSelection = (messages: TopicMessage[], current: string, draftThread?: string): string => {
   if ((specialMessageViews as readonly string[]).includes(current) || messages.some(message => messageTopicID(message) === current)) return current
-  return draftThread ? `thread:${draftThread}` : messageTopicID(messages.at(-1))
+  return draftThread ? `thread:${draftThread}` : 'all'
 }
