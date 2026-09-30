@@ -67,7 +67,7 @@ import { conversationTopics, messageTopicID, messagesForTopic } from './thread-t
 import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
-import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateInBrowser, translationTargetName } from './browser-translation'
+import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateInBrowser, translationErrorMessage, translationTargetName } from './browser-translation'
 
 type AccountId = string
 type FolderId = string
@@ -2202,9 +2202,9 @@ export default function App() {
         setMessageTranslations(current => ({ ...current, [key]: { status: 'translated', text: result.text } }))
         setVisibleTranslationTargets(current => ({ ...current, [message.id]: translationTarget }))
       })
-      .catch(() => {
+      .catch(error => {
         setMessageTranslations(current => { const next = { ...current }; delete next[key]; return next })
-        setSyncError('The message could not be translated on this device.')
+        setSyncError(translationErrorMessage(error))
       })
   }
 

@@ -1,5 +1,6 @@
 type Availability = 'unavailable' | 'downloadable' | 'downloading' | 'available'
-type Detector = { detect: (text: string) => Promise<{ detectedLanguage: string; confidence: number }[]>; destroy?: () => void }
+type Detection = { detectedLanguage: string; confidence: number }
+type Detector = { detect: (text: string) => Promise<Detection[]>; destroy?: () => void }
 type TranslatorInstance = { translate: (text: string) => Promise<string>; destroy?: () => void }
 
 type TranslationWindow = Window & typeof globalThis & {
@@ -33,6 +34,19 @@ export const translationTargetName = (language = browserTranslationTarget()) => 
   }
 }
 
+export const bestDetectedLanguage = (results: Detection[]) =>
+  results.find(result => result.detectedLanguage && result.detectedLanguage !== 'und')?.detectedLanguage
+
+export const translationErrorMessage = (error: unknown) => {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError') return 'Chrome needs another click to download the translation model. Try again.'
+    if (error.name === 'NetworkError') return 'Chrome could not download the translation model. Check the connection and try again.'
+    if (error.name === 'QuotaExceededError') return 'This message is too large for the browser translator.'
+    if (error.name === 'NotSupportedError') return 'This language pair is not supported by Chrome.'
+  }
+  return error instanceof Error && error.message ? error.message : 'The message could not be translated on this device.'
+}
+
 const chunks = (text: string) => {
   const result: string[] = []
   for (const paragraph of text.split(/\n{2,}/)) {
@@ -50,20 +64,20 @@ export const translateInBrowser = async (text: string, targetLanguage = browserT
   if (!LanguageDetector || !Translator) throw new Error('Browser translation is unavailable')
   if (await LanguageDetector.availability() === 'unavailable') throw new Error('Language detection is unavailable')
   const detector = await LanguageDetector.create()
-  let sourceLanguage = 'und'
+  let sourceLanguage: string | undefined
   try {
-    const [result] = await detector.detect(text.slice(0, 4000))
-    if (result && result.confidence >= 0.4) sourceLanguage = result.detectedLanguage
+    sourceLanguage = bestDetectedLanguage(await detector.detect(text.slice(0, 4000)))
   } finally {
     detector.destroy?.()
   }
-  if (sourceLanguage === 'und') throw new Error('Message language could not be detected')
+  if (!sourceLanguage) throw new Error('The message language could not be detected.')
   if (sourceLanguage.split('-')[0] === targetLanguage.split('-')[0]) return { text, sourceLanguage, targetLanguage }
   const options = { sourceLanguage, targetLanguage }
-  if (await Translator.availability(options) === 'unavailable') throw new Error('This language pair is unavailable')
+  if (await Translator.availability(options) === 'unavailable') throw new Error('This language pair is not supported by Chrome.')
   const translator = await Translator.create(options)
   try {
-    const translated = await Promise.all(chunks(text).map(chunk => translator.translate(chunk)))
+    const translated: string[] = []
+    for (const chunk of chunks(text)) translated.push(await translator.translate(chunk))
     return { text: translated.join('\n\n'), sourceLanguage, targetLanguage }
   } finally {
     translator.destroy?.()
