@@ -187,7 +187,7 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; historyComplete?: boolean; avatarURL?: string; letter: string; color: string }
 type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
-type SettingsSection = 'appearance' | 'accounts' | 'notifications' | 'security'
+type SettingsSection = 'appearance' | 'accounts' | 'folders' | 'notifications' | 'application' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
 type DensityPreference = 'compact' | 'comfortable'
 type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
@@ -195,6 +195,7 @@ type ConfirmationRequest = { title: string; message: string; confirmLabel: strin
 type RowMenuState = { conversationId: string; top: number; left: number }
 type MessageTranslation = { status: 'loading' | 'translated'; text?: string }
 type SelectOption = { value: string; label: string; detail?: string; color?: string; icon?: React.ReactNode }
+type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
 
 const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
   try {
@@ -1126,7 +1127,7 @@ export default function App() {
   const [customFolders, setCustomFolders] = useState<CustomFolder[]>([])
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [editingFolderId, setEditingFolderId] = useState<FolderId | null>(null)
-  const [folderManagerOpen, setFolderManagerOpen] = useState(false)
+  const [folderManagerMode, setFolderManagerMode] = useState<'conversation' | 'settings' | null>(null)
   const [folderSelection, setFolderSelection] = useState<FolderId[]>([])
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
@@ -1138,6 +1139,8 @@ export default function App() {
   const [accountNotice, setAccountNotice] = useState<string | null>(null)
   const [pushStatus, setPushStatus] = useState<PushStatus>('checking')
   const [pushAction, setPushAction] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
+  const [appInstalled, setAppInstalled] = useState(() => window.matchMedia('(display-mode: standalone)').matches)
   const [sessionAction, setSessionAction] = useState<string | null>(null)
   const [signatureAccountId, setSignatureAccountId] = useState<AccountId | null>(null)
   const [signatureDraft, setSignatureDraft] = useState('')
@@ -1344,6 +1347,23 @@ export default function App() {
   useEffect(() => storePreference('kern-density', densityPreference), [densityPreference])
   useEffect(() => storePreference('kern-previews', showConversationPreviews ? 'show' : 'hide'), [showConversationPreviews])
   useEffect(() => storePreference('kern-translation-target', translationTarget), [translationTarget])
+
+  useEffect(() => {
+    const ready = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as InstallPromptEvent)
+    }
+    const installed = () => {
+      setInstallPrompt(null)
+      setAppInstalled(true)
+    }
+    window.addEventListener('beforeinstallprompt', ready)
+    window.addEventListener('appinstalled', installed)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', ready)
+      window.removeEventListener('appinstalled', installed)
+    }
+  }, [])
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
@@ -2247,13 +2267,13 @@ export default function App() {
       addCurrent: false,
       rules: (stored?.rules ?? []).map((rule, index) => ({ ...rule, id: `saved-${index}` })),
     })
-    setFolderManagerOpen(false)
+    setFolderManagerMode(null)
     setNewFolderOpen(true)
   }
 
-  const openFolderManager = () => {
-    setFolderSelection([...activeConversation.folders])
-    setFolderManagerOpen(true)
+  const openFolderManager = (mode: 'conversation' | 'settings' = 'conversation') => {
+    if (mode === 'conversation') setFolderSelection([...activeConversation.folders])
+    setFolderManagerMode(mode)
     setConversationMenuOpen(false)
   }
 
@@ -2263,7 +2283,7 @@ export default function App() {
       return
     }
     updateConversation(activeConversation.id, { folders: folderSelection })
-    setFolderManagerOpen(false)
+    setFolderManagerMode(null)
   }
 
   const saveFolder = async (event: FormEvent) => {
@@ -2700,7 +2720,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!confirmation && !originalMessage && !accountSettingsOpen && !newFolderOpen && !folderManagerOpen && !newMailOpen && !sendReview) return
+    if (!confirmation && !originalMessage && !accountSettingsOpen && !newFolderOpen && !folderManagerMode && !newMailOpen && !sendReview) return
     const closeTopLayer = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -2709,12 +2729,12 @@ export default function App() {
       else if (originalMessage) setOriginalMessage(null)
       else if (accountSettingsOpen && !accountAction) { setAccountSettingsOpen(false); setSignatureAccountId(null) }
       else if (newFolderOpen) setNewFolderOpen(false)
-      else if (folderManagerOpen) setFolderManagerOpen(false)
+      else if (folderManagerMode) setFolderManagerMode(null)
       else if (newMailOpen && !newMailUploading) setNewMailOpen(false)
     }
     window.addEventListener('keydown', closeTopLayer)
     return () => window.removeEventListener('keydown', closeTopLayer)
-  }, [accountAction, accountSettingsOpen, confirmation, folderManagerOpen, newFolderOpen, newMailOpen, newMailUploading, originalMessage, sendReview, sendSubmitting])
+  }, [accountAction, accountSettingsOpen, confirmation, folderManagerMode, newFolderOpen, newMailOpen, newMailUploading, originalMessage, sendReview, sendSubmitting])
 
   const toggleSpam = (conversationId: string) => {
     const conversation = conversations.find(item => item.id === conversationId)
@@ -2725,6 +2745,17 @@ export default function App() {
     void mailApi.startGoogleAccount()
       .then(result => window.location.assign(result.authorizationUrl))
       .catch(error => setSyncError(apiErrorMessage(error)))
+  }
+
+  const installDesktopApp = async () => {
+    if (!installPrompt) return
+    try {
+      await installPrompt.prompt()
+      await installPrompt.userChoice
+      setInstallPrompt(null)
+    } catch {
+      setSyncError('The desktop app could not be installed from this browser.')
+    }
   }
 
   const setDefaultAccount = async (accountID: string) => {
@@ -3151,7 +3182,7 @@ export default function App() {
             <IconButton label="More actions" active={conversationMenuOpen} onClick={() => setConversationMenuOpen(value => !value)}><Ellipsis size={20} /></IconButton>
             {conversationMenuOpen && <div className="conversation-menu">
               <button type="button" onClick={() => { setFilesOpen(value => !value); setConversationMenuOpen(false) }}><Paperclip size={16} /><span>Shared files</span></button>
-              <button type="button" onClick={openFolderManager}><Folder size={16} /><span>Manage folders</span></button>
+              <button type="button" onClick={() => openFolderManager()}><Folder size={16} /><span>Manage folders</span></button>
               <button type="button" onClick={() => { togglePinned(activeConversation.id); setConversationMenuOpen(false) }}>{activeConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{activeConversation.pinned ? 'Unpin' : 'Pin conversation'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { archived: !activeConversation.archived }); setConversationMenuOpen(false) }}>{activeConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{activeConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
               <button type="button" onClick={() => { updateConversation(activeConversation.id, { muted: !activeConversation.muted }); setConversationMenuOpen(false) }}>{activeConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{activeConversation.muted ? 'Unmute notifications' : 'Mute notifications'}</span></button>
@@ -3394,14 +3425,16 @@ export default function App() {
         <div className="modal-backdrop" role="presentation">
           <section className="account-dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
             <header>
-              <div><h2 id="account-dialog-title">Settings</h2><p>Control the interface, accounts, notifications, and privacy.</p></div>
+              <div><h2 id="account-dialog-title">Settings</h2><p>Control the interface, accounts, folders, notifications, and privacy.</p></div>
               <IconButton label="Close settings" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}><X size={19} /></IconButton>
             </header>
             <div className="settings-layout">
               <nav className="settings-nav" aria-label="Settings sections">
                 <button className={settingsSection === 'appearance' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('appearance')}><Settings size={16} /> Appearance</button>
                 <button className={settingsSection === 'accounts' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('accounts')}><AtSign size={16} /> Accounts</button>
+                <button className={settingsSection === 'folders' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('folders')}><Folder size={16} /> Folders</button>
                 <button className={settingsSection === 'notifications' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('notifications')}><Bell size={16} /> Notifications</button>
+                <button className={settingsSection === 'application' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('application')}><Download size={16} /> Application</button>
                 <button className={settingsSection === 'security' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('security')}><ShieldAlert size={16} /> Privacy</button>
               </nav>
               <div className="settings-content">
@@ -3449,6 +3482,11 @@ export default function App() {
                   {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
                 </section>}
 
+                {settingsSection === 'folders' && <section className="settings-section">
+                  <header><h3>Folders</h3><p>Create folders and change the automatic rules that organize conversations.</p></header>
+                  <div className="settings-preference"><span>{customFolders.length} custom {customFolders.length === 1 ? 'folder' : 'folders'}</span><button className="secondary-button" type="button" onClick={() => { setAccountSettingsOpen(false); openFolderManager('settings') }}><Folder size={15} /> Manage folders</button></div>
+                </section>}
+
                 {settingsSection === 'notifications' && <section className="settings-section">
                   <header><h3>Notifications</h3><p>Receive new mail alerts on this device. Muted conversations do not trigger alerts.</p></header>
                   <div className="notification-setting" aria-label="New mail notifications">
@@ -3461,6 +3499,15 @@ export default function App() {
                         : null}
                   </div>
                   {pushStatus === 'unavailable' && <p className="settings-note">Notifications are not configured on this server. Mail still updates while Kern is open.</p>}
+                </section>}
+
+                {settingsSection === 'application' && <section className="settings-section">
+                  <header><h3>Application</h3><p>Install Kern in its own window with an app icon and desktop notifications.</p></header>
+                  <div className="settings-preference"><span>Desktop app</span>{appInstalled
+                    ? <strong className="settings-status"><Check size={15} /> Installed</strong>
+                    : installPrompt
+                      ? <button className="secondary-button" type="button" onClick={() => void installDesktopApp()}><Download size={15} /> Install Kern</button>
+                      : <span className="settings-help">Use “Install app” in the browser menu when it is available.</span>}</div>
                 </section>}
 
                 {settingsSection === 'security' && <>
@@ -3546,18 +3593,20 @@ export default function App() {
         </div>
       )}
 
-      {folderManagerOpen && (
+      {folderManagerMode && (
         <div className="modal-backdrop" role="presentation">
           <section className="folder-manager" role="dialog" aria-modal="true" aria-labelledby="folder-manager-title">
-            <header><div><h2 id="folder-manager-title">Conversation folders</h2><p>One conversation can appear in more than one folder.</p></div><IconButton label="Close folder selection" onClick={() => setFolderManagerOpen(false)}><X size={19} /></IconButton></header>
+            <header><div><h2 id="folder-manager-title">{folderManagerMode === 'settings' ? 'Folders' : 'Conversation folders'}</h2><p>{folderManagerMode === 'settings' ? 'Create folders and edit their automatic rules.' : 'One conversation can appear in more than one folder.'}</p></div><IconButton label="Close folder manager" onClick={() => setFolderManagerMode(null)}><X size={19} /></IconButton></header>
             <div className="folder-manager-list">
               {allFolderItems.filter(folder => !['all', 'unread'].includes(folder.id)).map(folder => {
                 const Icon = folder.icon
                 const selected = folderSelection.includes(folder.id)
-                return <div className="folder-manager-row" key={folder.id}><label><input type="checkbox" checked={selected} onChange={() => setFolderSelection(items => selected ? items.filter(id => id !== folder.id) : [...items, folder.id])} /><Icon size={17} /><span>{folder.label}</span>{selected && <Check size={16} />}</label>{!fixedFolderIds.has(folder.id) && <button className="folder-edit-button" type="button" aria-label={`Edit ${folder.label} filter`} title="Edit filter" onClick={() => openFolderEditor(folder.id)}><Pencil size={15} /></button>}</div>
+                return <div className="folder-manager-row" key={folder.id}>{folderManagerMode === 'conversation'
+                  ? <label><input type="checkbox" checked={selected} onChange={() => setFolderSelection(items => selected ? items.filter(id => id !== folder.id) : [...items, folder.id])} /><Icon size={17} /><span>{folder.label}</span>{selected && <Check size={16} />}</label>
+                  : <div className="folder-manager-label"><Icon size={17} /><span>{folder.label}</span></div>}{!fixedFolderIds.has(folder.id) && <button className="folder-edit-button" type="button" aria-label={`Edit ${folder.label} filter`} title="Edit filter" onClick={() => openFolderEditor(folder.id)}><Pencil size={15} /></button>}</div>
               })}
             </div>
-            <footer><button className="secondary-button" type="button" onClick={() => { setFolderManagerOpen(false); openNewFolder() }}><FolderPlus size={15} /> New folder</button><button className="confirm-send" type="button" onClick={saveConversationFolders}>Save folders</button></footer>
+            <footer><button className="secondary-button" type="button" onClick={() => { setFolderManagerMode(null); openNewFolder() }}><FolderPlus size={15} /> New folder</button>{folderManagerMode === 'conversation' ? <button className="confirm-send" type="button" onClick={saveConversationFolders}>Save folders</button> : <button className="secondary-button" type="button" onClick={() => setFolderManagerMode(null)}>Close</button>}</footer>
           </section>
         </div>
       )}

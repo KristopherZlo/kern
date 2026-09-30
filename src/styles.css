@@ -2957,6 +2957,16 @@ input[aria-invalid='true'] {
   cursor: pointer;
 }
 
+.folder-manager-label {
+  display: grid;
+  min-height: 40px;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
 .folder-manager-list label:hover {
   background: #f3f1ed;
 }
@@ -3101,6 +3111,24 @@ input[aria-invalid='true'] {
 .settings-preference > span {
   font-size: 11.5px;
   font-weight: 650;
+}
+
+.settings-preference > .settings-help {
+  justify-self: end;
+  max-width: 240px;
+  text-align: right;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.settings-status {
+  display: inline-flex;
+  justify-self: end;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--green);
 }
 
 .settings-choice {
