@@ -7,7 +7,7 @@ COPY public ./public
 COPY src ./src
 RUN npm run build
 
-FROM golang:1.26-alpine AS api-build
+FROM golang:1.26.8-alpine AS api-build
 WORKDIR /src
 COPY server/go.mod server/go.sum ./
 RUN go mod download
