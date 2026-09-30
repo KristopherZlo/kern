@@ -706,7 +706,7 @@ html.resizing-panes * {
 .row-menu button.danger-action,
 .conversation-menu button.danger-action {
   color: var(--danger);
-  background: var(--danger-soft);
+  background: transparent;
 }
 
 .danger-action:hover:not(:disabled),
@@ -4745,7 +4745,7 @@ button.ai-action:disabled {
 :root[data-theme='dark'] .row-menu button.danger-action,
 :root[data-theme='dark'] .conversation-menu button.danger-action {
   color: var(--danger);
-  background: var(--danger-soft);
+  background: transparent;
 }
 
 :root[data-theme='dark'] .danger-action:hover:not(:disabled),
