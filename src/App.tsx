@@ -4,6 +4,8 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import {
   Archive,
   ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
   AtSign,
   Bell,
   BellOff,
@@ -31,6 +33,7 @@ import {
   LoaderCircle,
   Languages,
   List,
+  ListFilter,
   ListOrdered,
   Mail,
   MailCheck,
@@ -62,7 +65,7 @@ import {
   Quote,
   X,
 } from 'lucide-react'
-import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
+import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, ConversationOrder, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic, resolveTopicSelection } from './thread-topics'
 import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
@@ -225,6 +228,11 @@ const defaultSharedContentWidth = 276
 const minimumSharedContentWidth = 220
 const maximumSharedContentWidth = 520
 const emptyMessageIDs = new Set<string>()
+const conversationOrderOptions: SelectOption[] = [
+  { value: 'newest', label: 'Newest first', detail: 'Latest activity at the top', icon: <ArrowDown size={15} /> },
+  { value: 'oldest', label: 'Oldest first', detail: 'Earliest activity at the top', icon: <ArrowUp size={15} /> },
+  { value: 'pinned', label: 'Pinned first', detail: 'Then newest activity', icon: <Pin size={15} /> },
+]
 
 const readConversationListWidth = () => {
   try {
@@ -1073,6 +1081,7 @@ export default function App() {
   const [conversations, setConversations] = useState(seedConversations)
   const [activeFolder, setActiveFolder] = useState<FolderId>('all')
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
+  const [conversationOrder, setConversationOrder] = useState<ConversationOrder>(() => readPreference('kern-conversation-order', ['newest', 'oldest', 'pinned'], 'newest'))
   const [activeId, setActiveId] = useState(initialConversationID)
   const [activeTopic, setActiveTopic] = useState(messageTopicID(seedConversations[0]?.messages.at(-1)))
   const [replyTargetId, setReplyTargetId] = useState<string | null>(seedConversations[0]?.messages.at(-1)?.id ?? null)
@@ -1286,9 +1295,9 @@ export default function App() {
     saveSharedContentWidth(nextWidth, stage)
   }
   const mailboxQuery = useInfiniteQuery({
-    queryKey: ['mailbox', activeFolder, accountFilter],
+    queryKey: ['mailbox', activeFolder, accountFilter, conversationOrder],
     initialPageParam: '',
-    queryFn: ({ pageParam }) => mailApi.loadMailbox(activeFolder, accountFilter, pageParam),
+    queryFn: ({ pageParam }) => mailApi.loadMailbox(activeFolder, accountFilter, pageParam, conversationOrder),
     getNextPageParam: page => page.offline ? undefined : page.nextCursor,
     select: selectMailboxPages,
     placeholderData: previousData => previousData,
@@ -1371,6 +1380,7 @@ export default function App() {
   useEffect(() => storePreference('kern-send-delay', sendDelay), [sendDelay])
   useEffect(() => storePreference('kern-remote-images', remoteImagePreference), [remoteImagePreference])
   useEffect(() => storePreference('kern-auto-read-delay', autoReadDelay), [autoReadDelay])
+  useEffect(() => storePreference('kern-conversation-order', conversationOrder), [conversationOrder])
 
   useEffect(() => {
     const ready = (event: Event) => {
@@ -1663,13 +1673,6 @@ export default function App() {
       if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
       if (activeFolder === 'unread') return unreadCount(conversation) > 0 || conversation.id === activeId
       return conversation.folders.includes(activeFolder)
-    })
-    .sort((a, b) => {
-      const score = (conversation: Conversation) => Number(Boolean(conversation.pinned)) * 100
-        + Number(conversation.folders.includes('important')) * 20
-        + Number(unreadCount(conversation) > 0 && !conversation.muted) * 10
-        - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
-      return score(b) - score(a)
     }), [accountFilter, activeFolder, activeId, conversations, hasMailbox, mailboxConversationIDs])
   const folderIsLoading = mailboxQuery.isPlaceholderData && mailboxQuery.isFetching
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
@@ -2036,7 +2039,7 @@ export default function App() {
   const handleConversationListScroll = (event: React.UIEvent<HTMLDivElement>) => {
     setRowMenu(null)
     const list = event.currentTarget
-    if (!mailboxQuery.hasNextPage || mailboxQuery.isFetchingNextPage) return
+    if (mailboxQuery.isPlaceholderData || !mailboxQuery.hasNextPage || mailboxQuery.isFetchingNextPage) return
     if (list.scrollHeight - list.scrollTop - list.clientHeight < 180) void mailboxQuery.fetchNextPage()
   }
 
@@ -3185,9 +3188,19 @@ export default function App() {
                 <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as unread" aria-label="Mark selected as unread" onClick={() => void setSelectedReadState('unread')}><Mail size={16} /></button>
                 <button className="bulk-delete danger-action" type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Move selected to Trash" aria-label="Move selected to Trash" onClick={() => requestTrashConversations([...selectedConversationIDs])}>{bulkAction === 'trash' ? <LoaderCircle className="translation-spinner" size={16} /> : <Trash2 size={16} />}</button>
               </div>
-            : <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
-                <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
-              </button>}
+            : <div className="list-search-row">
+                <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
+                  <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
+                </button>
+                <CustomSelect
+                  className="conversation-order-select"
+                  value={conversationOrder}
+                  options={conversationOrderOptions}
+                  onChange={value => setConversationOrder(value as ConversationOrder)}
+                  label="Conversation order"
+                  renderValue={() => <ListFilter size={17} />}
+                />
+              </div>}
         </header>
 
         <div className="folder-tabs" aria-label="Quick folders">

@@ -520,7 +520,7 @@ func (api *API) conversations(writer http.ResponseWriter, request *http.Request)
 		api.writeStoreError(writer, err)
 		return
 	}
-	writeData(writer, http.StatusOK, conversationPage(conversations, page.Limit))
+	writeData(writer, http.StatusOK, conversationPage(conversations, page))
 }
 
 func (api *API) conversation(writer http.ResponseWriter, request *http.Request) {

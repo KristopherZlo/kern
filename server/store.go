@@ -379,8 +379,16 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 		}
 		clone := cloneConversation(conversation)
 		clone.Pinned = contains(clone.PinnedFolders, pinFolder)
-		if page.Before.ID != "" && (clone.Pinned != page.Before.Pinned && clone.Pinned || clone.Pinned == page.Before.Pinned && !beforeCursor(clone.Updated, clone.ID, page.Before)) {
-			continue
+		if page.Before.ID != "" {
+			pastCursor := beforeCursor(clone.Updated, clone.ID, page.Before)
+			if page.Order == "oldest" {
+				pastCursor = afterCursor(clone.Updated, clone.ID, page.Before)
+			} else if page.Order == "pinned" {
+				pastCursor = clone.Pinned != page.Before.Pinned && !clone.Pinned || clone.Pinned == page.Before.Pinned && pastCursor
+			}
+			if !pastCursor {
+				continue
+			}
 		}
 		clone.Unread = unreadMessageCount(clone.Messages)
 		clone.Messages = nil
@@ -391,8 +399,11 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 		result = append(result, clone)
 	}
 	sort.SliceStable(result, func(i, j int) bool {
-		if result[i].Pinned != result[j].Pinned {
+		if page.Order == "pinned" && result[i].Pinned != result[j].Pinned {
 			return result[i].Pinned
+		}
+		if page.Order == "oldest" {
+			return result[i].Updated.Before(result[j].Updated) || result[i].Updated.Equal(result[j].Updated) && result[i].ID < result[j].ID
 		}
 		return result[i].Updated.After(result[j].Updated) || result[i].Updated.Equal(result[j].Updated) && result[i].ID > result[j].ID
 	})

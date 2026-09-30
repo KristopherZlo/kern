@@ -79,7 +79,7 @@ const read = async <T>(storeName: 'mailboxes' | 'conversations', key: string) =>
 const ownerKey = (owner: string, value: string) => `v3\u0000${owner}\u0000${value}`
 const draftKey = (owner: string, conversationId: string) => ownerKey(owner, `draft\u0000${conversationId}`)
 
-export const mailboxCacheKey = (owner: string, folder: string, account: string) => ownerKey(owner, `mailbox\u0000${folder}\u0000${account}`)
+export const mailboxCacheKey = (owner: string, folder: string, account: string, order: string) => ownerKey(owner, `mailbox\u0000${folder}\u0000${account}\u0000${order}`)
 
 export const cacheMailbox = (owner: string, key: string, mailbox: ApiMailbox) => writeBounded('mailboxes', {
   key,

@@ -13,12 +13,14 @@ type PageCursor struct {
 	ID     string    `json:"id"`
 	At     time.Time `json:"at"`
 	Pinned bool      `json:"pinned,omitempty"`
+	Order  string    `json:"order,omitempty"`
 }
 
 type PageRequest struct {
 	Limit  int
 	Before PageCursor
 	Folder string
+	Order  string
 }
 
 type ConversationPage struct {
@@ -27,12 +29,15 @@ type ConversationPage struct {
 }
 
 func pageOptions(options []PageRequest) PageRequest {
-	page := PageRequest{Limit: 50}
+	page := PageRequest{Limit: 50, Order: "pinned"}
 	if len(options) > 0 {
 		page = options[0]
 	}
 	if page.Limit <= 0 || page.Limit > 100 {
 		page.Limit = 50
+	}
+	if page.Order == "" {
+		page.Order = "pinned"
 	}
 	return page
 }
@@ -40,6 +45,12 @@ func pageOptions(options []PageRequest) PageRequest {
 func parsePage(query url.Values) (PageRequest, error) {
 	page := pageOptions(nil)
 	page.Folder = query.Get("folder")
+	if value := query.Get("order"); value != "" {
+		if value != "newest" && value != "oldest" && value != "pinned" {
+			return page, errInvalid
+		}
+		page.Order = value
+	}
 	if value := query.Get("limit"); value != "" {
 		limit, err := strconv.Atoi(value)
 		if err != nil || limit < 1 || limit > 100 {
@@ -57,6 +68,13 @@ func parsePage(query url.Values) (PageRequest, error) {
 			strings.IndexFunc(page.Before.ID, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') }) >= 0 {
 			return page, errInvalid
 		}
+		cursorOrder := page.Before.Order
+		if cursorOrder == "" {
+			cursorOrder = "pinned"
+		}
+		if cursorOrder != page.Order {
+			return page, errInvalid
+		}
 	}
 	return page, nil
 }
@@ -66,16 +84,21 @@ func encodeCursor(cursor PageCursor) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-func conversationPage(items []Conversation, limit int) ConversationPage {
+func conversationPage(items []Conversation, options PageRequest) ConversationPage {
+	options = pageOptions([]PageRequest{options})
 	page := ConversationPage{Items: items}
-	if len(items) > limit {
-		page.Items = items[:limit]
-		last := page.Items[limit-1]
-		page.NextCursor = encodeCursor(PageCursor{ID: last.ID, At: last.Updated, Pinned: last.Pinned})
+	if len(items) > options.Limit {
+		page.Items = items[:options.Limit]
+		last := page.Items[options.Limit-1]
+		page.NextCursor = encodeCursor(PageCursor{ID: last.ID, At: last.Updated, Pinned: last.Pinned, Order: options.Order})
 	}
 	return page
 }
 
 func beforeCursor(at time.Time, id string, cursor PageCursor) bool {
 	return cursor.ID == "" || at.Before(cursor.At) || at.Equal(cursor.At) && id < cursor.ID
+}
+
+func afterCursor(at time.Time, id string, cursor PageCursor) bool {
+	return cursor.ID == "" || at.After(cursor.At) || at.Equal(cursor.At) && id > cursor.ID
 }

@@ -10,7 +10,11 @@ import (
 )
 
 func TestPaginationRejectsInvalidInputAndKeepsMemoryPages(t *testing.T) {
-	for _, query := range []url.Values{{"limit": {"0"}}, {"limit": {"101"}}, {"limit": {"bad"}}, {"cursor": {"bad"}}, {"cursor": {encodeCursor(PageCursor{ID: "invalid/id", At: time.Now()})}}} {
+	for _, query := range []url.Values{
+		{"limit": {"0"}}, {"limit": {"101"}}, {"limit": {"bad"}}, {"order": {"random"}}, {"cursor": {"bad"}},
+		{"cursor": {encodeCursor(PageCursor{ID: "invalid/id", At: time.Now()})}},
+		{"order": {"oldest"}, "cursor": {encodeCursor(PageCursor{ID: "antti", At: time.Now(), Order: "newest"})}},
+	} {
 		if _, err := parsePage(query); err == nil {
 			t.Fatalf("accepted invalid page parameters: %v", query)
 		}
@@ -35,6 +39,15 @@ func TestPaginationRejectsInvalidInputAndKeepsMemoryPages(t *testing.T) {
 	}
 	if err := json.Unmarshal(load("/api/v1/conversations?limit=1&cursor="+first.Data.NextCursor), &second); err != nil || len(second.Data.Items) != 1 || second.Data.NextCursor != "" || second.Data.Items[0].ID == first.Data.Items[0].ID {
 		t.Fatal("second conversation page repeats or loses an item")
+	}
+	var newest, oldest struct {
+		Data ConversationPage `json:"data"`
+	}
+	if err := json.Unmarshal(load("/api/v1/conversations?limit=2&order=newest"), &newest); err != nil || len(newest.Data.Items) != 2 || !newest.Data.Items[0].Updated.After(newest.Data.Items[1].Updated) {
+		t.Fatal("newest conversation order is not chronological")
+	}
+	if err := json.Unmarshal(load("/api/v1/conversations?limit=2&order=oldest"), &oldest); err != nil || len(oldest.Data.Items) != 2 || !oldest.Data.Items[0].Updated.Before(oldest.Data.Items[1].Updated) {
+		t.Fatal("oldest conversation order is not chronological")
 	}
 	var recent, older struct {
 		Data Conversation `json:"data"`
@@ -61,6 +74,37 @@ func TestPostgresPaginationKeepsTiesPinsAndUserBoundary(t *testing.T) {
 		WHERE c.user_id = $1 AND (f.slug = 'all' AND c.display_name = 'Page 1' OR f.slug = 'school' AND c.display_name = 'Page 2')`, fixture.userID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE conversations SET updated_at = CASE display_name
+		WHEN 'Page 1' THEN '2023-01-01'::timestamptz WHEN 'Page 2' THEN '2025-01-01'::timestamptz ELSE updated_at END
+		WHERE user_id = $1 AND display_name IN ('Page 1', 'Page 2')`, fixture.userID); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		order string
+		want  string
+	}{{"newest", "Page 2"}, {"oldest", "Page 1"}} {
+		items, err := fixture.store.Conversations(ctx, fixture.userID, "all", "all", "Page", PageRequest{Limit: 1, Order: test.order})
+		if err != nil || len(items) == 0 {
+			t.Fatalf("%s order returned no conversations: %v", test.order, err)
+		}
+		if items[0].Name != test.want {
+			t.Fatalf("%s order started with %q, want %q", test.order, items[0].Name, test.want)
+		}
+	}
+	oldestPage := PageRequest{Limit: 1, Order: "oldest"}
+	items, err := fixture.store.Conversations(ctx, fixture.userID, "all", "all", "Page", oldestPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstOldest := conversationPage(items, oldestPage)
+	oldestPage, err = parsePage(url.Values{"limit": {"1"}, "order": {"oldest"}, "cursor": {firstOldest.NextCursor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err = fixture.store.Conversations(ctx, fixture.userID, "all", "all", "Page", oldestPage)
+	if err != nil || len(items) == 0 || !items[0].Updated.After(firstOldest.Items[0].Updated) {
+		t.Fatalf("oldest continuation did not advance chronologically: %v", err)
+	}
 	page := PageRequest{Limit: 7}
 	seen := make(map[string]bool)
 	for pass := 0; pass < 20; pass++ {
@@ -68,7 +112,7 @@ func TestPostgresPaginationKeepsTiesPinsAndUserBoundary(t *testing.T) {
 		if err != nil || len(items) > 8 {
 			t.Fatalf("conversation page failed: %v", err)
 		}
-		result := conversationPage(items, page.Limit)
+		result := conversationPage(items, page)
 		if pass == 0 && (len(result.Items) == 0 || result.Items[0].Name != "Page 1") {
 			t.Fatal("folder pin was not first")
 		}
@@ -90,7 +134,7 @@ func TestPostgresPaginationKeepsTiesPinsAndUserBoundary(t *testing.T) {
 		t.Fatalf("loaded %d conversations, want 105", len(seen))
 	}
 	other := newPostgresFixture(t)
-	items, err := fixture.store.Conversations(ctx, other.userID, "all", "all", "Page", page)
+	items, err = fixture.store.Conversations(ctx, other.userID, "all", "all", "Page", page)
 	if err != nil || len(items) != 0 {
 		t.Fatal("cursor crossed the user boundary")
 	}

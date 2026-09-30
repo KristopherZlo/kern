@@ -92,6 +92,8 @@ export type ApiConversation = {
   avatarUrl?: string
 }
 
+export type ConversationOrder = 'newest' | 'oldest' | 'pinned'
+
 export type ApiFolder = {
   id: string
   name: string
@@ -299,14 +301,14 @@ export const mailApi = {
     return request<ApiAuthProviders>('/api/v1/auth/providers', undefined, false)
   },
 
-  async loadMailbox(folder = 'all', account = 'all', cursor = ''): Promise<ApiMailbox> {
+  async loadMailbox(folder = 'all', account = 'all', cursor = '', order: ConversationOrder = 'newest'): Promise<ApiMailbox> {
     const owner = await currentUserID()
-    const cacheKey = mailboxCacheKey(owner, folder, account)
+    const cacheKey = mailboxCacheKey(owner, folder, account, order)
     try {
       const [accounts, folders, page] = await Promise.all([
         request<ApiAccount[]>('/api/v1/accounts'),
         request<ApiFolder[]>(`/api/v1/folders?account=${encodeURIComponent(account)}`),
-        request<ApiConversationPage>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}&cursor=${encodeURIComponent(cursor)}`),
+        request<ApiConversationPage>(`/api/v1/conversations?folder=${encodeURIComponent(folder)}&account=${encodeURIComponent(account)}&order=${encodeURIComponent(order)}&cursor=${encodeURIComponent(cursor)}`),
       ])
       const mailbox: ApiMailbox = { accounts, folders, conversations: page.items, nextCursor: page.nextCursor }
       page.items.forEach(conversation => rememberConversationRevision(owner, conversation))
