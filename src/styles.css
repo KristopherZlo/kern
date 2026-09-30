@@ -2539,6 +2539,7 @@ input[aria-invalid='true'] {
 
 .composer-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -2656,6 +2657,7 @@ input[aria-invalid='true'] {
 }
 
 .send-controls {
+  margin-left: auto;
   gap: 7px !important;
 }
 
@@ -3664,8 +3666,31 @@ input[aria-invalid='true'] {
 
 .folder-rules > header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.folder-rule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+button.ai-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ai-action > svg {
+  flex-shrink: 0;
+}
+
+.ai-action small {
+  margin-left: 4px;
+  font-size: 10px;
+  font-weight: 400;
 }
 
 .folder-rules > header > span {
@@ -5090,6 +5115,10 @@ input[aria-invalid='true'] {
     padding: 0;
     justify-content: center;
     font-size: 0;
+  }
+
+  .rich-editor-toolbar > .ai-action span {
+    display: none;
   }
 
   .link-editor-popover {

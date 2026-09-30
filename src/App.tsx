@@ -53,6 +53,7 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
   Underline,
@@ -416,6 +417,12 @@ function Avatar({ conversation, size = 'normal' }: { conversation: Conversation;
 
 function IconButton({ label, children, onClick, active = false, className = '', disabled = false }: { label: string; children: React.ReactNode; onClick?: React.MouseEventHandler<HTMLButtonElement>; active?: boolean; className?: string; disabled?: boolean }) {
   return <button className={`icon-button${active ? ' active' : ''}${className ? ` ${className}` : ''}`} type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>
+}
+
+function AIButton({ label, className = '' }: { label: string; className?: string }) {
+  return <button className={`ai-action ${className}`} type="button" disabled title={`${label} — coming soon`} aria-label={`${label} — coming soon`}>
+    <Sparkles size={16} /><span>{label} <small>Soon</small></span>
+  </button>
 }
 
 function CustomSelect({ value, options, onChange, label, className = '', placement = 'bottom', renderValue }: {
@@ -2841,6 +2848,7 @@ export default function App() {
             )
           })}
           <button className="folder-more" type="button" onClick={() => setShowAllFolders(value => !value)}><Ellipsis size={18} /><span>{showAllFolders ? 'Fewer folders' : 'More folders'}</span><ChevronDown className={showAllFolders ? 'expanded' : ''} size={15} /></button>
+          <AIButton label="AI auto-sort" />
         </nav>
 
         {showAllFolders && <>
@@ -3169,6 +3177,7 @@ export default function App() {
             <div className="attachment-actions">
               <button type="button" disabled={composerUploading || Boolean(pendingSend)} onClick={() => composerFileInput.current?.click()}><Paperclip size={17} /><span>{composerUploading ? 'Uploading…' : 'Attach file'}</span></button>
               <button type="button" className={formattingOpen ? 'active' : ''} onClick={() => setFormattingOpen(value => !value)}><Bold size={16} /><span>Format</span></button>
+              <AIButton label="Help me write" />
             </div>
             <div className="send-controls">
               <CustomSelect className="sending-account" placement="top" label="Sending account" value={composerAccount} onChange={setComposerAccount} options={accounts.map(item => ({ value: item.id, label: item.name, detail: item.address, icon: <AddressAvatar className="sending-account-avatar" address={item.address} initials={item.letter} avatarURL={item.avatarURL} /> }))} />
@@ -3316,7 +3325,7 @@ export default function App() {
               </div>
             </fieldset>
             <section className="folder-rules" aria-label="Folder rules">
-              <header><span>Automatic rules <small>optional</small></span><button type="button" onClick={() => setFolderDraft(draft => ({ ...draft, rules: [...draft.rules, { id: `${Date.now()}-${draft.rules.length}`, field: 'sender_domain', value: '', exclude: false }] }))}><Plus size={14} /> Add condition</button></header>
+              <header><span>Automatic rules <small>optional</small></span><div className="folder-rule-actions"><AIButton label="Create with AI" /><button type="button" onClick={() => setFolderDraft(draft => ({ ...draft, rules: [...draft.rules, { id: `${Date.now()}-${draft.rules.length}`, field: 'sender_domain', value: '', exclude: false }] }))}><Plus size={14} /> Add condition</button></div></header>
               <p className="folder-rule-help">Include conditions add matching conversations. Exclude conditions remove matches. Manual folder choices always take priority.</p>
               {folderDraft.rules.length === 0 && <div className="folder-rule-empty">No automatic rules. Add conversations to this folder yourself.</div>}
               {folderDraft.rules.map(rule => {
@@ -3427,6 +3436,7 @@ export default function App() {
               insertImage={newMailInsertImage}
               onImageInserted={() => setNewMailInsertImage(null)}
               toolbarEnd={<>
+                <AIButton label="Help me write" className="rich-attach" />
                 <button className="rich-attach" type="button" disabled={newMailUploading} onClick={() => newMailFileInput.current?.click()}><Paperclip size={16} /> {newMailUploading ? 'Uploading…' : 'Attach file'}</button>
                 <button className="rich-attach" type="button" disabled={newMailUploading} onClick={() => newMailImageInput.current?.click()}><ImageIcon size={16} /> Insert image</button>
               </>}
