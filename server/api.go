@@ -74,6 +74,8 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("GET /api/v1/conversations", api.conversations)
 	protected.HandleFunc("GET /api/v1/conversations/{id}", api.conversation)
 	protected.HandleFunc("PATCH /api/v1/conversations/{id}", api.patchConversation)
+	protected.HandleFunc("PATCH /api/v1/conversations/read-state", api.setConversationReadStates)
+	protected.HandleFunc("PATCH /api/v1/folders/{id}/read-state", api.setFolderReadState)
 	protected.HandleFunc("PATCH /api/v1/messages/read-state", api.setReadStates)
 	protected.HandleFunc("PATCH /api/v1/messages/{id}/read-state", api.setReadState)
 	protected.HandleFunc("GET /api/v1/messages/{id}/original", api.originalMessage)
@@ -528,21 +530,84 @@ func (api *API) setReadStates(writer http.ResponseWriter, request *http.Request)
 		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide between 1 and 1000 message identifiers.")
 		return
 	}
-	if api.options.ProviderActions != nil {
-		if err := api.options.ProviderActions.SetReadStates(request.Context(), requestSession(request).UserID, ids, input.State); err != nil {
-			api.writeStoreError(writer, err)
-			return
-		}
-		writer.WriteHeader(http.StatusNoContent)
+	if err := api.applyReadStates(request.Context(), requestSession(request).UserID, ids, input.State); err != nil {
+		api.writeStoreError(writer, err)
 		return
 	}
-	for _, id := range ids {
-		if _, err := api.store.SetReadState(request.Context(), requestSession(request).UserID, id, input.State); err != nil {
-			api.writeStoreError(writer, err)
-			return
-		}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) setConversationReadStates(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		IDs   []string `json:"ids"`
+		State string   `json:"state"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if len(input.IDs) == 0 || len(input.IDs) > 100 {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "Provide between 1 and 100 conversation identifiers.")
+		return
+	}
+	ids, err := api.store.MessageIDs(request.Context(), requestSession(request).UserID, MessageSelection{ConversationIDs: input.IDs})
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	if err := api.applyReadStates(request.Context(), requestSession(request).UserID, ids, input.State); err != nil {
+		api.writeStoreError(writer, err)
+		return
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) setFolderReadState(writer http.ResponseWriter, request *http.Request) {
+	var input struct {
+		AccountID string `json:"accountId"`
+		State     string `json:"state"`
+	}
+	if err := decodeJSON(writer, request, &input); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if input.State != "read" {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "A whole folder can only be marked as read.")
+		return
+	}
+	ids, err := api.store.MessageIDs(request.Context(), requestSession(request).UserID, MessageSelection{
+		FolderID: request.PathValue("id"), AccountID: input.AccountID, UnreadOnly: true,
+	})
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	if err := api.applyReadStates(request.Context(), requestSession(request).UserID, ids, input.State); err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (api *API) applyReadStates(ctx context.Context, userID string, ids []string, state string) error {
+	if state != "read" && state != "unread" && state != "keep" {
+		return errInvalid
+	}
+	for start := 0; start < len(ids); start += 1000 {
+		end := min(start+1000, len(ids))
+		if api.options.ProviderActions != nil {
+			if err := api.options.ProviderActions.SetReadStates(ctx, userID, ids[start:end], state); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, id := range ids[start:end] {
+			if _, err := api.store.SetReadState(ctx, userID, id, state); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (api *API) originalMessage(writer http.ResponseWriter, request *http.Request) {

@@ -1117,6 +1117,9 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [showAllFolders, setShowAllFolders] = useState(false)
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedConversationIDs, setSelectedConversationIDs] = useState<Set<string>>(() => new Set())
+  const [bulkAction, setBulkAction] = useState<'read' | 'unread' | 'folder-read' | null>(null)
   const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
   const [composerDetailsOpen, setComposerDetailsOpen] = useState(false)
   const [formattingOpen, setFormattingOpen] = useState(false)
@@ -1818,8 +1821,79 @@ export default function App() {
     setActiveFolder(folder)
     setSidebarOpen(false)
     setRowMenu(null)
+    setSelectionMode(false)
+    setSelectedConversationIDs(new Set())
     setMobilePane('list')
   }
+
+  const toggleConversationSelection = (id: string) => setSelectedConversationIDs(current => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+
+  const toggleSelectAll = () => setSelectedConversationIDs(current => current.size === filteredConversations.length
+    ? new Set()
+    : new Set(filteredConversations.map(conversation => conversation.id)))
+
+  const setSelectedReadState = async (state: 'read' | 'unread') => {
+    const ids = [...selectedConversationIDs]
+    if (ids.length === 0 || bulkAction) return
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Read status changes need a connection. The messages remain unchanged.')
+      return
+    }
+    setBulkAction(state)
+    try {
+      await mailApi.setConversationReadStates(ids, state)
+      const selected = new Set(ids)
+      setConversations(items => items.map(conversation => selected.has(conversation.id)
+        ? {
+            ...conversation,
+            ...(state === 'read' ? { unreadTotal: 0 } : {}),
+            messages: conversation.messages.map(message => message.sender === 'them' ? { ...message, readState: state } : message),
+          }
+        : conversation))
+      setSelectedConversationIDs(new Set())
+      setSelectionMode(false)
+      setSyncError(null)
+      await mailboxQuery.refetch()
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setBulkAction(null)
+    }
+  }
+
+  const markFolderRead = async () => {
+    if (bulkAction) return
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Marking a folder as read needs a connection. The messages remain unchanged.')
+      return
+    }
+    setBulkAction('folder-read')
+    try {
+      await mailApi.setFolderRead(activeFolder, accountFilter)
+      const visible = new Set(filteredConversations.map(conversation => conversation.id))
+      setConversations(items => items.map(conversation => visible.has(conversation.id)
+        ? { ...conversation, unreadTotal: 0, messages: conversation.messages.map(message => message.sender === 'them' ? { ...message, readState: 'read' } : message) }
+        : conversation))
+      setSyncError(null)
+      await mailboxQuery.refetch()
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setBulkAction(null)
+    }
+  }
+
+  const requestMarkFolderRead = () => setConfirmation({
+    title: `Mark all of ${activeFolderName} as read?`,
+    message: 'Every unread message in this folder will be marked as read, including messages that are not loaded yet. The previous unread selection cannot be restored.',
+    confirmLabel: 'Mark all as read',
+    action: markFolderRead,
+  })
 
   const loadOlderMessages = async () => {
     const history = messageHistoryRef.current
@@ -2928,12 +3002,25 @@ export default function App() {
       <section className="conversation-list">
         <header className="list-header">
           <div className="list-title-row">
-            <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
-            <div><h1>{activeFolderName}</h1><span>{filteredConversations.length}{mailboxQuery.hasNextPage ? '+' : ''} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError && !hasMailbox ? ' · Local demo data' : ''}</span></div>
+            <div className="list-title-copy">
+              <IconButton label="Open navigation" onClick={() => setSidebarOpen(true)}><Menu size={20} /></IconButton>
+              <div><h1>{activeFolderName}</h1><span>{filteredConversations.length}{mailboxQuery.hasNextPage ? '+' : ''} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError && !hasMailbox ? ' · Local demo data' : ''}</span></div>
+            </div>
+            <div className="list-header-actions">
+              {folderCount(activeFolder) > 0 && <IconButton label={`Mark all of ${activeFolderName} as read`} disabled={Boolean(bulkAction)} onClick={requestMarkFolderRead}>{bulkAction === 'folder-read' ? <LoaderCircle className="translation-spinner" size={18} /> : <MailCheck size={18} />}</IconButton>}
+              <IconButton label={selectionMode ? 'Cancel conversation selection' : 'Select conversations'} active={selectionMode} onClick={() => { setSelectionMode(value => !value); setSelectedConversationIDs(new Set()) }}>{selectionMode ? <X size={18} /> : <Check size={18} />}</IconButton>
+            </div>
           </div>
-          <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
-            <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
-          </button>
+          {selectionMode
+            ? <div className="bulk-toolbar" role="toolbar" aria-label="Selected conversation actions">
+                <button type="button" onClick={toggleSelectAll}><Check size={15} /><span>{selectedConversationIDs.size === filteredConversations.length && filteredConversations.length > 0 ? 'Clear all' : 'Select all'}</span></button>
+                <strong>{selectedConversationIDs.size} selected</strong>
+                <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as read" aria-label="Mark selected as read" onClick={() => void setSelectedReadState('read')}>{bulkAction === 'read' ? <LoaderCircle className="translation-spinner" size={16} /> : <MailCheck size={16} />}</button>
+                <button type="button" disabled={selectedConversationIDs.size === 0 || Boolean(bulkAction)} title="Mark selected as unread" aria-label="Mark selected as unread" onClick={() => void setSelectedReadState('unread')}><Mail size={16} /></button>
+              </div>
+            : <button className="search-field search-trigger" type="button" onClick={() => setSearchOpen(true)} aria-label="Search mail">
+                <Search size={17} /><span>Search mail</span><kbd>Ctrl K</kbd>
+              </button>}
         </header>
 
         <div className="folder-tabs" aria-label="Quick folders">
@@ -2953,17 +3040,18 @@ export default function App() {
             const quiet = Boolean(conversation.muted) || conversation.folders.includes('newsletters')
             return <article
               key={conversation.id}
-              className={`conversation-row${activeId === conversation.id ? ' selected' : ''}${unread ? ' unread' : ''}${quiet ? ' quiet' : ''}`}
+              className={`conversation-row${selectionMode ? ' selecting' : ''}${selectedConversationIDs.has(conversation.id) ? ' checked' : ''}${activeId === conversation.id ? ' selected' : ''}${unread ? ' unread' : ''}${quiet ? ' quiet' : ''}`}
               role="button"
               tabIndex={0}
-              aria-label={`Open conversation with ${conversation.name}${unread ? `, ${unread} unread` : ''}`}
-              onClick={() => selectConversation(conversation.id)}
+              aria-label={`${selectionMode ? selectedConversationIDs.has(conversation.id) ? 'Deselect' : 'Select' : 'Open'} conversation with ${conversation.name}${unread ? `, ${unread} unread` : ''}`}
+              onClick={() => selectionMode ? toggleConversationSelection(conversation.id) : selectConversation(conversation.id)}
               onKeyDown={event => {
                 if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
                 event.preventDefault()
-                selectConversation(conversation.id)
+                selectionMode ? toggleConversationSelection(conversation.id) : selectConversation(conversation.id)
               }}
             >
+              {selectionMode && <input type="checkbox" checked={selectedConversationIDs.has(conversation.id)} aria-label={`Select conversation with ${conversation.name}`} onClick={event => event.stopPropagation()} onChange={() => toggleConversationSelection(conversation.id)} />}
               <Avatar conversation={conversation} />
               <div className="conversation-copy">
                 <div className="conversation-name"><strong>{conversation.name}</strong><span>{conversation.time}</span></div>

@@ -620,14 +620,21 @@ html.resizing-panes * {
 
 .list-title-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-height: 42px;
   margin-bottom: 12px;
 }
 
-.list-title-row > .icon-button:first-child {
+.list-title-copy {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.list-title-copy > .icon-button:first-child {
   display: none;
 }
 
@@ -642,6 +649,58 @@ html.resizing-panes * {
   display: block;
   margin-top: 4px;
   font-size: 11.5px;
+  color: var(--muted);
+}
+
+.list-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bulk-toolbar {
+  display: grid;
+  height: 37px;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.bulk-toolbar button {
+  display: inline-flex;
+  height: 27px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.bulk-toolbar button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.bulk-toolbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.bulk-toolbar strong {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--muted);
 }
 
@@ -748,6 +807,22 @@ html.resizing-panes * {
   border-bottom: 1px solid #eeeae5;
   cursor: pointer;
   transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.conversation-row.selecting {
+  grid-template-columns: 18px 42px minmax(0, 1fr);
+}
+
+.conversation-row.selecting > input {
+  width: 15px;
+  height: 15px;
+  margin: 13px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.conversation-row.checked {
+  background: var(--accent-soft);
 }
 
 .app-shell.density-compact .conversation-row {
@@ -4932,11 +5007,7 @@ button.ai-action:disabled {
     background: rgb(28 27 25 / 34%);
   }
 
-  .list-title-row {
-    grid-template-columns: 34px minmax(0, 1fr);
-  }
-
-  .list-title-row > .icon-button:first-child {
+  .list-title-copy > .icon-button:first-child {
     display: inline-grid;
   }
 

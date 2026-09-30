@@ -411,6 +411,14 @@ export const mailApi = {
     return request<void>('/api/v1/messages/read-state', jsonRequest('PATCH', { ids, state }))
   },
 
+  setConversationReadStates(ids: string[], state: 'unread' | 'read' | 'keep') {
+    return request<void>('/api/v1/conversations/read-state', jsonRequest('PATCH', { ids, state }))
+  },
+
+  setFolderRead(folderId: string, accountId = 'all') {
+    return request<void>(`/api/v1/folders/${encodeURIComponent(folderId)}/read-state`, jsonRequest('PATCH', { accountId, state: 'read' }))
+  },
+
   loadOriginal(id: string) {
     return request<{ source: string }>(`/api/v1/messages/${encodeURIComponent(id)}/original`)
   },

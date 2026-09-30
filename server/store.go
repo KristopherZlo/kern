@@ -43,6 +43,7 @@ type Store interface {
 	Conversations(context.Context, string, string, string, string, ...PageRequest) ([]Conversation, error)
 	Conversation(context.Context, string, string, ...PageRequest) (Conversation, error)
 	PatchConversation(context.Context, string, string, ConversationPatch) (Conversation, error)
+	MessageIDs(context.Context, string, MessageSelection) ([]string, error)
 	SetReadState(context.Context, string, string, string) (Message, error)
 	CreateAttachmentUpload(context.Context, string, string, string, []byte, bool) (Attachment, error)
 	SaveDraft(context.Context, string, string, Draft) (Draft, error)
@@ -486,6 +487,70 @@ type ConversationPatch struct {
 	Archived  *bool     `json:"archived"`
 	Spam      *bool     `json:"spam"`
 	FolderIDs *[]string `json:"folderIds"`
+}
+
+type MessageSelection struct {
+	FolderID        string
+	AccountID       string
+	ConversationIDs []string
+	UnreadOnly      bool
+}
+
+func (s *MemoryStore) MessageIDs(_ context.Context, _ string, selection MessageSelection) ([]string, error) {
+	if len(selection.ConversationIDs) > 100 {
+		return nil, errInvalid
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	selected := make(map[string]bool, len(selection.ConversationIDs))
+	for _, id := range selection.ConversationIDs {
+		if id == "" || selected[id] {
+			return nil, errInvalid
+		}
+		selected[id] = true
+	}
+	if len(selected) > 0 {
+		for id := range selected {
+			if !slices.ContainsFunc(s.conversations, func(conversation Conversation) bool { return conversation.ID == id }) {
+				return nil, errNotFound
+			}
+		}
+	}
+	ids := make([]string, 0)
+	for _, conversation := range s.conversations {
+		if len(selected) > 0 && !selected[conversation.ID] {
+			continue
+		}
+		if len(selected) == 0 && !memoryConversationInFolder(conversation, selection.FolderID, selection.AccountID) {
+			continue
+		}
+		for _, message := range conversation.Messages {
+			if message.Sender == "them" && (!selection.UnreadOnly || message.ReadState != "read") {
+				ids = append(ids, message.ID)
+			}
+		}
+	}
+	return ids, nil
+}
+
+func memoryConversationInFolder(conversation Conversation, folderID, accountID string) bool {
+	if accountID != "" && accountID != "all" && conversation.Account != accountID {
+		return false
+	}
+	switch folderID {
+	case "", "all":
+		return !conversation.Archived && !conversation.Spam
+	case "everything":
+		return true
+	case "archive":
+		return conversation.Archived && !conversation.Spam
+	case "spam":
+		return conversation.Spam
+	case "unread":
+		return !conversation.Archived && !conversation.Spam && unreadMessageCount(conversation.Messages) > 0
+	default:
+		return !conversation.Archived && !conversation.Spam && slices.Contains(conversation.Folders, folderID)
+	}
 }
 
 func (s *MemoryStore) PatchConversation(_ context.Context, userID, id string, patch ConversationPatch) (Conversation, error) {

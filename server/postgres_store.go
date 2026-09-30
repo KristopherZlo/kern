@@ -734,6 +734,93 @@ func (s *PostgresStore) SetReadState(ctx context.Context, userID, messageID, sta
 	return message, nil
 }
 
+func (s *PostgresStore) MessageIDs(ctx context.Context, userID string, selection MessageSelection) ([]string, error) {
+	if len(selection.ConversationIDs) > 100 {
+		return nil, errInvalid
+	}
+	if len(selection.ConversationIDs) > 0 {
+		seen := make(map[string]bool, len(selection.ConversationIDs))
+		for _, id := range selection.ConversationIDs {
+			if id == "" || seen[id] {
+				return nil, errInvalid
+			}
+			seen[id] = true
+		}
+		var owned int
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM conversations WHERE user_id = $1 AND id::text = ANY($2::text[])`, userID, selection.ConversationIDs).Scan(&owned); err != nil {
+			return nil, fmt.Errorf("check selected conversations: %w", err)
+		}
+		if owned != len(selection.ConversationIDs) {
+			return nil, errNotFound
+		}
+		rows, err := s.pool.Query(ctx, `SELECT m.id::text FROM messages m
+			JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
+			WHERE c.user_id = $1 AND c.id::text = ANY($2::text[]) AND m.sender_kind = 'them'
+			AND m.deleted_at IS NULL AND NOT ('TRASH' = ANY(m.provider_labels))
+			AND (NOT $3 OR m.read_state <> 'read') ORDER BY m.id`, userID, selection.ConversationIDs, selection.UnreadOnly)
+		return stringRows(rows, err, "list selected messages")
+	}
+
+	folderID := strings.TrimSpace(selection.FolderID)
+	if folderID == "" {
+		folderID = "all"
+	}
+	var folderExists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM folders WHERE user_id = $1 AND COALESCE(slug, id::text) = $2)`, userID, folderID).Scan(&folderExists); err != nil {
+		return nil, fmt.Errorf("check message folder: %w", err)
+	}
+	if !folderExists && folderID != "everything" {
+		return nil, errNotFound
+	}
+	rows, err := s.pool.Query(ctx, `SELECT m.id::text FROM messages m
+		JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
+		WHERE c.user_id = $1 AND m.sender_kind = 'them' AND m.deleted_at IS NULL
+		AND NOT ('TRASH' = ANY(m.provider_labels)) AND (NOT $4 OR m.read_state <> 'read')
+		AND ($3 = '' OR $3 = 'all' OR m.mail_account_id::text = $3)
+		AND (
+			$2 = 'everything'
+			OR ($2 IN ('all', 'unread') AND NOT c.archived AND NOT c.spam AND NOT ('SPAM' = ANY(m.provider_labels)))
+			OR ($2 = 'archive' AND c.archived AND NOT c.spam AND NOT ('SPAM' = ANY(m.provider_labels)))
+			OR ($2 = 'spam' AND 'SPAM' = ANY(m.provider_labels))
+			OR ($2 NOT IN ('all', 'everything', 'archive', 'spam', 'unread') AND NOT c.archived AND NOT c.spam
+				AND NOT ('SPAM' = ANY(m.provider_labels)) AND EXISTS (
+					SELECT 1 FROM folders f WHERE f.user_id = $1 AND COALESCE(f.slug, f.id::text) = $2 AND (
+						EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+							AND fc.conversation_id = c.id AND fc.assignment = 'include' AND fc.source = 'manual')
+						OR (NOT EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+							AND fc.conversation_id = c.id AND fc.assignment = 'exclude' AND fc.source = 'manual')
+							AND (EXISTS (SELECT 1 FROM folder_conversations fc WHERE fc.folder_id = f.id
+								AND fc.conversation_id = c.id AND fc.assignment = 'include' AND fc.source = 'automatic')
+								OR (EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND NOT r.exclude
+									AND folder_rule_matches(c.id, r.field, r.value))
+									AND NOT EXISTS (SELECT 1 FROM folder_rules r WHERE r.folder_id = f.id AND r.exclude
+										AND folder_rule_matches(c.id, r.field, r.value)))))
+					)
+				)
+			)
+		) ORDER BY m.id`, userID, folderID, strings.TrimSpace(selection.AccountID), selection.UnreadOnly)
+	return stringRows(rows, err, "list folder messages")
+}
+
+func stringRows(rows pgx.Rows, err error, operation string) ([]string, error) {
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", operation, err)
+	}
+	defer rows.Close()
+	values := make([]string, 0)
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, fmt.Errorf("%s: %w", operation, err)
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", operation, err)
+	}
+	return values, nil
+}
+
 func (s *PostgresStore) message(ctx context.Context, userID, messageID string) (Message, error) {
 	var message Message
 	var body string

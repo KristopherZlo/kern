@@ -140,6 +140,43 @@ func TestReadStateChangesManyMessages(t *testing.T) {
 	}
 }
 
+func TestReadStateChangesSelectedConversationsAndWholeFolder(t *testing.T) {
+	store := NewMemoryStore()
+	sessions := NewMemorySessionManager()
+	credentials, err := sessions.Create(context.Background(), developmentUserID, "Test browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(store, sessions, nil, APIOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	request := httptest.NewRequest(http.MethodPatch, "/api/v1/conversations/read-state", strings.NewReader(`{"ids":["kela"],"state":"read"}`))
+	request.Header.Set("Content-Type", "application/json")
+	authenticateTestRequest(request, credentials, true)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("conversation status is %d, body is %q", response.Code, response.Body.String())
+	}
+	if unread := unreadMessageCount(testConversation(t, store, "kela").Messages); unread != 0 {
+		t.Fatalf("selected conversation has %d unread messages", unread)
+	}
+
+	if _, err := store.SetReadState(context.Background(), developmentUserID, "k1", "unread"); err != nil {
+		t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodPatch, "/api/v1/folders/all/read-state", strings.NewReader(`{"accountId":"all","state":"read"}`))
+	request.Header.Set("Content-Type", "application/json")
+	authenticateTestRequest(request, credentials, true)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("folder status is %d, body is %q", response.Code, response.Body.String())
+	}
+	if unread := unreadMessageCount(testConversation(t, store, "kela").Messages); unread != 0 {
+		t.Fatalf("folder still has %d unread messages", unread)
+	}
+}
+
 func TestConversationListContainsSummaries(t *testing.T) {
 	store := NewMemoryStore()
 	conversations := testConversations(t, store, "everything", "all", "")
