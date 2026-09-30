@@ -209,10 +209,10 @@ func configuredMicrosoft(pool *pgxpool.Pool, environment string) (*MicrosoftOAut
 	appURL := os.Getenv("KERN_APP_URL")
 	if environment == "development" {
 		if redirectURL == "" {
-			redirectURL = "http://127.0.0.1:8080/api/v1/auth/microsoft/callback"
+			redirectURL = "http://localhost:8080/api/v1/auth/microsoft/callback"
 		}
 		if appURL == "" {
-			appURL = "http://127.0.0.1:5173/"
+			appURL = "http://localhost:5173/"
 		}
 	}
 	microsoft, err := NewMicrosoftOAuth(pool, cipher, MicrosoftOAuthConfig{
@@ -244,10 +244,10 @@ func configuredGoogle(pool *pgxpool.Pool, environment string) (*GoogleOAuth, *Gm
 	appURL := os.Getenv("KERN_APP_URL")
 	if environment == "development" {
 		if redirectURL == "" {
-			redirectURL = "http://127.0.0.1:8080/api/v1/auth/google/callback"
+			redirectURL = "http://localhost:8080/api/v1/auth/google/callback"
 		}
 		if appURL == "" {
-			appURL = "http://127.0.0.1:5173/"
+			appURL = "http://localhost:5173/"
 		}
 	}
 	google, err := NewGoogleOAuth(pool, cipher, GoogleOAuthConfig{

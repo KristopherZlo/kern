@@ -1,4 +1,4 @@
-# Kern Mail
+# Kern
 
 Kern groups email by conversation and topic. It supports Gmail through the Gmail API and Outlook through Microsoft Graph. IMAP accounts are not supported yet.
 
@@ -11,16 +11,16 @@ Install and start Docker Desktop (Linux containers). Install Node.js 20 or later
 3. Create an OAuth client of type **Web application**. Add this exact authorized redirect URI:
 
    ```text
-   http://127.0.0.1:8080/api/v1/auth/google/callback
+   http://localhost:8080/api/v1/auth/google/callback
    ```
 
    Kern requests `openid`, `email`, `profile`, `https://www.googleapis.com/auth/gmail.modify`, and `https://www.googleapis.com/auth/contacts.readonly`. Add these scopes to the consent screen. The contacts scope lets Kern show Google contact photos. See the [Google web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server).
 
 4. Open `.env` locally and fill in `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. Keep the generated database password and credential key.
 5. Run `docker compose up -d --build --wait`.
-6. Open <http://127.0.0.1:8080> and select **Continue with Google**. Grant Gmail access. Kern applies migrations and starts synchronization automatically.
+6. Open <http://localhost:8080> and select **Continue with Google**. Grant Gmail access. Kern applies migrations and starts synchronization automatically.
 
-Compose loads `.env` and passes settings to the server. The Go executable itself does not read `.env`. Use `127.0.0.1` consistently during sign-in.
+Compose loads `.env` and passes settings to the server. The Go executable itself does not read `.env`. Use `localhost` consistently during sign-in.
 
 Both ports bind only to this computer. Data remains in the `kern_postgres` Docker volume when containers stop. Use `docker compose stop` to stop Kern and `docker compose up -d` to start it. Do not use `docker compose down -v` unless you intend to delete the database.
 
@@ -30,21 +30,30 @@ Google External apps in Testing have a [seven-day refresh-token lifetime](https:
 
 If an account was connected before contact photos were added, select **Add Google account** in Settings and choose the same account again to grant the contacts scope. Kern uses generated initials and stable colors when Google has no contact photo.
 
-## Add an Outlook account
+## Use an Outlook account
 
-Google remains the product sign-in method. After you sign in to Kern, you can add Outlook, Microsoft 365, or another Microsoft mailbox in Settings → Accounts.
+You can sign in to Kern with Outlook or Microsoft 365. After you sign in, you can connect another Google or Microsoft mailbox in Settings → Accounts.
 
 1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), create an app registration that accepts personal Microsoft accounts and the organizational accounts you want to support.
 2. Add this Web redirect URI:
 
    ```text
-   http://127.0.0.1:8080/api/v1/auth/microsoft/callback
+   http://localhost:8080/api/v1/auth/microsoft/callback
    ```
 
 3. Add delegated Microsoft Graph permissions `User.Read`, `Mail.ReadWrite`, and `Mail.Send`. Kern also requests `openid`, `profile`, `email`, and `offline_access` during authorization.
 4. Create a client secret. Set `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET` in `.env`, then rebuild the app container.
 
 Kern imports Microsoft folders through per-folder Graph delta cursors. It requests attachment metadata with a message and downloads attachment bytes only when you open the attachment.
+
+## Create test accounts
+
+Use separate mailboxes that do not contain important mail.
+
+- For Google, create a separate Gmail account and add its address under Google Auth Platform → Audience → Test users. Keep the app in Testing while you develop it.
+- For Microsoft, create a personal Outlook.com account and use it instead of a school or company account. An organization can require administrator approval even when you own the app registration.
+
+Send test messages between these two accounts. This checks inbound synchronization, replies, delivery, read state, folders, spam, and attachments without using your primary mailbox.
 
 ## Check real mail
 
@@ -91,22 +100,22 @@ Install Node.js 20 or later and Go 1.26 or later.
 3. Start the client in another terminal:
 
    ```powershell
-   npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+   npm run dev -- --host localhost --port 5173 --strictPort
    ```
 
-4. Open `http://127.0.0.1:5173`.
+4. Open `http://localhost:5173`.
 
 The client uses local demo data when the API is unavailable. Demo mode does not send email.
 
 Without `DATABASE_URL`, the development server uses temporary data in memory. If Go is installed in this project's `.tools` directory, add that directory's `go/bin` to your terminal's PATH first.
 
-For source development with real mail, start PostgreSQL with Compose, pass database and provider settings to the Go process, and set `KERN_APP_URL=http://127.0.0.1:5173/`. Keep registered callbacks on port 8080.
+For source development with real mail, start PostgreSQL with Compose, pass database and provider settings to the Go process, and set `KERN_APP_URL=http://localhost:5173/`. Keep registered callbacks on port 8080.
 
 ## Use a server with HTTPS
 
 Use the same image and database behind an HTTPS reverse proxy. Set `KERN_ENV=production`, `KERN_APP_URL=https://your-domain/`, and provider callback URLs under that domain. Register `GOOGLE_OAUTH_REDIRECT_URL=https://your-domain/api/v1/auth/google/callback` with Google and `MICROSOFT_OAUTH_REDIRECT_URL=https://your-domain/api/v1/auth/microsoft/callback` with Microsoft when Outlook support is enabled. Keep application and database ports private. Forward requests to Kern and disable buffering for `/api/v1/events`.
 
-Production requires PostgreSQL, Google OAuth, the credential key, and a built frontend. The image sets `KERN_WEB_ROOT=/app/web`. Back up PostgreSQL and the credential key together; the database alone cannot restore provider access. Test restoration before relying on a backup.
+Production requires PostgreSQL, at least one mail provider OAuth configuration, the credential key, and a built frontend. The image sets `KERN_WEB_ROOT=/app/web`. Back up PostgreSQL and the credential key together; the database alone cannot restore provider access. Test restoration before relying on a backup.
 
 Before public production, complete these Google Cloud tasks:
 

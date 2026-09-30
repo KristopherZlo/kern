@@ -10,11 +10,11 @@ GOOGLE_OAUTH_CLIENT_SECRET=
 MICROSOFT_OAUTH_CLIENT_ID=
 MICROSOFT_OAUTH_CLIENT_SECRET=
 KERN_ENV=development
-KERN_APP_URL=http://127.0.0.1:8080/
-GOOGLE_OAUTH_REDIRECT_URL=http://127.0.0.1:8080/api/v1/auth/google/callback
-MICROSOFT_OAUTH_REDIRECT_URL=http://127.0.0.1:8080/api/v1/auth/microsoft/callback
+KERN_APP_URL=http://localhost:8080/
+GOOGLE_OAUTH_REDIRECT_URL=http://localhost:8080/api/v1/auth/google/callback
+MICROSOFT_OAUTH_REDIRECT_URL=http://localhost:8080/api/v1/auth/microsoft/callback
 `, { flag: 'wx', mode: 0o600 })
-  console.log('Created .env. Add Google OAuth credentials and optional Microsoft OAuth credentials, then run docker compose up -d --build.')
+  console.log('Created .env. Add credentials for one or both mail providers, then run docker compose up -d --build.')
 } catch (error) {
   if (error.code !== 'EEXIST') throw error
   console.log('Kept the existing .env file and its keys.')
