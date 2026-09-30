@@ -33,9 +33,6 @@ export const translationTargetName = (language = browserTranslationTarget()) => 
   }
 }
 
-export const externalTranslationURL = (text: string, targetLanguage = browserTranslationTarget()) =>
-  `https://translate.google.com/?sl=auto&tl=${encodeURIComponent(targetLanguage)}&text=${encodeURIComponent(text.slice(0, 3500))}&op=translate`
-
 const chunks = (text: string) => {
   const result: string[] = []
   for (const paragraph of text.split(/\n{2,}/)) {

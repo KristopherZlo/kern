@@ -67,7 +67,7 @@ import { conversationTopics, messageTopicID, messagesForTopic } from './thread-t
 import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
-import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, supportedTranslationLanguages, translateInBrowser, translationTargetName } from './browser-translation'
+import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateInBrowser, translationTargetName } from './browser-translation'
 
 type AccountId = string
 type FolderId = string
@@ -2193,7 +2193,7 @@ export default function App() {
       return
     }
     if (!browserTranslationAvailable()) {
-      window.open(externalTranslationURL(text, translationTarget), '_blank', 'noopener,noreferrer')
+      setSyncError('Translation is not available in this browser.')
       return
     }
     setMessageTranslations(current => ({ ...current, [key]: { status: 'loading' } }))
