@@ -152,6 +152,10 @@ func configuredServices(ctx context.Context, logger *slog.Logger) (applicationSe
 		closePool()
 		return applicationServices{}, err
 	}
+	if environment == "production" && google == nil && microsoft == nil {
+		closePool()
+		return applicationServices{}, errors.New("at least one mail provider OAuth configuration is required in production")
+	}
 	push, err := NewPostgresPushSubscriptions(pool, PushServiceOptions{
 		PublicKey: os.Getenv("KERN_VAPID_PUBLIC_KEY"), PrivateKey: os.Getenv("KERN_VAPID_PRIVATE_KEY"), Subscriber: os.Getenv("KERN_VAPID_SUBJECT"),
 	}, logger)
@@ -230,9 +234,6 @@ func configuredMicrosoft(pool *pgxpool.Pool, environment string) (*MicrosoftOAut
 func configuredGoogle(pool *pgxpool.Pool, environment string) (*GoogleOAuth, *GmailProvider, error) {
 	clientID := os.Getenv("GOOGLE_OAUTH_CLIENT_ID")
 	if clientID == "" {
-		if environment == "production" {
-			return nil, nil, errors.New("GOOGLE_OAUTH_CLIENT_ID is required in production")
-		}
 		return nil, nil, nil
 	}
 	cipher, err := NewCredentialCipher(os.Getenv("KERN_CREDENTIAL_KEY"))

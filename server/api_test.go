@@ -853,6 +853,19 @@ func TestGoogleDisablesDevelopmentLogin(t *testing.T) {
 	}
 }
 
+func TestMicrosoftDisablesDevelopmentLogin(t *testing.T) {
+	server := NewAPI(NewMemoryStore(), NewMemorySessionManager(), nil, APIOptions{
+		AllowDevelopmentAuth: true,
+		Microsoft:            &MicrosoftOAuth{},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/development", bytes.NewBufferString(`{}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound || len(response.Result().Cookies()) != 0 {
+		t.Fatal("Microsoft configuration must disable the shared development login")
+	}
+}
+
 func TestDevelopmentLoginSetsSessionCookies(t *testing.T) {
 	sessions := NewMemorySessionManager()
 	server := NewAPI(NewMemoryStore(), sessions, nil, APIOptions{AllowDevelopmentAuth: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -911,5 +924,16 @@ func TestGoogleLoginReportsMissingConfiguration(t *testing.T) {
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status is %d", response.Code)
+	}
+}
+
+func TestAuthProvidersReportsConfiguredProviders(t *testing.T) {
+	server := NewAPI(NewMemoryStore(), NewMemorySessionManager(), nil, APIOptions{Microsoft: &MicrosoftOAuth{}},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "{\"data\":{\"google\":false,\"microsoft\":true}}\n" {
+		t.Fatalf("provider response is %d %s", response.Code, response.Body.String())
 	}
 }

@@ -93,39 +93,121 @@ select:focus-visible {
 
 .sign-in-panel {
   display: grid;
-  width: min(100%, 340px);
-  gap: 14px;
-  padding: 24px;
+  width: min(100%, 420px);
+  gap: 24px;
+  padding: 28px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
+  box-shadow: 0 12px 32px rgb(31 36 32 / 8%);
+}
+
+.sign-in-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sign-in-brand strong {
+  font-size: 15px;
+  letter-spacing: -0.01em;
 }
 
 .sign-in-panel > strong {
   font-size: 18px;
 }
 
-.sign-in-panel p {
-  margin: -4px 0 4px;
+.sign-in-copy h1 {
+  max-width: 340px;
+  margin: 0;
+  font-size: 25px;
+  line-height: 1.18;
+  letter-spacing: -0.035em;
+}
+
+.sign-in-copy p {
+  margin: 9px 0 0;
+  line-height: 1.5;
   color: var(--muted);
 }
 
-.sign-in-panel a,
-.sign-in-panel button {
-  padding: 10px 14px;
-  border: 0;
+.sign-in-panel > button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
   border-radius: 8px;
   font-weight: 650;
   text-align: center;
-  text-decoration: none;
-  color: #fff;
-  background: var(--accent);
+  color: var(--ink);
+  background: var(--surface);
   cursor: pointer;
 }
 
-.sign-in-panel a:hover,
-.sign-in-panel button:hover {
-  background: var(--accent-hover);
+.sign-in-panel > button:hover {
+  border-color: var(--accent);
+  background: var(--surface-warm);
+}
+
+.sign-in-panel .sign-in-actions {
+  display: grid;
+  gap: 9px;
+}
+
+.provider-sign-in {
+  display: grid;
+  min-height: 44px;
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
+  align-items: center;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+  color: var(--ink);
+  background: var(--surface);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.provider-sign-in::after {
+  content: '';
+}
+
+.provider-sign-in:hover {
+  border-color: var(--accent);
+  background: var(--surface-warm);
+}
+
+.provider-mark {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+}
+
+.google-mark {
+  font: 700 15px/1 Arial, sans-serif;
+  color: #4285f4;
+}
+
+.microsoft-mark {
+  grid-template-columns: repeat(2, 8px);
+  grid-template-rows: repeat(2, 8px);
+  gap: 2px;
+}
+
+.microsoft-mark i:nth-child(1) { background: #f25022; }
+.microsoft-mark i:nth-child(2) { background: #7fba00; }
+.microsoft-mark i:nth-child(3) { background: #00a4ef; }
+.microsoft-mark i:nth-child(4) { background: #ffb900; }
+
+.sign-in-note {
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--faint);
 }
 
 .icon-button {
@@ -3105,6 +3187,13 @@ input[aria-invalid='true'] {
   margin-bottom: 14px;
 }
 
+.settings-section > .account-settings-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .settings-section h3,
 .settings-section p {
   margin: 0;
@@ -3158,6 +3247,10 @@ input[aria-invalid='true'] {
 .sign-in-actions {
   display: flex;
   gap: 8px;
+}
+
+.settings-account-connect {
+  flex: none;
 }
 
 .settings-choice {
@@ -5347,6 +5440,15 @@ button.ai-action:disabled {
   .settings-preference {
     grid-template-columns: 1fr;
     gap: 7px;
+  }
+
+  .settings-section > .account-settings-header {
+    flex-direction: column;
+  }
+
+  .account-settings-header .settings-account-connect {
+    width: 100%;
+    flex-wrap: wrap;
   }
 
   .original-dialog {

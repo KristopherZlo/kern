@@ -115,6 +115,7 @@ export type ApiMailbox = {
 export type ApiConversationPage = { items: ApiConversation[]; nextCursor?: string }
 
 export type ApiPushConfiguration = { enabled: boolean; publicKey?: string }
+export type ApiAuthProviders = { google: boolean; microsoft: boolean }
 export type ApiPushSubscription = { endpoint: string; keys: { p256dh: string; auth: string } }
 export type ApiSession = { id: string; deviceName: string; expiresAt: string; createdAt: string; current?: boolean }
 export type ApiEvent = { type: string; id?: string }
@@ -294,6 +295,10 @@ const draftInput = (draft: DraftInput): DraftInput => ({
 })
 
 export const mailApi = {
+  authProviders() {
+    return request<ApiAuthProviders>('/api/v1/auth/providers', undefined, false)
+  },
+
   async loadMailbox(folder = 'all', account = 'all', cursor = ''): Promise<ApiMailbox> {
     const owner = await currentUserID()
     const cacheKey = mailboxCacheKey(owner, folder, account)

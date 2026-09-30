@@ -1292,6 +1292,13 @@ export default function App() {
     refetchInterval: query => query.state.data?.pages[0]?.offline ? 15_000 : false,
     refetchOnWindowFocus: false,
   })
+  const authProvidersQuery = useQuery({
+    queryKey: ['auth-providers'],
+    queryFn: mailApi.authProviders,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
   const hasMailbox = mailboxQuery.data !== undefined
   const conversationQuery = useInfiniteQuery({
     queryKey: ['conversation', activeId, activeFolder === 'spam' ? 'spam' : 'all'],
@@ -3008,10 +3015,14 @@ export default function App() {
     return (
       <main className="sign-in-view">
         <section className="sign-in-panel">
-          <span className="brand-mark">K</span>
-          <strong>Kern Mail</strong>
-          <p>Sign in to read and send email.</p>
-          <a href="/api/v1/auth/google/start">Continue with Google</a>
+          <header className="sign-in-brand"><span className="brand-mark">K</span><strong>Kern</strong></header>
+          <div className="sign-in-copy"><h1>Mail, organized around conversations.</h1><p>Sign in with the account you want to read and send from.</p></div>
+          <div className="sign-in-actions">
+            {authProvidersQuery.data?.google !== false && <a className="provider-sign-in" href="/api/v1/auth/google/start"><span className="provider-mark google-mark" aria-hidden="true">G</span><span>Continue with Google</span></a>}
+            {authProvidersQuery.data?.microsoft !== false && <a className="provider-sign-in" href="/api/v1/auth/microsoft/start"><span className="provider-mark microsoft-mark" aria-hidden="true"><i /><i /><i /><i /></span><span>Continue with Microsoft</span></a>}
+            {authProvidersQuery.data && !authProvidersQuery.data.google && !authProvidersQuery.data.microsoft && <p className="form-error">No sign-in provider is configured.</p>}
+          </div>
+          <small className="sign-in-note">Kern requests mail access only after you choose a provider.</small>
         </section>
       </main>
     )
@@ -3493,7 +3504,7 @@ export default function App() {
                 </>}
 
                 {settingsSection === 'accounts' && <section className="settings-section account-settings-section">
-                  <header><h3>Email accounts</h3><p>Manage synchronization, signatures, and the default sender.</p></header>
+                  <header className="account-settings-header"><div><h3>Email accounts</h3><p>Manage synchronization, signatures, and the default sender.</p></div><div className="settings-account-connect"><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={connectMicrosoftAccount}><Plus size={16} /> Add Outlook</button><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google</button></div></header>
                   <div className="account-list">
                     {accounts.map(account => (
                       <div className="account-entry" key={account.id}>
@@ -3592,7 +3603,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button>{settingsSection === 'accounts' && <div className="settings-account-connect"><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={connectMicrosoftAccount}><Plus size={16} /> Add Outlook</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google</button></div>}</footer>
+            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button></footer>
           </section>
         </div>
       )}

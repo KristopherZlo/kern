@@ -65,7 +65,7 @@ type GoogleCredentials struct {
 	ExpiresAt    time.Time `json:"expiresAt"`
 }
 
-type GoogleOAuthResult struct {
+type OAuthResult struct {
 	Intent    string
 	UserID    string
 	AccountID string
@@ -160,9 +160,9 @@ func (oauth *GoogleOAuth) Start(ctx context.Context, intent, userID string) (OAu
 	return OAuthStart{AuthorizationURL: oauth.config.AuthURL + "?" + parameters.Encode(), State: state, Binding: binding}, nil
 }
 
-func (oauth *GoogleOAuth) Complete(ctx context.Context, state, binding, code string) (GoogleOAuthResult, error) {
+func (oauth *GoogleOAuth) Complete(ctx context.Context, state, binding, code string) (OAuthResult, error) {
 	if !validOAuthToken(state) || !validOAuthToken(binding) || strings.TrimSpace(code) == "" {
-		return GoogleOAuthResult{}, errOAuthInvalidState
+		return OAuthResult{}, errOAuthInvalidState
 	}
 	stateHash := sha256.Sum256([]byte(state))
 	bindingHash := sha256.Sum256([]byte(binding))
@@ -174,46 +174,46 @@ func (oauth *GoogleOAuth) Complete(ctx context.Context, state, binding, code str
 		&intent, &userID, &encryptedVerifier,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return GoogleOAuthResult{}, errOAuthInvalidState
+		return OAuthResult{}, errOAuthInvalidState
 	}
 	if err != nil {
-		return GoogleOAuthResult{}, fmt.Errorf("consume OAuth state: %w", err)
+		return OAuthResult{}, fmt.Errorf("consume OAuth state: %w", err)
 	}
 	var verifier struct {
 		Verifier string `json:"verifier"`
 	}
 	if err := oauth.cipher.Decrypt(encryptedVerifier, &verifier); err != nil || !validOAuthToken(verifier.Verifier) {
-		return GoogleOAuthResult{}, errOAuthInvalidState
+		return OAuthResult{}, errOAuthInvalidState
 	}
 	credentials, err := oauth.exchangeCode(ctx, code, verifier.Verifier)
 	if err != nil {
-		return GoogleOAuthResult{}, err
+		return OAuthResult{}, err
 	}
 	if !containsString(strings.Fields(credentials.Scope), googleMailScope) {
-		return GoogleOAuthResult{}, fmt.Errorf("%w: Gmail access was not granted", errOAuthProvider)
+		return OAuthResult{}, fmt.Errorf("%w: Gmail access was not granted", errOAuthProvider)
 	}
 	identity, err := oauth.userInfo(ctx, credentials.AccessToken)
 	if err != nil {
-		return GoogleOAuthResult{}, err
+		return OAuthResult{}, err
 	}
 	if !identity.EmailVerified || identity.Subject == "" || !validIdentityAddress(identity.Email) {
-		return GoogleOAuthResult{}, errOAuthIdentity
+		return OAuthResult{}, errOAuthIdentity
 	}
 	identity.Email = strings.ToLower(strings.TrimSpace(identity.Email))
 	if intent == "login" {
-		userID, err = oauth.resolveLoginUser(ctx, identity)
+		userID, err = resolveLoginUser(ctx, oauth.pool, "google", identity.Subject, identity.Email)
 		if err != nil {
-			return GoogleOAuthResult{}, err
+			return OAuthResult{}, err
 		}
 		if err := ensurePostgresUser(ctx, oauth.pool, userID, identity.Email); err != nil {
-			return GoogleOAuthResult{}, err
+			return OAuthResult{}, err
 		}
 	}
 	accountID, err := oauth.saveAccount(ctx, userID, identity, &credentials)
 	if err != nil {
-		return GoogleOAuthResult{}, err
+		return OAuthResult{}, err
 	}
-	return GoogleOAuthResult{Intent: intent, UserID: userID, AccountID: accountID, Address: identity.Email}, nil
+	return OAuthResult{Intent: intent, UserID: userID, AccountID: accountID, Address: identity.Email}, nil
 }
 
 func containsString(values []string, target string) bool {
@@ -225,20 +225,20 @@ func containsString(values []string, target string) bool {
 	return false
 }
 
-func (oauth *GoogleOAuth) resolveLoginUser(ctx context.Context, identity googleIdentity) (string, error) {
+func resolveLoginUser(ctx context.Context, pool *pgxpool.Pool, provider, subject, address string) (string, error) {
 	var userID string
-	err := oauth.pool.QueryRow(ctx, `SELECT user_id::text FROM mail_accounts
-		WHERE provider = 'google' AND provider_subject = $1`, identity.Subject).Scan(&userID)
+	err := pool.QueryRow(ctx, `SELECT user_id::text FROM mail_accounts
+		WHERE provider = $1 AND provider_subject = $2`, provider, subject).Scan(&userID)
 	if err == nil {
 		return userID, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("find product account: %w", err)
 	}
-	err = oauth.pool.QueryRow(ctx, "SELECT id::text FROM users WHERE email = $1", identity.Email).Scan(&userID)
+	err = pool.QueryRow(ctx, "SELECT id::text FROM users WHERE email = $1", address).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err := oauth.pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1)
-			ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id::text`, identity.Email).Scan(&userID); err != nil {
+		if err := pool.QueryRow(ctx, `INSERT INTO users (email) VALUES ($1)
+			ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id::text`, address).Scan(&userID); err != nil {
 			return "", fmt.Errorf("create product account: %w", err)
 		}
 		return userID, nil
@@ -246,13 +246,13 @@ func (oauth *GoogleOAuth) resolveLoginUser(ctx context.Context, identity googleI
 	if err != nil {
 		return "", fmt.Errorf("find product account email: %w", err)
 	}
-	var hasGoogleIdentity bool
-	if err := oauth.pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM mail_accounts WHERE user_id = $1 AND provider = 'google' AND provider_subject IS NOT NULL
-	)`, userID).Scan(&hasGoogleIdentity); err != nil {
+	var hasProviderIdentity bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM mail_accounts WHERE user_id = $1 AND provider = $2 AND provider_subject IS NOT NULL
+	)`, userID, provider).Scan(&hasProviderIdentity); err != nil {
 		return "", fmt.Errorf("check product account identity: %w", err)
 	}
-	if hasGoogleIdentity {
+	if hasProviderIdentity {
 		return "", errOAuthIdentity
 	}
 	return userID, nil

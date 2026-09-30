@@ -6,9 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -57,7 +60,7 @@ func TestMicrosoftOAuthConnectsAccountWithProviderBoundState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, err := oauth.Start(t.Context(), fixture.userID)
+	start, err := oauth.Start(t.Context(), "add_account", fixture.userID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,5 +99,52 @@ func TestMicrosoftOAuthConnectsAccountWithProviderBoundState(t *testing.T) {
 	if err := cipher.Decrypt(encrypted, &credentials); err != nil || providerName != "microsoft" || subject != "microsoft-subject-1" ||
 		credentials.RefreshToken != "microsoft-refresh" || bytes.Contains(encrypted, []byte("microsoft-access")) {
 		t.Fatalf("stored Microsoft account provider=%q subject=%q credentials=%#v error=%v", providerName, subject, credentials, err)
+	}
+	login, err := oauth.Start(t.Context(), "login", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginURL, err := url.Parse(login.AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedChallenge = loginURL.Query().Get("code_challenge")
+	loginResult, err := oauth.Complete(t.Context(), login.State, login.Binding, "code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loginResult.Intent != "login" || loginResult.UserID != fixture.userID {
+		t.Fatalf("Microsoft login result is %#v", loginResult)
+	}
+
+	sessions := NewPostgresSessionManager(fixture.store.pool)
+	api := NewAPI(fixture.store, sessions, nil, APIOptions{Microsoft: oauth}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	loginRequest := httptest.NewRequest(http.MethodGet, "/api/v1/auth/microsoft/start", nil)
+	loginResponse := httptest.NewRecorder()
+	api.ServeHTTP(loginResponse, loginRequest)
+	if loginResponse.Code != http.StatusSeeOther || !strings.HasPrefix(loginResponse.Header().Get("Location"), provider.URL+"/authorize?") {
+		t.Fatalf("Microsoft login start status is %d", loginResponse.Code)
+	}
+	callbackURL, err := url.Parse(loginResponse.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedChallenge = callbackURL.Query().Get("code_challenge")
+	callbackRequest := httptest.NewRequest(http.MethodGet, "/api/v1/auth/microsoft/callback?state="+
+		url.QueryEscape(callbackURL.Query().Get("state"))+"&code=route-code", nil)
+	callbackRequest.AddCookie(loginResponse.Result().Cookies()[0])
+	callbackResponse := httptest.NewRecorder()
+	api.ServeHTTP(callbackResponse, callbackRequest)
+	if callbackResponse.Code != http.StatusSeeOther {
+		t.Fatalf("Microsoft callback status is %d: %s", callbackResponse.Code, callbackResponse.Body.String())
+	}
+	var hasSession bool
+	for _, cookie := range callbackResponse.Result().Cookies() {
+		if cookie.Name == sessionCookieName && cookie.Value != "" {
+			hasSession = true
+		}
+	}
+	if !hasSession {
+		t.Fatal("Microsoft login callback did not create a session")
 	}
 }

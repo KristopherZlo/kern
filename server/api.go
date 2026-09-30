@@ -54,9 +54,11 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	api := &API{store: store, sessions: sessions, google: google, microsoft: options.Microsoft, options: options, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
+	mux.HandleFunc("GET /api/v1/auth/providers", api.authProviders)
 	mux.HandleFunc("POST /api/v1/auth/development", api.developmentLogin)
 	mux.HandleFunc("GET /api/v1/auth/google/start", api.googleLoginStart)
 	mux.HandleFunc("GET /api/v1/auth/google/callback", api.googleCallback)
+	mux.HandleFunc("GET /api/v1/auth/microsoft/start", api.microsoftLoginStart)
 	mux.HandleFunc("GET /api/v1/auth/microsoft/callback", api.microsoftCallback)
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /api/v1/auth/session", api.sessionInfo)
@@ -168,13 +170,27 @@ func (api *API) microsoftAccountStart(writer http.ResponseWriter, request *http.
 		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Outlook account connection is not configured.")
 		return
 	}
-	start, err := api.microsoft.Start(request.Context(), requestSession(request).UserID)
+	start, err := api.microsoft.Start(request.Context(), "add_account", requestSession(request).UserID)
 	if err != nil {
 		api.writeStoreError(writer, err)
 		return
 	}
 	api.setOAuthBindingCookie(writer, start.Binding)
 	writeData(writer, http.StatusOK, map[string]string{"authorizationUrl": start.AuthorizationURL})
+}
+
+func (api *API) microsoftLoginStart(writer http.ResponseWriter, request *http.Request) {
+	if api.microsoft == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Microsoft sign-in is not configured.")
+		return
+	}
+	start, err := api.microsoft.Start(request.Context(), "login", "")
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	api.setOAuthBindingCookie(writer, start.Binding)
+	http.Redirect(writer, request, start.AuthorizationURL, http.StatusSeeOther)
 }
 
 func (api *API) microsoftCallback(writer http.ResponseWriter, request *http.Request) {
@@ -201,6 +217,15 @@ func (api *API) microsoftCallback(writer http.ResponseWriter, request *http.Requ
 		}
 		api.redirectOAuthResult(writer, request, appURL, oauthErrorReason(err))
 		return
+	}
+	if result.Intent == "login" {
+		credentials, err := api.sessions.Create(request.Context(), result.UserID, "Web browser")
+		if err != nil {
+			api.logger.Error("Microsoft session creation failed", "error", err)
+			api.redirectOAuthResult(writer, request, appURL, "session_failed")
+			return
+		}
+		api.setSessionCookies(writer, credentials)
 	}
 	if api.options.TriggerAccountSync != nil {
 		api.options.TriggerAccountSync(result.AccountID)
@@ -235,8 +260,15 @@ func (api *API) health(writer http.ResponseWriter, _ *http.Request) {
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func (api *API) authProviders(writer http.ResponseWriter, _ *http.Request) {
+	writeData(writer, http.StatusOK, map[string]bool{
+		"google":    api.google != nil,
+		"microsoft": api.microsoft != nil,
+	})
+}
+
 func (api *API) developmentLogin(writer http.ResponseWriter, request *http.Request) {
-	if !api.options.AllowDevelopmentAuth || api.google != nil {
+	if !api.options.AllowDevelopmentAuth || api.google != nil || api.microsoft != nil {
 		writeError(writer, http.StatusNotFound, "not_found", "The requested endpoint does not exist.")
 		return
 	}

@@ -79,8 +79,11 @@ func NewMicrosoftOAuth(pool *pgxpool.Pool, cipher *CredentialCipher, config Micr
 	return &MicrosoftOAuth{pool: pool, cipher: cipher, config: config}, nil
 }
 
-func (oauth *MicrosoftOAuth) Start(ctx context.Context, userID string) (OAuthStart, error) {
-	if strings.TrimSpace(userID) == "" {
+func (oauth *MicrosoftOAuth) Start(ctx context.Context, intent, userID string) (OAuthStart, error) {
+	if intent != "login" && intent != "add_account" {
+		return OAuthStart{}, errInvalid
+	}
+	if (intent == "login" && userID != "") || (intent == "add_account" && strings.TrimSpace(userID) == "") {
 		return OAuthStart{}, errInvalid
 	}
 	state, err := randomToken()
@@ -106,10 +109,14 @@ func (oauth *MicrosoftOAuth) Start(ctx context.Context, userID string) (OAuthSta
 	if _, err := oauth.pool.Exec(ctx, "DELETE FROM oauth_states WHERE expires_at <= now()"); err != nil {
 		return OAuthStart{}, fmt.Errorf("clear expired OAuth states: %w", err)
 	}
+	var databaseUserID any
+	if userID != "" {
+		databaseUserID = userID
+	}
 	if _, err := oauth.pool.Exec(ctx, `INSERT INTO oauth_states (
 		state_hash, binding_hash, encrypted_verifier, intent, user_id, expires_at, provider
-	) VALUES ($1, $2, $3, 'add_account', $4, $5, 'microsoft')`, stateHash[:], bindingHash[:], encryptedVerifier,
-		userID, time.Now().UTC().Add(oauthStateLifetime)); err != nil {
+	) VALUES ($1, $2, $3, $4, $5, $6, 'microsoft')`, stateHash[:], bindingHash[:], encryptedVerifier,
+		intent, databaseUserID, time.Now().UTC().Add(oauthStateLifetime)); err != nil {
 		return OAuthStart{}, fmt.Errorf("store Microsoft OAuth state: %w", err)
 	}
 	challengeHash := sha256.Sum256([]byte(verifier))
@@ -127,52 +134,61 @@ func (oauth *MicrosoftOAuth) Start(ctx context.Context, userID string) (OAuthSta
 	return OAuthStart{AuthorizationURL: oauth.config.AuthURL + "?" + parameters.Encode(), State: state, Binding: binding}, nil
 }
 
-func (oauth *MicrosoftOAuth) Complete(ctx context.Context, state, binding, code string) (GoogleOAuthResult, error) {
+func (oauth *MicrosoftOAuth) Complete(ctx context.Context, state, binding, code string) (OAuthResult, error) {
 	if !validOAuthToken(state) || !validOAuthToken(binding) || strings.TrimSpace(code) == "" {
-		return GoogleOAuthResult{}, errOAuthInvalidState
+		return OAuthResult{}, errOAuthInvalidState
 	}
 	stateHash := sha256.Sum256([]byte(state))
 	bindingHash := sha256.Sum256([]byte(binding))
-	var userID string
+	var intent, userID string
 	var encryptedVerifier []byte
 	err := oauth.pool.QueryRow(ctx, `DELETE FROM oauth_states
 		WHERE state_hash = $1 AND binding_hash = $2 AND expires_at > now() AND provider = 'microsoft'
-		RETURNING user_id::text, encrypted_verifier`, stateHash[:], bindingHash[:]).Scan(&userID, &encryptedVerifier)
+		RETURNING intent, COALESCE(user_id::text, ''), encrypted_verifier`, stateHash[:], bindingHash[:]).Scan(&intent, &userID, &encryptedVerifier)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return GoogleOAuthResult{}, errOAuthInvalidState
+		return OAuthResult{}, errOAuthInvalidState
 	}
 	if err != nil {
-		return GoogleOAuthResult{}, fmt.Errorf("consume Microsoft OAuth state: %w", err)
+		return OAuthResult{}, fmt.Errorf("consume Microsoft OAuth state: %w", err)
 	}
 	var verifier struct {
 		Verifier string `json:"verifier"`
 	}
 	if err := oauth.cipher.Decrypt(encryptedVerifier, &verifier); err != nil || !validOAuthToken(verifier.Verifier) {
-		return GoogleOAuthResult{}, errOAuthInvalidState
+		return OAuthResult{}, errOAuthInvalidState
 	}
 	credentials, err := oauth.exchangeCode(ctx, code, verifier.Verifier)
 	if err != nil {
-		return GoogleOAuthResult{}, err
+		return OAuthResult{}, err
 	}
 	if !microsoftScopeGranted(credentials.Scope, "Mail.ReadWrite") || !microsoftScopeGranted(credentials.Scope, "Mail.Send") {
-		return GoogleOAuthResult{}, fmt.Errorf("%w: Microsoft mail access was not granted", errOAuthProvider)
+		return OAuthResult{}, fmt.Errorf("%w: Microsoft mail access was not granted", errOAuthProvider)
 	}
 	identity, err := oauth.userInfo(ctx, credentials.AccessToken)
 	if err != nil {
-		return GoogleOAuthResult{}, err
+		return OAuthResult{}, err
 	}
 	address := strings.ToLower(strings.TrimSpace(identity.Mail))
 	if address == "" {
 		address = strings.ToLower(strings.TrimSpace(identity.UserPrincipalName))
 	}
 	if identity.ID == "" || !validIdentityAddress(address) {
-		return GoogleOAuthResult{}, errOAuthIdentity
+		return OAuthResult{}, errOAuthIdentity
+	}
+	if intent == "login" {
+		userID, err = resolveLoginUser(ctx, oauth.pool, "microsoft", identity.ID, address)
+		if err != nil {
+			return OAuthResult{}, err
+		}
+		if err := ensurePostgresUser(ctx, oauth.pool, userID, address); err != nil {
+			return OAuthResult{}, err
+		}
 	}
 	accountID, err := oauth.saveAccount(ctx, userID, identity, address, &credentials)
 	if err != nil {
-		return GoogleOAuthResult{}, err
+		return OAuthResult{}, err
 	}
-	return GoogleOAuthResult{Intent: "add_account", UserID: userID, AccountID: accountID, Address: address}, nil
+	return OAuthResult{Intent: intent, UserID: userID, AccountID: accountID, Address: address}, nil
 }
 
 func microsoftScopeGranted(scopes, target string) bool {
