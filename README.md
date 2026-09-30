@@ -40,7 +40,7 @@ On desktop, drag the dividers beside the conversation list or Shared content pan
 
 Click **Search mail** or press **Ctrl+K** (Cmd+K on macOS) to open mail search. Use the arrow keys to select a result, Enter to open it, and Escape to close search. Spam shows only messages with Gmail's spam label; other messages from the same sender remain in normal mail.
 
-Email text follows the selected theme. Kern keeps safe sizes and spacing from HTML mail, including image widths. Remote images load when their message approaches the visible area. After an upgrade, the server re-imports existing Gmail messages in bounded passes so older mail gets the improved layout.
+Email text follows the selected theme. Kern keeps safe sizes and spacing from HTML mail, including image widths. Kern blocks remote images until you select **Load external images** for that message. After an upgrade, the server re-imports existing Gmail messages in bounded passes so older mail gets the improved layout.
 
 The Translate action uses the browser's built-in translation service when it is available. Other browsers offer an explicit Google Translate link instead of sending message text automatically.
 
@@ -91,6 +91,17 @@ For source development with real mail, start PostgreSQL with Compose, pass datab
 Use the same image and database behind an HTTPS reverse proxy. Set `KERN_ENV=production`, `KERN_APP_URL=https://your-domain/`, and `GOOGLE_OAUTH_REDIRECT_URL=https://your-domain/api/v1/auth/google/callback`. Register that callback with Google. Keep application and database ports private. Forward requests to Kern and disable buffering for `/api/v1/events`.
 
 Production requires PostgreSQL, Google OAuth, the credential key, and a built frontend. The image sets `KERN_WEB_ROOT=/app/web`. Back up PostgreSQL and the credential key together; the database alone cannot restore provider access. Test restoration before relying on a backup.
+
+Before public production, complete these Google Cloud tasks:
+
+1. Use separate Google Cloud projects for development and production.
+2. Set the production app audience and publish its branding.
+3. Register only the HTTPS callback for each production domain.
+4. Declare only the five scopes listed in the setup steps on the Data Access page.
+5. Submit the production app for brand and data-access verification.
+6. Keep the project owner, support address, privacy policy, and contact information current.
+
+The `gmail.modify` scope is a [restricted Gmail scope](https://developers.google.com/workspace/gmail/api/auth/scopes). Kern stores Gmail data on its server. If no exception applies, complete the [restricted-scope review and security assessment](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) before public use.
 
 Push notifications are optional. With Go installed, run `go run ./cmd/keygen` from `server`. Add the generated `KERN_VAPID_PUBLIC_KEY`, `KERN_VAPID_PRIVATE_KEY`, and `KERN_VAPID_SUBJECT=mailto:your-address` to `.env`, then recreate the app container. Keep the existing credential key. Enable notifications in Settings. PWA installation and service-worker caching use the built frontend, not the Vite development server.
 
