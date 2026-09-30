@@ -1159,7 +1159,6 @@ export default function App() {
   const messageHighlightTimer = useRef<number | null>(null)
   const liveRefreshTimer = useRef<number | null>(null)
   const manualUnreadMessageIDs = useRef(new Set<string>())
-  const conversationClosedRef = useRef(false)
   const closedConversationIDRef = useRef('')
 
   const availableConversationListWidth = () => {
@@ -1371,7 +1370,6 @@ export default function App() {
       if (target?.isContentEditable || target?.closest('input, textarea, select')) return
       if (!activeIdRef.current) return
       event.preventDefault()
-      conversationClosedRef.current = true
       closedConversationIDRef.current = activeIdRef.current
       activeIdRef.current = ''
       setActiveId('')
@@ -1419,32 +1417,32 @@ export default function App() {
     const selectedSearchResult = searchSelectedID.current === activeId && conversations.find(conversation => conversation.id === activeId)
     if (selectedSearchResult && !nextConversations.some(conversation => conversation.id === activeId)) nextConversations.push(selectedSearchResult)
     if (nextConversations.length > 0) {
-      const selected = conversationClosedRef.current && !activeId ? undefined : nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
+      const selected = closedConversationIDRef.current && !activeId ? undefined : nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
       setConversations(current => nextConversations.map(summary => {
         if (conversationQuery.data?.id !== summary.id) return summary
         const detail = current.find(conversation => conversation.id === summary.id)
         return detail ? { ...summary, messages: detail.messages } : summary
       }))
       if (selected) {
-      if (composerConversationRef.current !== selected.id) {
-        setComposerText(selected.draft ?? '')
-        setComposerHTML(selected.draftHTML ?? '')
-        setComposerAttachments(selected.draftAttachments ?? [])
-        setComposerAccount(selected.draftAccount ?? selected.account)
-        setComposerCc(selected.draftCc?.join(', ') ?? '')
-        setComposerBcc(selected.draftBcc?.join(', ') ?? '')
-        setComposeMode((selected.draftRecipients?.length ?? 0) > 1 ? 'reply-all' : 'reply')
-        const isNewTopicDraft = Boolean(selected.draftAccount && !selected.draftThread)
-        setNewTopic(isNewTopicDraft)
-        setNewSubject(isNewTopicDraft ? selected.draftSubject ?? '' : '')
-        setShowCopies(Boolean(selected.draftCc?.length || selected.draftBcc?.length))
-        setComposerDetailsOpen(isNewTopicDraft || Boolean(selected.draftCc?.length || selected.draftBcc?.length))
-        composerConversationRef.current = selected.id
-      }
-      activeIdRef.current = selected.id
-      setActiveId(selected.id)
-      setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
-      if (selected.id !== activeId) setActiveTopic(messageTopicID(selected.messages.at(-1)))
+        if (composerConversationRef.current !== selected.id) {
+          setComposerText(selected.draft ?? '')
+          setComposerHTML(selected.draftHTML ?? '')
+          setComposerAttachments(selected.draftAttachments ?? [])
+          setComposerAccount(selected.draftAccount ?? selected.account)
+          setComposerCc(selected.draftCc?.join(', ') ?? '')
+          setComposerBcc(selected.draftBcc?.join(', ') ?? '')
+          setComposeMode((selected.draftRecipients?.length ?? 0) > 1 ? 'reply-all' : 'reply')
+          const isNewTopicDraft = Boolean(selected.draftAccount && !selected.draftThread)
+          setNewTopic(isNewTopicDraft)
+          setNewSubject(isNewTopicDraft ? selected.draftSubject ?? '' : '')
+          setShowCopies(Boolean(selected.draftCc?.length || selected.draftBcc?.length))
+          setComposerDetailsOpen(isNewTopicDraft || Boolean(selected.draftCc?.length || selected.draftBcc?.length))
+          composerConversationRef.current = selected.id
+        }
+        activeIdRef.current = selected.id
+        setActiveId(selected.id)
+        setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
+        if (selected.id !== activeId) setActiveTopic(messageTopicID(selected.messages.at(-1)))
       }
     } else {
       setConversations([])
@@ -1710,7 +1708,6 @@ export default function App() {
     const conversation = searchResult ?? filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
     if (!conversation) return
     setConversations(items => items.some(item => item.id === id) ? items : [conversation, ...items])
-    conversationClosedRef.current = false
     closedConversationIDRef.current = ''
     activeIdRef.current = id
     composerConversationRef.current = id
