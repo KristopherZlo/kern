@@ -2400,13 +2400,25 @@ export default function App() {
     const history = messageHistoryRef.current
     if (!history) return
     const timers = new Map<Element, number>()
+    const pendingReadIDs = new Set<string>()
     const targets: Element[] = []
+    let readBatchTimer: number | null = null
     const clearTimer = (target: Element) => {
       const timer = timers.get(target)
       if (timer !== undefined) window.clearTimeout(timer)
       timers.delete(target)
     }
     const clearTimers = () => [...timers.keys()].forEach(clearTimer)
+    const queueRead = (id: string) => {
+      pendingReadIDs.add(id)
+      if (readBatchTimer !== null) return
+      readBatchTimer = window.setTimeout(() => {
+        readBatchTimer = null
+        const ids = [...pendingReadIDs]
+        pendingReadIDs.clear()
+        setMessagesReadState(activeConversation.id, ids, 'read', true)
+      }, 50)
+    }
     const observer = new IntersectionObserver(entries => {
       entries.forEach(entry => {
         if (!entry.isIntersecting || entry.intersectionRatio < 0.6 || document.visibilityState !== 'visible') {
@@ -2419,7 +2431,7 @@ export default function App() {
           timers.delete(target)
           if (document.visibilityState !== 'visible' || !history.contains(target)) return
           observer.unobserve(target)
-          setMessagesReadState(activeConversation.id, [target.id.slice('message-'.length)], 'read', true)
+          queueRead(target.id.slice('message-'.length))
         }, 1_000))
       })
     }, { root: history, threshold: 0.6 })
@@ -2442,6 +2454,7 @@ export default function App() {
       window.cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       clearTimers()
+      if (readBatchTimer !== null) window.clearTimeout(readBatchTimer)
       observer.disconnect()
     }
   }, [activeConversation.id, mailboxQuery.data?.offline, mobilePane, unreadVisibleMessageKey])
