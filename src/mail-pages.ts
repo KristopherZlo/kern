@@ -16,6 +16,10 @@ export function unreadInboundMessageIDs(messages: { id: string; sender: string; 
   return messages.filter(message => message.sender === 'them' && message.readState === 'unread').map(message => message.id)
 }
 
+export function automaticReadMessageIDs(messageIDs: string[], manualUnreadMessageIDs: ReadonlySet<string>): string[] {
+  return messageIDs.filter(id => !manualUnreadMessageIDs.has(id))
+}
+
 export function isEmailFillerText(value: string): boolean {
   return /[\u00ad\u034f\u200b-\u200d\u2060\ufeff]/u.test(value)
     && !/[^\s\u00ad\u034f\u200b-\u200d\u2060\ufeff]/u.test(value)

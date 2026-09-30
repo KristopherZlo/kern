@@ -63,7 +63,7 @@ import {
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
-import { isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
+import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch } from './MailSearch'
 import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, translateInBrowser, translationTargetName } from './browser-translation'
 
@@ -917,25 +917,13 @@ function MessageContent({ message }: { message: MailMessage }) {
   const contentRef = useRef<HTMLDivElement>(null)
   const sections = useMemo(() => message.html ? splitHTMLMessage(message.html) : splitPlainMessage(message.body), [message.body, message.html])
   const blockedImages = useMemo(() => remoteImageCount(message.html), [message.html])
-  useEffect(() => {
-    if (blockedImages === 0 || loadRemote) return
-    const content = contentRef.current
-    if (!content || !('IntersectionObserver' in window)) {
-      setLoadRemote(true)
-      return
-    }
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) return
-      setLoadRemote(true)
-      observer.disconnect()
-    }, { rootMargin: '240px 0px' })
-    observer.observe(content)
-    return () => observer.disconnect()
-  }, [blockedImages, loadRemote])
   const richPart = (html: string) => <div key={imageAttempt} className="message-html" onClick={openRichLink}
     onErrorCapture={event => { if (event.target instanceof HTMLImageElement) { event.target.hidden = true; setImageFailed(true) } }}
     dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? [], loadRemote) }} />
   return <div ref={contentRef} className="message-content">
+    {blockedImages > 0 && !loadRemote && <button className="remote-image-control" type="button" onClick={() => setLoadRemote(true)}>
+      <ImageIcon size={14} /> Load {blockedImages} external {blockedImages === 1 ? 'image' : 'images'}
+    </button>}
     {imageFailed && <button className="remote-image-control" type="button" onClick={() => { setImageFailed(false); setImageAttempt(value => value + 1) }}>
       <RefreshCw size={14} /> Some images did not load. Retry
     </button>}
@@ -1158,6 +1146,8 @@ export default function App() {
   const messageHistoryRef = useRef<HTMLDivElement>(null)
   const scrolledConversationRef = useRef('')
   const messageHighlightTimer = useRef<number | null>(null)
+  const liveRefreshTimer = useRef<number | null>(null)
+  const manualUnreadMessageIDs = useRef(new Set<string>())
 
   const availableConversationListWidth = () => {
     const sidebarWidth = window.innerWidth > 1180 ? (sidebarCollapsed ? 64 : 228) : 0
@@ -1460,17 +1450,26 @@ export default function App() {
 
   useEffect(() => {
     if (!mailboxQuery.data || mailboxQuery.data.offline) return
-    return mailApi.subscribe(event => {
+    const unsubscribe = mailApi.subscribe(event => {
       if (event.type === 'draft.updated' && Date.now() - lastLocalConversationDraftSave.current < 1_500) return
       if (event.type === 'draft.standalone_updated' && Date.now() - lastLocalStandaloneDraftSave.current < 1_500) return
       if (event.type === 'draft.standalone_updated') {
         void standaloneDraftQuery.refetch()
         return
       }
-      void mailboxQuery.refetch()
-      if (activeId) void conversationQuery.refetch()
-      if (searchOpen && debouncedSearch) void searchResultsQuery.refetch()
+      if (liveRefreshTimer.current !== null) return
+      liveRefreshTimer.current = window.setTimeout(() => {
+        liveRefreshTimer.current = null
+        void mailboxQuery.refetch()
+        if (activeId) void conversationQuery.refetch()
+        if (searchOpen && debouncedSearch) void searchResultsQuery.refetch()
+      }, 150)
     })
+    return () => {
+      unsubscribe()
+      if (liveRefreshTimer.current !== null) window.clearTimeout(liveRefreshTimer.current)
+      liveRefreshTimer.current = null
+    }
   }, [activeId, activeFolder, accountFilter, debouncedSearch, searchOpen, mailboxQuery.data?.offline, hasMailbox])
 
   useEffect(() => {
@@ -2373,18 +2372,24 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [pendingSend])
 
-  const setMessagesReadState = (conversationId: string, messageIds: string[], readState: NonNullable<MailMessage['readState']>) => {
+  const setMessagesReadState = (conversationId: string, messageIds: string[], readState: NonNullable<MailMessage['readState']>, automatic = false) => {
     if (mailboxQuery.data?.offline) {
       setSyncError(`Read status changes need a connection. The ${messageIds.length === 1 ? 'message remains' : 'messages remain'} unchanged.`)
       return
     }
-    const ids = new Set(messageIds)
+    const selectedMessageIDs = automatic ? automaticReadMessageIDs(messageIds, manualUnreadMessageIDs.current) : messageIds
+    if (selectedMessageIDs.length === 0) return
+    if (!automatic) selectedMessageIDs.forEach(id => {
+      if (readState === 'unread') manualUnreadMessageIDs.current.add(id)
+      else manualUnreadMessageIDs.current.delete(id)
+    })
+    const ids = new Set(selectedMessageIDs)
     setConversations(items => items.map(item => item.id === conversationId
       ? { ...item, unreadTotal: unreadCount(item) + unreadDelta(item.messages, ids, readState),
         messages: item.messages.map(message => ids.has(message.id) ? { ...message, readState } : message) }
       : item))
     setStatusMenuId(null)
-    runServerMutation(() => mailApi.setReadStates(messageIds, readState))
+    runServerMutation(() => mailApi.setReadStates(selectedMessageIDs, readState))
   }
 
   const setMessageReadState = (conversationId: string, messageId: string, readState: NonNullable<MailMessage['readState']>) =>
@@ -2394,22 +2399,52 @@ export default function App() {
     if (mailboxQuery.data?.offline || unreadVisibleMessageIDs.length === 0 || !('IntersectionObserver' in window)) return
     const history = messageHistoryRef.current
     if (!history) return
+    const timers = new Map<Element, number>()
+    const targets: Element[] = []
+    const clearTimer = (target: Element) => {
+      const timer = timers.get(target)
+      if (timer !== undefined) window.clearTimeout(timer)
+      timers.delete(target)
+    }
+    const clearTimers = () => [...timers.keys()].forEach(clearTimer)
     const observer = new IntersectionObserver(entries => {
-      const ids = entries.filter(entry => entry.isIntersecting).map(entry => {
-        observer.unobserve(entry.target)
-        return entry.target.id.slice('message-'.length)
+      entries.forEach(entry => {
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.6 || document.visibilityState !== 'visible') {
+          clearTimer(entry.target)
+          return
+        }
+        if (timers.has(entry.target)) return
+        const target = entry.target
+        timers.set(target, window.setTimeout(() => {
+          timers.delete(target)
+          if (document.visibilityState !== 'visible' || !history.contains(target)) return
+          observer.unobserve(target)
+          setMessagesReadState(activeConversation.id, [target.id.slice('message-'.length)], 'read', true)
+        }, 1_000))
       })
-      if (ids.length > 0) setMessagesReadState(activeConversation.id, ids, 'read')
-    }, { root: history })
+    }, { root: history, threshold: 0.6 })
     const frame = window.requestAnimationFrame(() => unreadVisibleMessageIDs.forEach(id => {
       const message = document.getElementById(`message-${id}`)
-      if (message && history.contains(message)) observer.observe(message)
+      if (message && history.contains(message)) {
+        targets.push(message)
+        observer.observe(message)
+      }
     }))
+    const handleVisibilityChange = () => {
+      clearTimers()
+      if (document.visibilityState === 'visible') targets.forEach(target => {
+        observer.unobserve(target)
+        observer.observe(target)
+      })
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
       window.cancelAnimationFrame(frame)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      clearTimers()
       observer.disconnect()
     }
-  }, [activeConversation.id, mailboxQuery.data?.offline, unreadVisibleMessageKey])
+  }, [activeConversation.id, mailboxQuery.data?.offline, mobilePane, unreadVisibleMessageKey])
 
   const requestUnsubscribe = (message: MailMessage) => {
     const unsubscribeURL = message.unsubscribeUrl

@@ -23,6 +23,7 @@
   --amber: #9a6a22;
   --amber-soft: #f5ecda;
   --danger: #9b342a;
+  --focus-ring: #5f6660;
   --on-accent: #fff;
   --scrim: rgb(27 31 28 / 46%);
 }
@@ -65,8 +66,8 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 1px solid currentColor;
-  outline-offset: 1px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .app-shell {
@@ -1007,7 +1008,7 @@ html.resizing-panes * {
 
 .conversation-row:focus-visible {
   z-index: 1;
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -2027,7 +2028,7 @@ html.resizing-panes * {
 }
 
 .message-block:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -2908,7 +2909,7 @@ input[aria-invalid='true'] {
 }
 
 .folder-manager-list input:focus-visible + svg {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }
 
@@ -4459,6 +4460,7 @@ input[aria-invalid='true'] {
   --green-soft: #33303b;
   --amber: #e5c07b;
   --amber-soft: #3b3429;
+  --focus-ring: #a8ada8;
   --on-accent: #1e1e1e;
   --danger: #e08378;
   --scrim: rgb(0 0 0 / 55%);
@@ -5293,7 +5295,7 @@ input[aria-invalid='true'] {
 }
 
 .search-trigger:hover { border-color: var(--accent); }
-.search-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.search-trigger:focus-visible { outline-color: var(--focus-ring); }
 
 .search-trigger span { flex: 1; }
 .search-trigger kbd, .mail-search kbd { font: inherit; font-size: 11px; color: var(--muted); }
