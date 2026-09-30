@@ -1769,14 +1769,14 @@ html.resizing-panes * {
   border-radius: 8px;
   text-align: left;
   color: var(--ink);
-  background: #faf9f7;
+  background: var(--surface-warm);
   cursor: pointer;
   text-decoration: none;
 }
 
 .attachment-card:hover {
-  border-color: #cfc6bd;
-  background: #f6f3ef;
+  border-color: var(--line-strong);
+  background: var(--canvas);
 }
 
 .attachment-card.unavailable {
@@ -1790,8 +1790,8 @@ html.resizing-panes * {
   height: 34px;
   border-radius: 7px;
   place-items: center;
-  color: #8e4d34;
-  background: #f0e2d9;
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .attachment-card strong,
@@ -2529,7 +2529,7 @@ input[aria-invalid='true'] {
 
 .textarea-resize:hover {
   color: var(--ink);
-  background: #eeece7;
+  background: var(--surface-warm);
 }
 
 .composer .rich-editor-input:focus {
@@ -2610,7 +2610,7 @@ input[aria-invalid='true'] {
 
 .composer-attachments button:hover {
   color: var(--ink);
-  background: #ece9e4;
+  background: var(--line);
 }
 
 .composer-attachments button:disabled,
