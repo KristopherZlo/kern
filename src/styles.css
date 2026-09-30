@@ -180,27 +180,10 @@ select:focus-visible {
 }
 
 .provider-mark {
-  display: grid;
   width: 20px;
   height: 20px;
-  place-items: center;
+  object-fit: contain;
 }
-
-.google-mark {
-  font: 700 15px/1 Arial, sans-serif;
-  color: #4285f4;
-}
-
-.microsoft-mark {
-  grid-template-columns: repeat(2, 8px);
-  grid-template-rows: repeat(2, 8px);
-  gap: 2px;
-}
-
-.microsoft-mark i:nth-child(1) { background: #f25022; }
-.microsoft-mark i:nth-child(2) { background: #7fba00; }
-.microsoft-mark i:nth-child(3) { background: #00a4ef; }
-.microsoft-mark i:nth-child(4) { background: #ffb900; }
 
 .sign-in-note {
   padding-top: 2px;

@@ -3018,8 +3018,8 @@ export default function App() {
           <header className="sign-in-brand"><span className="brand-mark">K</span><strong>Kern</strong></header>
           <div className="sign-in-copy"><h1>Mail, organized around conversations.</h1><p>Sign in with the account you want to read and send from.</p></div>
           <div className="sign-in-actions">
-            {authProvidersQuery.data?.google !== false && <a className="provider-sign-in" href="/api/v1/auth/google/start"><span className="provider-mark google-mark" aria-hidden="true">G</span><span>Continue with Google</span></a>}
-            {authProvidersQuery.data?.microsoft !== false && <a className="provider-sign-in" href="/api/v1/auth/microsoft/start"><span className="provider-mark microsoft-mark" aria-hidden="true"><i /><i /><i /><i /></span><span>Continue with Microsoft</span></a>}
+            {authProvidersQuery.data?.google !== false && <a className="provider-sign-in" href="/api/v1/auth/google/start"><img className="provider-mark" src="/google-logo.svg" alt="" /><span>Continue with Google</span></a>}
+            {authProvidersQuery.data?.microsoft !== false && <a className="provider-sign-in" href="/api/v1/auth/microsoft/start"><img className="provider-mark" src="/microsoft-logo.svg" alt="" /><span>Continue with Microsoft</span></a>}
             {authProvidersQuery.data && !authProvidersQuery.data.google && !authProvidersQuery.data.microsoft && <p className="form-error">No sign-in provider is configured.</p>}
           </div>
           <small className="sign-in-note">Kern requests mail access only after you choose a provider.</small>
