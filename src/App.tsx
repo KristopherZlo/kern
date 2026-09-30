@@ -1579,6 +1579,7 @@ export default function App() {
         - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
       return score(b) - score(a)
     }), [accountFilter, activeFolder, conversations, hasMailbox, mailboxConversationIDs])
+  const folderIsLoading = mailboxQuery.isPlaceholderData && mailboxQuery.isFetching
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
   const topicMessages = messagesForTopic(activeConversation.messages, activeTopic)
@@ -2886,7 +2887,8 @@ export default function App() {
           ))}
         </div>
 
-        <div className="conversation-rows" onScroll={handleConversationListScroll}>
+        <div className={`conversation-rows${folderIsLoading ? ' loading' : ''}`} aria-busy={folderIsLoading} onScroll={handleConversationListScroll}>
+          {folderIsLoading ? <div className="page-loader" role="status" aria-label="Loading conversations"><LoaderCircle size={22} /></div> : <>
           {filteredConversations.length === 0 && (
             <div className="empty-state"><Search size={22} /><strong>No conversations found</strong><span>Try another folder or search your mail.</span></div>
           )}
@@ -2928,6 +2930,7 @@ export default function App() {
           })}
           {mailboxQuery.hasNextPage && <div className="page-loader" role="status" aria-label={mailboxQuery.isFetchingNextPage ? 'Loading more conversations' : undefined}>{mailboxQuery.isFetchingNextPage && <LoaderCircle size={19} />}</div>}
           {mailboxQuery.isFetchNextPageError && <p className="form-error" role="alert">{apiErrorMessage(mailboxQuery.error)}</p>}
+          </>}
         </div>
 
         <button className="mobile-compose" type="button" aria-label="New message" onClick={openNewMail}><Pencil size={20} /></button>

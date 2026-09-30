@@ -731,6 +731,12 @@ html.resizing-panes * {
   overscroll-behavior: contain;
 }
 
+.conversation-rows.loading {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
 .conversation-row {
   position: relative;
   display: grid;
