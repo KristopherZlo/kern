@@ -18,11 +18,12 @@ import (
 )
 
 type API struct {
-	store    Store
-	sessions *SessionManager
-	google   *GoogleOAuth
-	options  APIOptions
-	logger   *slog.Logger
+	store     Store
+	sessions  *SessionManager
+	google    *GoogleOAuth
+	microsoft *MicrosoftOAuth
+	options   APIOptions
+	logger    *slog.Logger
 }
 
 const developmentUserID = "00000000-0000-0000-0000-000000000001"
@@ -40,6 +41,7 @@ type APIOptions struct {
 	TriggerOutbox        func()
 	ProviderActions      *ProviderActions
 	PushSubscriptions    PushSubscriptions
+	Microsoft            *MicrosoftOAuth
 	eventKeepAlive       time.Duration
 }
 
@@ -49,12 +51,13 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	if options.eventKeepAlive <= 0 {
 		options.eventKeepAlive = 25 * time.Second
 	}
-	api := &API{store: store, sessions: sessions, google: google, options: options, logger: logger}
+	api := &API{store: store, sessions: sessions, google: google, microsoft: options.Microsoft, options: options, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", api.health)
 	mux.HandleFunc("POST /api/v1/auth/development", api.developmentLogin)
 	mux.HandleFunc("GET /api/v1/auth/google/start", api.googleLoginStart)
 	mux.HandleFunc("GET /api/v1/auth/google/callback", api.googleCallback)
+	mux.HandleFunc("GET /api/v1/auth/microsoft/callback", api.microsoftCallback)
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /api/v1/auth/session", api.sessionInfo)
 	protected.HandleFunc("POST /api/v1/auth/logout", api.logout)
@@ -65,6 +68,7 @@ func NewAPI(store Store, sessions *SessionManager, google *GoogleOAuth, options 
 	protected.HandleFunc("DELETE /api/v1/settings/push-subscription", api.deletePushSubscription)
 	protected.HandleFunc("GET /api/v1/accounts", api.accounts)
 	protected.HandleFunc("POST /api/v1/accounts/google/start", api.googleAccountStart)
+	protected.HandleFunc("POST /api/v1/accounts/microsoft/start", api.microsoftAccountStart)
 	protected.HandleFunc("PATCH /api/v1/accounts/{id}", api.patchAccount)
 	protected.HandleFunc("DELETE /api/v1/accounts/{id}", api.deleteAccount)
 	protected.HandleFunc("POST /api/v1/accounts/{id}/sync", api.syncAccount)
@@ -127,12 +131,12 @@ func (api *API) googleCallback(writer http.ResponseWriter, request *http.Request
 	}
 	if request.URL.Query().Get("error") != "" {
 		api.clearOAuthBindingCookie(writer)
-		api.redirectOAuthResult(writer, request, "denied")
+		api.redirectOAuthResult(writer, request, api.google.config.AppURL, "denied")
 		return
 	}
 	binding, err := request.Cookie(oauthBindingCookieName)
 	if err != nil {
-		api.redirectOAuthResult(writer, request, "invalid_state")
+		api.redirectOAuthResult(writer, request, api.google.config.AppURL, "invalid_state")
 		return
 	}
 	result, err := api.google.Complete(request.Context(), request.URL.Query().Get("state"), binding.Value, request.URL.Query().Get("code"))
@@ -141,14 +145,14 @@ func (api *API) googleCallback(writer http.ResponseWriter, request *http.Request
 		if !errors.Is(err, errOAuthInvalidState) && !errors.Is(err, errOAuthProvider) && !errors.Is(err, errOAuthIdentity) {
 			api.logger.Error("Google OAuth callback failed", "error", err)
 		}
-		api.redirectOAuthResult(writer, request, oauthErrorReason(err))
+		api.redirectOAuthResult(writer, request, api.google.config.AppURL, oauthErrorReason(err))
 		return
 	}
 	if result.Intent == "login" {
 		credentials, err := api.sessions.Create(request.Context(), result.UserID, "Web browser")
 		if err != nil {
 			api.logger.Error("Google session creation failed", "error", err)
-			api.redirectOAuthResult(writer, request, "session_failed")
+			api.redirectOAuthResult(writer, request, api.google.config.AppURL, "session_failed")
 			return
 		}
 		api.setSessionCookies(writer, credentials)
@@ -156,7 +160,52 @@ func (api *API) googleCallback(writer http.ResponseWriter, request *http.Request
 	if api.options.TriggerAccountSync != nil {
 		api.options.TriggerAccountSync(result.AccountID)
 	}
-	api.redirectOAuthResult(writer, request, "connected")
+	api.redirectOAuthResult(writer, request, api.google.config.AppURL, "connected")
+}
+
+func (api *API) microsoftAccountStart(writer http.ResponseWriter, request *http.Request) {
+	if api.microsoft == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Outlook account connection is not configured.")
+		return
+	}
+	start, err := api.microsoft.Start(request.Context(), requestSession(request).UserID)
+	if err != nil {
+		api.writeStoreError(writer, err)
+		return
+	}
+	api.setOAuthBindingCookie(writer, start.Binding)
+	writeData(writer, http.StatusOK, map[string]string{"authorizationUrl": start.AuthorizationURL})
+}
+
+func (api *API) microsoftCallback(writer http.ResponseWriter, request *http.Request) {
+	if api.microsoft == nil {
+		writeError(writer, http.StatusServiceUnavailable, "provider_unavailable", "Outlook account connection is not configured.")
+		return
+	}
+	appURL := api.microsoft.config.AppURL
+	if request.URL.Query().Get("error") != "" {
+		api.clearOAuthBindingCookie(writer)
+		api.redirectOAuthResult(writer, request, appURL, "denied")
+		return
+	}
+	binding, err := request.Cookie(oauthBindingCookieName)
+	if err != nil {
+		api.redirectOAuthResult(writer, request, appURL, "invalid_state")
+		return
+	}
+	result, err := api.microsoft.Complete(request.Context(), request.URL.Query().Get("state"), binding.Value, request.URL.Query().Get("code"))
+	api.clearOAuthBindingCookie(writer)
+	if err != nil {
+		if !errors.Is(err, errOAuthInvalidState) && !errors.Is(err, errOAuthProvider) && !errors.Is(err, errOAuthIdentity) {
+			api.logger.Error("Microsoft OAuth callback failed", "error", err)
+		}
+		api.redirectOAuthResult(writer, request, appURL, oauthErrorReason(err))
+		return
+	}
+	if api.options.TriggerAccountSync != nil {
+		api.options.TriggerAccountSync(result.AccountID)
+	}
+	api.redirectOAuthResult(writer, request, appURL, "connected")
 }
 
 func oauthErrorReason(err error) string {
@@ -170,8 +219,8 @@ func oauthErrorReason(err error) string {
 	}
 }
 
-func (api *API) redirectOAuthResult(writer http.ResponseWriter, request *http.Request, result string) {
-	target, err := url.Parse(api.google.config.AppURL)
+func (api *API) redirectOAuthResult(writer http.ResponseWriter, request *http.Request, appURL, result string) {
+	target, err := url.Parse(appURL)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "internal_error", "The sign-in result cannot be opened.")
 		return
@@ -369,7 +418,7 @@ func (api *API) syncAccount(writer http.ResponseWriter, request *http.Request) {
 	}
 	owned := false
 	for _, account := range accounts {
-		if account.ID == accountID && account.Provider == "google" {
+		if account.ID == accountID && (account.Provider == "google" || account.Provider == "microsoft") {
 			owned = true
 			break
 		}
@@ -940,12 +989,12 @@ func (api *API) clearSessionCookies(writer http.ResponseWriter) {
 }
 
 func (api *API) setOAuthBindingCookie(writer http.ResponseWriter, binding string) {
-	http.SetCookie(writer, &http.Cookie{Name: oauthBindingCookieName, Value: binding, Path: "/api/v1/auth/google/callback",
+	http.SetCookie(writer, &http.Cookie{Name: oauthBindingCookieName, Value: binding, Path: "/api/v1/auth/",
 		MaxAge: int(oauthStateLifetime.Seconds()), HttpOnly: true, Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
 }
 
 func (api *API) clearOAuthBindingCookie(writer http.ResponseWriter) {
-	http.SetCookie(writer, &http.Cookie{Name: oauthBindingCookieName, Value: "", Path: "/api/v1/auth/google/callback",
+	http.SetCookie(writer, &http.Cookie{Name: oauthBindingCookieName, Value: "", Path: "/api/v1/auth/",
 		MaxAge: -1, HttpOnly: true, Secure: api.options.SecureCookies, SameSite: http.SameSiteLaxMode})
 }
 
@@ -967,7 +1016,7 @@ func (api *API) writeStoreError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusConflict, "provider_authorization", "Reconnect the email account and try again.")
 	case errors.Is(err, errProviderRateLimit):
 		writer.Header().Set("Retry-After", "60")
-		writeError(writer, http.StatusTooManyRequests, "provider_rate_limit", "Gmail is busy. Wait a minute and try again.")
+		writeError(writer, http.StatusTooManyRequests, "provider_rate_limit", "The mail provider is busy. Wait a minute and try again.")
 	default:
 		api.logger.Error("request failed", "error", err)
 		writeError(writer, http.StatusInternalServerError, "internal_error", "The request failed.")

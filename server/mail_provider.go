@@ -18,6 +18,7 @@ type ProviderMessageRef struct {
 type ProviderMessagePage struct {
 	Messages      []ProviderMessageRef
 	NextPageToken string
+	SyncCursor    string
 }
 
 type ProviderHeader struct {
@@ -65,9 +66,10 @@ type ProviderHistoryPage struct {
 }
 
 type ProviderSentMessage struct {
-	ID       string   `json:"id"`
-	ThreadID string   `json:"threadId"`
-	LabelIDs []string `json:"labelIds"`
+	ID               string   `json:"id"`
+	ThreadID         string   `json:"threadId"`
+	LabelIDs         []string `json:"labelIds"`
+	DeferredIdentity bool     `json:"-"`
 }
 
 type ContactAvatarProvider interface {

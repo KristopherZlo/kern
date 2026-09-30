@@ -3154,6 +3154,12 @@ input[aria-invalid='true'] {
   color: var(--green);
 }
 
+.settings-account-connect,
+.sign-in-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .settings-choice {
   display: grid;
   grid-auto-columns: 1fr;

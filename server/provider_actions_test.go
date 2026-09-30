@@ -81,6 +81,27 @@ func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 	}
 }
 
+func TestProviderActionsRouteMicrosoftReadState(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	if _, err := fixture.store.pool.Exec(t.Context(), `UPDATE mail_accounts SET provider = 'microsoft' WHERE id = $1`, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	google := &recordingProvider{}
+	microsoft := &recordingProvider{}
+	actions := NewMultiProviderActions(fixture.store.pool, map[string]MailProvider{"google": google, "microsoft": microsoft},
+		fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := actions.SetReadStates(t.Context(), fixture.userID, []string{fixture.firstMessageID}, "read"); err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := actions.ProcessReadStateJobs(t.Context()); err != nil || !processed {
+		t.Fatalf("processed is %t, error is %v", processed, err)
+	}
+	if len(google.modifications) != 0 || len(microsoft.modifications) != 1 ||
+		microsoft.modifications[0].accountID != fixture.accountID || !containsString(microsoft.modifications[0].remove, "UNREAD") {
+		t.Fatalf("Google modifications are %#v; Microsoft modifications are %#v", google.modifications, microsoft.modifications)
+	}
+}
+
 func TestProviderActionsKeepReadStateUntilGmailAcceptsIt(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{modifyErr: errors.New("temporary provider failure")}

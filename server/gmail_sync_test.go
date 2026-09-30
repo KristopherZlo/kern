@@ -24,6 +24,7 @@ type fakeMailProvider struct {
 	attachments   map[string][]byte
 	messageCalls  map[string]int
 	listTokens    []string
+	syncCursor    string
 }
 
 type recordingPushNotifier struct {
@@ -63,8 +64,34 @@ func (provider *fakeMailProvider) ListMessages(_ context.Context, _, token strin
 	page := ProviderMessagePage{Messages: provider.list[start:end]}
 	if end < len(provider.list) {
 		page.NextPageToken = strconv.Itoa(end)
+	} else {
+		page.SyncCursor = provider.syncCursor
 	}
 	return page, nil
+}
+
+func TestMailSyncerStoresProviderCursorAfterInitialDelta(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	if _, err := fixture.store.pool.Exec(t.Context(), `UPDATE mail_accounts SET provider = 'microsoft',
+		encrypted_credentials = $2 WHERE id = $1`, fixture.accountID, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeMailProvider{
+		profile:  ProviderProfile{Address: "owner@example.com", HistoryID: microsoftInitialCursor},
+		list:     []ProviderMessageRef{{ID: "provider-message-1", ThreadID: "provider-thread-1"}},
+		messages: make(map[string]ProviderMessage), history: make(map[string]ProviderHistoryPage), syncCursor: "graph-delta-cursor",
+	}
+	syncer := NewMailSyncer(fixture.store.pool, provider, "microsoft", fixture.store, testLogger(), nil, 20)
+	if err := syncer.SyncAccount(t.Context(), fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	var cursor string
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT cursor FROM provider_sync_states WHERE mail_account_id = $1`, fixture.accountID).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	if cursor != "graph-delta-cursor" {
+		t.Fatalf("stored provider cursor is %q", cursor)
+	}
 }
 
 func (provider *fakeMailProvider) GetMessage(_ context.Context, _, messageID string) (ProviderMessage, error) {
@@ -110,7 +137,7 @@ func (provider *fakeMailProvider) GetAttachment(_ context.Context, _, _, attachm
 	return append([]byte(nil), data...), nil
 }
 
-func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
+func TestMailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	if _, err := fixture.store.pool.Exec(t.Context(), "UPDATE mail_accounts SET encrypted_credentials = $2 WHERE id = $1", fixture.accountID, []byte{1}); err != nil {
 		t.Fatal(err)
@@ -248,7 +275,7 @@ func TestGmailBackfillRestartsLegacyProgressWithoutDownloadingStoredMessages(t *
 	}
 }
 
-func TestGmailSyncerReconcilesUnknownOutgoingByMessageID(t *testing.T) {
+func TestMailSyncerReconcilesUnknownOutgoingByMessageID(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	ctx := t.Context()
 	initial, err := fixture.store.SaveDraft(ctx, fixture.userID, fixture.conversationID, Draft{
@@ -383,7 +410,7 @@ func TestGmailHistoryImportResumesAfterFailureAndRestart(t *testing.T) {
 		provider.messages[id] = message(id)
 	}
 	notifier := &recordingPushNotifier{}
-	worker := func() *GmailSyncer {
+	worker := func() *MailSyncer {
 		return NewGmailSyncer(fixture.store.pool, provider, fixture.store, testLogger(), notifier, 2)
 	}
 	check := func(wantCount int, wantToken string, wantComplete bool) {

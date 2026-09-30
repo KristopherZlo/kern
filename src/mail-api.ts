@@ -328,6 +328,10 @@ export const mailApi = {
     return request<{ authorizationUrl: string }>('/api/v1/accounts/google/start', jsonRequest('POST', {}))
   },
 
+  startMicrosoftAccount() {
+    return request<{ authorizationUrl: string }>('/api/v1/accounts/microsoft/start', jsonRequest('POST', {}))
+  },
+
   setDefaultAccount(id: string) {
     return request<ApiAccount>(`/api/v1/accounts/${encodeURIComponent(id)}`, jsonRequest('PATCH', { defaultSender: true }))
   },

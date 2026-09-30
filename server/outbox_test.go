@@ -306,6 +306,45 @@ func TestOutboxWorkerStoresProviderAcceptance(t *testing.T) {
 	}
 }
 
+func TestOutboxWorkerRoutesMicrosoftAcceptanceWithoutProviderIdentifiers(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE mail_accounts SET provider = 'microsoft' WHERE id = $1`, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := fixture.store.CreateOutgoing(ctx, fixture.userID, OutgoingMessage{
+		ConversationID: fixture.conversationID, ThreadID: fixture.threadID, AccountID: fixture.accountID,
+		Recipients: []Recipient{{Address: "alex@example.com"}}, Subject: "Microsoft status", Body: "Reply body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE outbox SET send_at = now() - interval '1 second' WHERE id = $1`, queued.OutboxID); err != nil {
+		t.Fatal(err)
+	}
+	google := &fakeMailProvider{sendErr: errors.New("Google must not receive Microsoft mail")}
+	microsoft := &fakeMailProvider{sendResult: ProviderSentMessage{LabelIDs: []string{"SENT"}, DeferredIdentity: true}}
+	worker := NewMultiProviderOutboxWorker(fixture.store.pool, map[string]MailProvider{"google": google, "microsoft": microsoft},
+		fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if processed, err := worker.SendNext(ctx); err != nil || !processed {
+		t.Fatalf("processed is %t, error is %v", processed, err)
+	}
+	if microsoft.sentAccountID != fixture.accountID || len(google.sentRaw) != 0 {
+		t.Fatalf("Microsoft call is account %q; Google MIME is %q", microsoft.sentAccountID, google.sentRaw)
+	}
+	var outboxState, deliveryState, messageIDHeader string
+	var providerMessageID *string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT o.state, o.provider_message_id, m.delivery_state, m.message_id_header
+		FROM outbox o JOIN messages m ON m.id = o.message_id WHERE o.id = $1`, queued.OutboxID).Scan(
+		&outboxState, &providerMessageID, &deliveryState, &messageIDHeader); err != nil {
+		t.Fatal(err)
+	}
+	if outboxState != "sent" || providerMessageID != nil || deliveryState != "sent" || messageIDHeader == "" {
+		t.Fatalf("Microsoft delivery is outbox=%q provider=%v delivery=%q message-id=%q",
+			outboxState, providerMessageID, deliveryState, messageIDHeader)
+	}
+}
+
 func TestOutboxWorkerKeepsDraftAfterProviderFailure(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	ctx := t.Context()

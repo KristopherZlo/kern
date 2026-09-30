@@ -139,8 +139,8 @@ func (oauth *GoogleOAuth) Start(ctx context.Context, intent, userID string) (OAu
 		databaseUserID = userID
 	}
 	if _, err := oauth.pool.Exec(ctx, `INSERT INTO oauth_states (
-		state_hash, binding_hash, encrypted_verifier, intent, user_id, expires_at
-	) VALUES ($1, $2, $3, $4, $5, $6)`, stateHash[:], bindingHash[:], encryptedVerifier, intent, databaseUserID,
+		state_hash, binding_hash, encrypted_verifier, intent, user_id, expires_at, provider
+	) VALUES ($1, $2, $3, $4, $5, $6, 'google')`, stateHash[:], bindingHash[:], encryptedVerifier, intent, databaseUserID,
 		time.Now().UTC().Add(oauthStateLifetime)); err != nil {
 		return OAuthStart{}, fmt.Errorf("store OAuth state: %w", err)
 	}
@@ -169,7 +169,7 @@ func (oauth *GoogleOAuth) Complete(ctx context.Context, state, binding, code str
 	var intent, userID string
 	var encryptedVerifier []byte
 	err := oauth.pool.QueryRow(ctx, `DELETE FROM oauth_states
-		WHERE state_hash = $1 AND binding_hash = $2 AND expires_at > now()
+		WHERE state_hash = $1 AND binding_hash = $2 AND expires_at > now() AND provider = 'google'
 		RETURNING intent, COALESCE(user_id::text, ''), encrypted_verifier`, stateHash[:], bindingHash[:]).Scan(
 		&intent, &userID, &encryptedVerifier,
 	)

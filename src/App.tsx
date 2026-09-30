@@ -1427,12 +1427,12 @@ export default function App() {
     url.searchParams.delete('oauth')
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
     if (result === 'connected') {
-      setAccountNotice('The Google account is connected. Synchronization has started.')
+      setAccountNotice('The email account is connected. Synchronization has started.')
       setSettingsSection('accounts')
       setAccountSettingsOpen(true)
       return
     }
-    setSyncError(result === 'denied' ? 'Google account access was not granted.' : 'The Google account could not be connected.')
+    setSyncError(result === 'denied' ? 'Email account access was not granted.' : 'The email account could not be connected.')
   }, [])
 
   useEffect(() => {
@@ -1959,7 +1959,7 @@ export default function App() {
 
   const requestTrashConversations = (ids: string[]) => setConfirmation({
     title: `Move ${ids.length === 1 ? 'this conversation' : `${ids.length} conversations`} to Trash?`,
-    message: 'Every message in the selected conversations will move to Gmail Trash. You can restore them from Trash in Gmail.',
+    message: "Every message in the selected conversations will move to the account provider's Trash folder. You can restore them from Trash there.",
     confirmLabel: 'Move to Trash',
     action: () => trashConversations(ids),
   })
@@ -2762,6 +2762,12 @@ export default function App() {
       .catch(error => setSyncError(apiErrorMessage(error)))
   }
 
+  const connectMicrosoftAccount = () => {
+    void mailApi.startMicrosoftAccount()
+      .then(result => window.location.assign(result.authorizationUrl))
+      .catch(error => setSyncError(apiErrorMessage(error)))
+  }
+
   const installDesktopApp = async () => {
     if (!installPrompt) return
     try {
@@ -3030,8 +3036,8 @@ export default function App() {
         <section className="sign-in-panel">
           <span className="brand-mark">K</span>
           <strong>Add an email account</strong>
-          <p>Connect Google to receive and send email.</p>
-          <button type="button" onClick={connectGoogleAccount}>Connect Google</button>
+          <p>Connect Google or Outlook to receive and send email.</p>
+          <div className="sign-in-actions"><button type="button" onClick={connectGoogleAccount}>Connect Google</button><button type="button" onClick={connectMicrosoftAccount}>Connect Outlook</button></div>
           {syncError && <span className="form-error">{syncError}</span>}
         </section>
       </main>
@@ -3301,7 +3307,7 @@ export default function App() {
                         <div><span>Subject</span><strong>{message.topic}</strong></div>
                         <div><span>Date</span><strong>{message.date} at {message.time}</strong></div>
                         {message.providerId && <div><span>Message-ID</span><strong>{message.providerId}</strong></div>}
-                        <div><span>Account</span><strong>{account.name} · {account.provider === 'google' ? 'Gmail API' : account.provider}</strong></div>
+                        <div><span>Account</span><strong>{account.name} · {account.provider === 'google' ? 'Gmail API' : account.provider === 'microsoft' ? 'Microsoft Graph' : account.provider}</strong></div>
                         <div className="message-actions">
                           <button type="button" onClick={() => startReply(message, 'reply')}><Reply size={15} /> Reply</button>
                           <button type="button" onClick={() => startReply(message, 'reply-all')}><ReplyAll size={15} /> Reply all</button>
@@ -3586,7 +3592,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button>{settingsSection === 'accounts' && <button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google account</button>}</footer>
+            <footer><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={() => { setAccountSettingsOpen(false); setSignatureAccountId(null) }}>Close</button>{settingsSection === 'accounts' && <div className="settings-account-connect"><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={connectMicrosoftAccount}><Plus size={16} /> Add Outlook</button><button className="confirm-send" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google</button></div>}</footer>
           </section>
         </div>
       )}

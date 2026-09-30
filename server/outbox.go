@@ -30,6 +30,7 @@ type outboxJob struct {
 	ID               string
 	UserID           string
 	AccountID        string
+	Provider         string
 	ConversationID   string
 	ThreadID         string
 	MessageID        string
@@ -57,18 +58,22 @@ type outgoingAttachment struct {
 }
 
 type OutboxWorker struct {
-	pool     *pgxpool.Pool
-	provider MailProvider
-	store    *PostgresStore
-	logger   *slog.Logger
-	wake     chan struct{}
+	pool      *pgxpool.Pool
+	providers map[string]MailProvider
+	store     *PostgresStore
+	logger    *slog.Logger
+	wake      chan struct{}
 }
 
 func NewOutboxWorker(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger) *OutboxWorker {
+	return NewMultiProviderOutboxWorker(pool, map[string]MailProvider{"google": provider}, store, logger)
+}
+
+func NewMultiProviderOutboxWorker(pool *pgxpool.Pool, providers map[string]MailProvider, store *PostgresStore, logger *slog.Logger) *OutboxWorker {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &OutboxWorker{pool: pool, provider: provider, store: store, logger: logger, wake: make(chan struct{}, 1)}
+	return &OutboxWorker{pool: pool, providers: providers, store: store, logger: logger, wake: make(chan struct{}, 1)}
 }
 
 func (worker *OutboxWorker) Trigger() {
@@ -168,7 +173,15 @@ func (worker *OutboxWorker) SendNext(ctx context.Context) (bool, error) {
 		}
 		return true, fmt.Errorf("store outgoing message identifier: %w", err)
 	}
-	sent, err := worker.provider.SendMessage(ctx, job.AccountID, job.ProviderThreadID, raw)
+	provider := worker.providers[job.Provider]
+	if provider == nil {
+		err := errNotConfigured
+		if failErr := worker.fail(ctx, job, "provider_unavailable"); failErr != nil {
+			return true, errors.Join(err, failErr)
+		}
+		return true, err
+	}
+	sent, err := provider.SendMessage(ctx, job.AccountID, job.ProviderThreadID, raw)
 	if err != nil {
 		markFailure := worker.fail
 		if errors.Is(err, errProviderDeliveryUnknown) {
@@ -216,7 +229,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 		UPDATE outbox o SET state = 'sending', attempt_count = attempt_count + 1, updated_at = now()
 		FROM candidate c WHERE o.id = c.id RETURNING o.*
 	)
-	SELECT o.id::text, o.user_id::text, o.mail_account_id::text, o.conversation_id::text,
+	SELECT o.id::text, o.user_id::text, o.mail_account_id::text, a.provider, o.conversation_id::text,
 		o.thread_id::text, o.message_id::text, COALESCE(o.draft_id::text, ''), COALESCE(o.draft_revision::text, ''),
 		COALESCE(t.provider_thread_id, ''),
 		COALESCE(NULLIF(a.display_name, ''), a.address), a.address, o.recipients, o.cc_recipients, o.bcc_recipients, o.subject, o.text_body, o.html_body,
@@ -227,7 +240,7 @@ func (worker *OutboxWorker) claim(ctx context.Context) (outboxJob, bool, error) 
 	JOIN threads t ON t.id = o.thread_id
 	JOIN messages m ON m.id = o.message_id
 	LEFT JOIN messages reply ON reply.id = o.reply_to_message_id`).Scan(
-		&job.ID, &job.UserID, &job.AccountID, &job.ConversationID, &job.ThreadID, &job.MessageID, &job.DraftID, &job.DraftRevision,
+		&job.ID, &job.UserID, &job.AccountID, &job.Provider, &job.ConversationID, &job.ThreadID, &job.MessageID, &job.DraftID, &job.DraftRevision,
 		&job.ProviderThreadID, &job.FromName, &job.FromAddress, &recipients, &cc, &bcc, &job.Subject, &job.Body, &job.HTML, &job.AttachmentIDs,
 		&job.ReplyMessageID, &job.References, &job.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -593,7 +606,7 @@ func validReferences(values []string) []string {
 }
 
 func (worker *OutboxWorker) complete(ctx context.Context, job outboxJob, sent ProviderSentMessage, messageIDHeader string) error {
-	if sent.ID == "" || sent.ThreadID == "" {
+	if !sent.DeferredIdentity && (sent.ID == "" || sent.ThreadID == "") {
 		invalid := errors.New("provider returned an invalid outgoing message")
 		if err := worker.fail(ctx, job, "invalid_provider_response"); err != nil {
 			return errors.Join(invalid, err)
@@ -605,28 +618,30 @@ func (worker *OutboxWorker) complete(ctx context.Context, job outboxJob, sent Pr
 		return fmt.Errorf("start outgoing completion: %w", err)
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	var existingThreadID string
-	err = transaction.QueryRow(ctx, `SELECT id::text FROM threads WHERE mail_account_id = $1
-		AND provider_thread_id = $2 AND id::text <> $3`, job.AccountID, sent.ThreadID, job.ThreadID).Scan(&existingThreadID)
-	if err == nil {
-		if _, err := transaction.Exec(ctx, `UPDATE messages SET thread_id = $2 WHERE id = $1`, job.MessageID, existingThreadID); err != nil {
-			return fmt.Errorf("merge outgoing thread: %w", err)
+	if !sent.DeferredIdentity {
+		var existingThreadID string
+		err = transaction.QueryRow(ctx, `SELECT id::text FROM threads WHERE mail_account_id = $1
+			AND provider_thread_id = $2 AND id::text <> $3`, job.AccountID, sent.ThreadID, job.ThreadID).Scan(&existingThreadID)
+		if err == nil {
+			if _, err := transaction.Exec(ctx, `UPDATE messages SET thread_id = $2 WHERE id = $1`, job.MessageID, existingThreadID); err != nil {
+				return fmt.Errorf("merge outgoing thread: %w", err)
+			}
+			if _, err := transaction.Exec(ctx, `UPDATE outbox SET thread_id = $2 WHERE id = $1`, job.ID, existingThreadID); err != nil {
+				return fmt.Errorf("merge outgoing queue thread: %w", err)
+			}
+			if _, err := transaction.Exec(ctx, `DELETE FROM threads WHERE id = $1 AND NOT EXISTS (
+				SELECT 1 FROM messages WHERE thread_id = $1)`, job.ThreadID); err != nil {
+				return fmt.Errorf("remove merged outgoing thread: %w", err)
+			}
+		} else if errors.Is(err, pgx.ErrNoRows) {
+			if _, err := transaction.Exec(ctx, `UPDATE threads SET provider_thread_id = $2 WHERE id = $1`, job.ThreadID, sent.ThreadID); err != nil {
+				return fmt.Errorf("save outgoing provider thread: %w", err)
+			}
+		} else {
+			return fmt.Errorf("find outgoing provider thread: %w", err)
 		}
-		if _, err := transaction.Exec(ctx, `UPDATE outbox SET thread_id = $2 WHERE id = $1`, job.ID, existingThreadID); err != nil {
-			return fmt.Errorf("merge outgoing queue thread: %w", err)
-		}
-		if _, err := transaction.Exec(ctx, `DELETE FROM threads WHERE id = $1 AND NOT EXISTS (
-			SELECT 1 FROM messages WHERE thread_id = $1)`, job.ThreadID); err != nil {
-			return fmt.Errorf("remove merged outgoing thread: %w", err)
-		}
-	} else if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := transaction.Exec(ctx, `UPDATE threads SET provider_thread_id = $2 WHERE id = $1`, job.ThreadID, sent.ThreadID); err != nil {
-			return fmt.Errorf("save outgoing provider thread: %w", err)
-		}
-	} else {
-		return fmt.Errorf("find outgoing provider thread: %w", err)
 	}
-	command, err := transaction.Exec(ctx, `UPDATE outbox SET state = 'sent', provider_message_id = $2,
+	command, err := transaction.Exec(ctx, `UPDATE outbox SET state = 'sent', provider_message_id = NULLIF($2, ''),
 		last_error_code = NULL, updated_at = now() WHERE id = $1 AND state = 'sending'`, job.ID, sent.ID)
 	if err != nil {
 		return fmt.Errorf("complete outgoing queue item: %w", err)
@@ -634,7 +649,7 @@ func (worker *OutboxWorker) complete(ctx context.Context, job outboxJob, sent Pr
 	if command.RowsAffected() != 1 {
 		return errors.New("outgoing queue item changed during delivery")
 	}
-	if _, err := transaction.Exec(ctx, `UPDATE messages SET provider_message_id = $2, message_id_header = $3,
+	if _, err := transaction.Exec(ctx, `UPDATE messages SET provider_message_id = NULLIF($2, ''), message_id_header = $3,
 		delivery_state = 'sent', provider_labels = $4 WHERE id = $1`, job.MessageID, sent.ID, messageIDHeader, sent.LabelIDs); err != nil {
 		return fmt.Errorf("complete outgoing message: %w", err)
 	}

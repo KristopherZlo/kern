@@ -12,18 +12,22 @@ import (
 )
 
 type ProviderActions struct {
-	pool     *pgxpool.Pool
-	provider MailProvider
-	store    *PostgresStore
-	logger   *slog.Logger
-	wake     chan struct{}
+	pool      *pgxpool.Pool
+	providers map[string]MailProvider
+	store     *PostgresStore
+	logger    *slog.Logger
+	wake      chan struct{}
 }
 
 func NewProviderActions(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger) *ProviderActions {
+	return NewMultiProviderActions(pool, map[string]MailProvider{"google": provider}, store, logger)
+}
+
+func NewMultiProviderActions(pool *pgxpool.Pool, providers map[string]MailProvider, store *PostgresStore, logger *slog.Logger) *ProviderActions {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &ProviderActions{pool: pool, provider: provider, store: store, logger: logger, wake: make(chan struct{}, 1)}
+	return &ProviderActions{pool: pool, providers: providers, store: store, logger: logger, wake: make(chan struct{}, 1)}
 }
 
 func (actions *ProviderActions) GetOriginal(ctx context.Context, userID, messageID string) ([]byte, error) {
@@ -39,10 +43,11 @@ func (actions *ProviderActions) GetOriginal(ctx context.Context, userID, message
 	if err != nil {
 		return nil, fmt.Errorf("load original message source: %w", err)
 	}
-	if providerName != "google" || providerMessageID == "" {
+	provider := actions.providers[providerName]
+	if provider == nil || providerMessageID == "" {
 		return nil, errInvalid
 	}
-	return actions.provider.GetOriginal(ctx, accountID, providerMessageID)
+	return provider.GetOriginal(ctx, accountID, providerMessageID)
 }
 
 func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attachmentID string) (AttachmentDownload, error) {
@@ -81,10 +86,11 @@ func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attac
 		result.Data = localData
 		return result, nil
 	}
-	if providerName != "google" || providerMessageID == "" || providerAttachmentID == "" {
+	provider := actions.providers[providerName]
+	if provider == nil || providerMessageID == "" || providerAttachmentID == "" {
 		return AttachmentDownload{}, errInvalid
 	}
-	result.Data, err = actions.provider.GetAttachment(ctx, accountID, providerMessageID, providerAttachmentID)
+	result.Data, err = provider.GetAttachment(ctx, accountID, providerMessageID, providerAttachmentID)
 	if err != nil {
 		return AttachmentDownload{}, err
 	}
@@ -135,7 +141,7 @@ func (actions *ProviderActions) SetReadStates(ctx context.Context, userID string
 			return fmt.Errorf("scan provider messages: %w", err)
 		}
 		found++
-		if providerMessageID != "" && providerName == "google" {
+		if providerMessageID != "" && actions.providers[providerName] != nil {
 			jobMessageIDs = append(jobMessageIDs, messageID)
 			jobAccountIDs = append(jobAccountIDs, accountID)
 			providerMessageIDs = append(providerMessageIDs, providerMessageID)
@@ -190,6 +196,7 @@ type readStateJob struct {
 	AccountID         string
 	ProviderMessageID string
 	State             string
+	Provider          string
 }
 
 func (actions *ProviderActions) Trigger() {
@@ -237,7 +244,11 @@ func (actions *ProviderActions) ProcessReadStateJobs(ctx context.Context) (bool,
 	if jobs[0].State == "read" {
 		addLabels, removeLabels = nil, []string{"UNREAD"}
 	}
-	if err := actions.provider.ModifyMessages(ctx, jobs[0].AccountID, providerIDs, addLabels, removeLabels); err != nil {
+	provider := actions.providers[jobs[0].Provider]
+	if provider == nil {
+		return true, actions.retryReadStateJobs(ctx, jobs, errNotConfigured)
+	}
+	if err := provider.ModifyMessages(ctx, jobs[0].AccountID, providerIDs, addLabels, removeLabels); err != nil {
 		if retryErr := actions.retryReadStateJobs(ctx, jobs, err); retryErr != nil {
 			return true, errors.Join(err, retryErr)
 		}
@@ -268,15 +279,16 @@ func (actions *ProviderActions) claimReadStateJobs(ctx context.Context) ([]readS
 		UPDATE read_state_jobs job SET state = 'sending', updated_at = now()
 		FROM candidates WHERE job.id = candidates.id RETURNING job.*
 	)
-	SELECT id::text, generation::text, user_id::text, mail_account_id::text, provider_message_id, desired_state
-	FROM claimed ORDER BY id`)
+	SELECT claimed.id::text, claimed.generation::text, claimed.user_id::text, claimed.mail_account_id::text,
+		claimed.provider_message_id, claimed.desired_state, account.provider
+	FROM claimed JOIN mail_accounts account ON account.id = claimed.mail_account_id ORDER BY claimed.id`)
 	if err != nil {
 		return nil, fmt.Errorf("claim provider read states: %w", err)
 	}
 	jobs := make([]readStateJob, 0)
 	for rows.Next() {
 		var job readStateJob
-		if err := rows.Scan(&job.ID, &job.Generation, &job.UserID, &job.AccountID, &job.ProviderMessageID, &job.State); err != nil {
+		if err := rows.Scan(&job.ID, &job.Generation, &job.UserID, &job.AccountID, &job.ProviderMessageID, &job.State, &job.Provider); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan provider read state: %w", err)
 		}
@@ -356,31 +368,35 @@ func (actions *ProviderActions) PatchConversation(ctx context.Context, userID, c
 	if patch.Archived == nil && patch.Spam == nil {
 		return nil
 	}
-	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, m.provider_message_id
+	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, m.provider_message_id, a.provider
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		JOIN mail_accounts a ON a.id = m.mail_account_id
 		WHERE c.user_id = $1 AND c.id::text = $2 AND m.provider_message_id IS NOT NULL
-		AND m.deleted_at IS NULL AND a.provider = 'google' ORDER BY m.mail_account_id, m.id`, userID, conversationID)
+		AND m.deleted_at IS NULL ORDER BY a.provider, m.mail_account_id, m.id`, userID, conversationID)
 	if err != nil {
 		return fmt.Errorf("load provider conversation: %w", err)
 	}
 	defer rows.Close()
-	messagesByAccount := make(map[string][]string)
+	type providerAccount struct{ provider, account string }
+	messagesByAccount := make(map[providerAccount][]string)
 	for rows.Next() {
-		var accountID, providerMessageID string
-		if err := rows.Scan(&accountID, &providerMessageID); err != nil {
+		var accountID, providerMessageID, providerName string
+		if err := rows.Scan(&accountID, &providerMessageID, &providerName); err != nil {
 			return fmt.Errorf("scan provider conversation: %w", err)
 		}
-		messagesByAccount[accountID] = append(messagesByAccount[accountID], providerMessageID)
+		if actions.providers[providerName] != nil {
+			key := providerAccount{provider: providerName, account: accountID}
+			messagesByAccount[key] = append(messagesByAccount[key], providerMessageID)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load provider conversation: %w", err)
 	}
 	addLabels, removeLabels := conversationLabelChanges(patch)
-	for accountID, messageIDs := range messagesByAccount {
+	for key, messageIDs := range messagesByAccount {
 		for start := 0; start < len(messageIDs); start += 1000 {
 			end := min(start+1000, len(messageIDs))
-			if err := actions.provider.ModifyMessages(ctx, accountID, messageIDs[start:end], addLabels, removeLabels); err != nil {
+			if err := actions.providers[key.provider].ModifyMessages(ctx, key.account, messageIDs[start:end], addLabels, removeLabels); err != nil {
 				return err
 			}
 		}
@@ -408,31 +424,35 @@ func (actions *ProviderActions) TrashConversations(ctx context.Context, userID s
 	if sending {
 		return errPendingDelivery
 	}
-	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, m.provider_message_id
+	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, m.provider_message_id, a.provider
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		JOIN mail_accounts a ON a.id = m.mail_account_id
 		WHERE c.user_id = $1 AND c.id::text = ANY($2::text[]) AND m.provider_message_id IS NOT NULL
-		AND m.deleted_at IS NULL AND NOT ('TRASH' = ANY(m.provider_labels)) AND a.provider = 'google'
-		ORDER BY m.mail_account_id, m.id`, userID, conversationIDs)
+		AND m.deleted_at IS NULL AND NOT ('TRASH' = ANY(m.provider_labels))
+		ORDER BY a.provider, m.mail_account_id, m.id`, userID, conversationIDs)
 	if err != nil {
 		return fmt.Errorf("load provider conversations for trash: %w", err)
 	}
 	defer rows.Close()
-	messagesByAccount := make(map[string][]string)
+	type providerAccount struct{ provider, account string }
+	messagesByAccount := make(map[providerAccount][]string)
 	for rows.Next() {
-		var accountID, providerMessageID string
-		if err := rows.Scan(&accountID, &providerMessageID); err != nil {
+		var accountID, providerMessageID, providerName string
+		if err := rows.Scan(&accountID, &providerMessageID, &providerName); err != nil {
 			return fmt.Errorf("scan provider conversations for trash: %w", err)
 		}
-		messagesByAccount[accountID] = append(messagesByAccount[accountID], providerMessageID)
+		if actions.providers[providerName] != nil {
+			key := providerAccount{provider: providerName, account: accountID}
+			messagesByAccount[key] = append(messagesByAccount[key], providerMessageID)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load provider conversations for trash: %w", err)
 	}
-	for accountID, messageIDs := range messagesByAccount {
+	for key, messageIDs := range messagesByAccount {
 		for start := 0; start < len(messageIDs); start += 1000 {
 			end := min(start+1000, len(messageIDs))
-			if err := actions.provider.ModifyMessages(ctx, accountID, messageIDs[start:end], []string{"TRASH"}, []string{"INBOX", "SPAM"}); err != nil {
+			if err := actions.providers[key.provider].ModifyMessages(ctx, key.account, messageIDs[start:end], []string{"TRASH"}, []string{"INBOX", "SPAM"}); err != nil {
 				return err
 			}
 		}
