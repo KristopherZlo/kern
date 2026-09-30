@@ -1065,6 +1065,10 @@ html.resizing-panes * {
   background: var(--surface-warm);
 }
 
+.message-panel.closed > * {
+  display: none;
+}
+
 .message-header {
   display: grid;
   min-width: 0;

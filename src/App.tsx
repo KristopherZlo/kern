@@ -1159,6 +1159,8 @@ export default function App() {
   const messageHighlightTimer = useRef<number | null>(null)
   const liveRefreshTimer = useRef<number | null>(null)
   const manualUnreadMessageIDs = useRef(new Set<string>())
+  const conversationClosedRef = useRef(false)
+  const closedConversationIDRef = useRef('')
 
   const availableConversationListWidth = () => {
     const sidebarWidth = window.innerWidth > 1180 ? (sidebarCollapsed ? 64 : 228) : 0
@@ -1353,6 +1355,33 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    const closeConversation = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (rowMenu || conversationMenuOpen || statusMenuId || filesOpen || conversationSearchOpen) {
+        setRowMenu(null)
+        setConversationMenuOpen(false)
+        setStatusMenuId(null)
+        setFilesOpen(false)
+        setConversationSearchOpen(false)
+        setConversationSearch('')
+        return
+      }
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
+      const target = event.target as HTMLElement | null
+      if (target?.isContentEditable || target?.closest('input, textarea, select')) return
+      if (!activeIdRef.current) return
+      event.preventDefault()
+      conversationClosedRef.current = true
+      closedConversationIDRef.current = activeIdRef.current
+      activeIdRef.current = ''
+      setActiveId('')
+      setMobilePane('list')
+    }
+    window.addEventListener('keydown', closeConversation)
+    return () => window.removeEventListener('keydown', closeConversation)
+  }, [conversationMenuOpen, conversationSearchOpen, filesOpen, rowMenu, statusMenuId])
+
+  useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
     return () => window.clearTimeout(timer)
   }, [searchQuery])
@@ -1390,12 +1419,13 @@ export default function App() {
     const selectedSearchResult = searchSelectedID.current === activeId && conversations.find(conversation => conversation.id === activeId)
     if (selectedSearchResult && !nextConversations.some(conversation => conversation.id === activeId)) nextConversations.push(selectedSearchResult)
     if (nextConversations.length > 0) {
-      const selected = nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
+      const selected = conversationClosedRef.current && !activeId ? undefined : nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
       setConversations(current => nextConversations.map(summary => {
         if (conversationQuery.data?.id !== summary.id) return summary
         const detail = current.find(conversation => conversation.id === summary.id)
         return detail ? { ...summary, messages: detail.messages } : summary
       }))
+      if (selected) {
       if (composerConversationRef.current !== selected.id) {
         setComposerText(selected.draft ?? '')
         setComposerHTML(selected.draftHTML ?? '')
@@ -1415,6 +1445,7 @@ export default function App() {
       setActiveId(selected.id)
       setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
       if (selected.id !== activeId) setActiveTopic(messageTopicID(selected.messages.at(-1)))
+      }
     } else {
       setConversations([])
       activeIdRef.current = ''
@@ -1535,7 +1566,7 @@ export default function App() {
     if (mailboxQuery.error instanceof MailApiError && mailboxQuery.error.status === 401) void mailApi.clearOfflineData().catch(() => undefined)
   }, [mailboxQuery.error])
 
-  const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
+  const activeConversation = conversations.find(item => item.id === (activeId || closedConversationIDRef.current)) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => conversationTopics(activeConversation.messages), [activeConversation])
   const topicOptions = useMemo<TopicOption[]>(() => [
     { id: 'all', subject: 'All messages', count: activeConversation.messages.length, latest: activeConversation.messages.at(-1)?.date ?? '' },
@@ -1679,6 +1710,8 @@ export default function App() {
     const conversation = searchResult ?? filteredConversations.find(item => item.id === id) ?? conversations.find(item => item.id === id)
     if (!conversation) return
     setConversations(items => items.some(item => item.id === id) ? items : [conversation, ...items])
+    conversationClosedRef.current = false
+    closedConversationIDRef.current = ''
     activeIdRef.current = id
     composerConversationRef.current = id
     setActiveId(id)
@@ -2985,7 +3018,7 @@ export default function App() {
         </div>
       </>, document.body)}
 
-      <section className="message-panel">
+      <section className={`message-panel${activeId ? '' : ' closed'}`}>
         <header className="message-header">
           <IconButton label="Back to conversations" onClick={() => setMobilePane('list')}><ChevronLeft size={22} /></IconButton>
           <Avatar conversation={activeConversation} size="small" />
