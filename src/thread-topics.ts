@@ -16,3 +16,8 @@ export function conversationTopics(messages: TopicMessage[]) {
 
 export const messagesForTopic = <T extends TopicMessage>(messages: T[], id: string): T[] =>
   id === 'all' ? messages : messages.filter(message => messageTopicID(message) === id)
+
+export const resolveTopicSelection = (messages: TopicMessage[], current: string, draftThread?: string): string => {
+  if (current === 'all' || messages.some(message => messageTopicID(message) === current)) return current
+  return draftThread ? `thread:${draftThread}` : messageTopicID(messages.at(-1))
+}

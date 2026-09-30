@@ -63,7 +63,7 @@ import {
   X,
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
-import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
+import { conversationTopics, messageTopicID, messagesForTopic, resolveTopicSelection } from './thread-topics'
 import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
@@ -1528,8 +1528,7 @@ export default function App() {
     setConversations(items => items.some(item => item.id === detail.id)
       ? items.map(item => item.id === detail.id ? detail : item)
       : [detail, ...items])
-    setActiveTopic(topic => detail.messages.some(message => messageTopicID(message) === topic) ? topic
-      : detail.draftThread ? `thread:${detail.draftThread}` : topic === 'all' ? topic : messageTopicID(detail.messages.at(-1)))
+    setActiveTopic(topic => resolveTopicSelection(detail.messages, topic, detail.draftThread))
   }, [conversationQuery.data])
 
   useEffect(() => {
