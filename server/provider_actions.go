@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,10 +14,16 @@ import (
 type ProviderActions struct {
 	pool     *pgxpool.Pool
 	provider MailProvider
+	store    *PostgresStore
+	logger   *slog.Logger
+	wake     chan struct{}
 }
 
-func NewProviderActions(pool *pgxpool.Pool, provider MailProvider) *ProviderActions {
-	return &ProviderActions{pool: pool, provider: provider}
+func NewProviderActions(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger) *ProviderActions {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &ProviderActions{pool: pool, provider: provider, store: store, logger: logger, wake: make(chan struct{}, 1)}
 }
 
 func (actions *ProviderActions) GetOriginal(ctx context.Context, userID, messageID string) ([]byte, error) {
@@ -86,8 +94,14 @@ func (actions *ProviderActions) GetAttachment(ctx context.Context, userID, attac
 	return result, nil
 }
 
-func (actions *ProviderActions) SetReadState(ctx context.Context, userID, messageID, state string) error {
-	return actions.SetReadStates(ctx, userID, []string{messageID}, state)
+func (actions *ProviderActions) SetReadState(ctx context.Context, userID, messageID, state string) (Message, error) {
+	if err := actions.SetReadStates(ctx, userID, []string{messageID}, state); err != nil {
+		return Message{}, err
+	}
+	if actions.store == nil {
+		return Message{}, errNotConfigured
+	}
+	return actions.store.message(ctx, userID, messageID)
 }
 
 func (actions *ProviderActions) SetReadStates(ctx context.Context, userID string, messageIDs []string, state string) error {
@@ -97,7 +111,12 @@ func (actions *ProviderActions) SetReadStates(ctx context.Context, userID string
 	if len(messageIDs) == 0 || len(messageIDs) > 1000 {
 		return errInvalid
 	}
-	rows, err := actions.pool.Query(ctx, `SELECT m.mail_account_id::text, COALESCE(m.provider_message_id, ''), a.provider
+	transaction, err := actions.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start read state update: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	rows, err := transaction.Query(ctx, `SELECT m.id::text, m.mail_account_id::text, COALESCE(m.provider_message_id, ''), a.provider
 		FROM messages m JOIN threads t ON t.id = m.thread_id JOIN conversations c ON c.id = t.conversation_id
 		JOIN mail_accounts a ON a.id = m.mail_account_id
 		WHERE c.user_id = $1 AND m.id::text = ANY($2::text[]) AND m.sender_kind = 'them' AND m.deleted_at IS NULL
@@ -105,35 +124,231 @@ func (actions *ProviderActions) SetReadStates(ctx context.Context, userID string
 	if err != nil {
 		return fmt.Errorf("load provider messages: %w", err)
 	}
-	defer rows.Close()
-	messagesByAccount := make(map[string][]string)
+	jobMessageIDs := make([]string, 0, len(messageIDs))
+	jobAccountIDs := make([]string, 0, len(messageIDs))
+	providerMessageIDs := make([]string, 0, len(messageIDs))
 	found := 0
 	for rows.Next() {
-		var accountID, providerMessageID, providerName string
-		if err := rows.Scan(&accountID, &providerMessageID, &providerName); err != nil {
+		var messageID, accountID, providerMessageID, providerName string
+		if err := rows.Scan(&messageID, &accountID, &providerMessageID, &providerName); err != nil {
+			rows.Close()
 			return fmt.Errorf("scan provider messages: %w", err)
 		}
 		found++
 		if providerMessageID != "" && providerName == "google" {
-			messagesByAccount[accountID] = append(messagesByAccount[accountID], providerMessageID)
+			jobMessageIDs = append(jobMessageIDs, messageID)
+			jobAccountIDs = append(jobAccountIDs, accountID)
+			providerMessageIDs = append(providerMessageIDs, providerMessageID)
 		}
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return fmt.Errorf("load provider messages: %w", err)
 	}
+	rows.Close()
 	if found != len(messageIDs) {
 		return errNotFound
 	}
-	for accountID, ids := range messagesByAccount {
-		addLabels, removeLabels := []string{"UNREAD"}, []string(nil)
-		if state == "read" {
-			addLabels, removeLabels = nil, []string{"UNREAD"}
-		}
-		if err := actions.provider.ModifyMessages(ctx, accountID, ids, addLabels, removeLabels); err != nil {
-			return err
+	command, err := transaction.Exec(ctx, `UPDATE messages SET read_state = $3
+		WHERE id::text = ANY($2::text[]) AND EXISTS (
+			SELECT 1 FROM threads t JOIN conversations c ON c.id = t.conversation_id
+			WHERE t.id = messages.thread_id AND c.user_id = $1
+		)`, userID, messageIDs, state)
+	if err != nil {
+		return fmt.Errorf("store read states: %w", err)
+	}
+	if command.RowsAffected() != int64(len(messageIDs)) {
+		return errNotFound
+	}
+	if len(jobMessageIDs) > 0 {
+		if _, err := transaction.Exec(ctx, `INSERT INTO read_state_jobs (
+			user_id, mail_account_id, message_id, provider_message_id, desired_state
+		) SELECT $1::uuid, item.account_id::uuid, item.message_id::uuid, item.provider_message_id, $5
+			FROM unnest($2::text[], $3::text[], $4::text[]) AS item(message_id, account_id, provider_message_id)
+			ON CONFLICT (message_id) DO UPDATE SET
+				mail_account_id = EXCLUDED.mail_account_id, provider_message_id = EXCLUDED.provider_message_id,
+				desired_state = EXCLUDED.desired_state, generation = gen_random_uuid(), state = 'waiting',
+				attempt_count = 0, next_attempt_at = now(), last_error = NULL, updated_at = now()`,
+			userID, jobMessageIDs, jobAccountIDs, providerMessageIDs, state); err != nil {
+			return fmt.Errorf("queue provider read states: %w", err)
 		}
 	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit read states: %w", err)
+	}
+	if actions.store != nil {
+		actions.store.publish(userID, Event{Type: "messages.read_state_changed"})
+	}
+	actions.Trigger()
 	return nil
+}
+
+type readStateJob struct {
+	ID                string
+	Generation        string
+	UserID            string
+	AccountID         string
+	ProviderMessageID string
+	State             string
+}
+
+func (actions *ProviderActions) Trigger() {
+	select {
+	case actions.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (actions *ProviderActions) Run(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-actions.wake:
+			stopTimer(timer)
+		case <-timer.C:
+		}
+		actions.recoverReadStateJobs(ctx)
+		for {
+			processed, err := actions.ProcessReadStateJobs(ctx)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				actions.logger.Warn("Provider read state update failed", "error", err)
+			}
+			if !processed || ctx.Err() != nil {
+				break
+			}
+		}
+		timer.Reset(actions.nextReadStateDelay(ctx))
+	}
+}
+
+func (actions *ProviderActions) ProcessReadStateJobs(ctx context.Context) (bool, error) {
+	jobs, err := actions.claimReadStateJobs(ctx)
+	if err != nil || len(jobs) == 0 {
+		return false, err
+	}
+	providerIDs := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		providerIDs = append(providerIDs, job.ProviderMessageID)
+	}
+	addLabels, removeLabels := []string{"UNREAD"}, []string(nil)
+	if jobs[0].State == "read" {
+		addLabels, removeLabels = nil, []string{"UNREAD"}
+	}
+	if err := actions.provider.ModifyMessages(ctx, jobs[0].AccountID, providerIDs, addLabels, removeLabels); err != nil {
+		if retryErr := actions.retryReadStateJobs(ctx, jobs, err); retryErr != nil {
+			return true, errors.Join(err, retryErr)
+		}
+		return true, err
+	}
+	if err := actions.completeReadStateJobs(ctx, jobs); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (actions *ProviderActions) claimReadStateJobs(ctx context.Context) ([]readStateJob, error) {
+	transaction, err := actions.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("start provider action claim: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	rows, err := transaction.Query(ctx, `WITH target AS (
+		SELECT mail_account_id, desired_state FROM read_state_jobs
+		WHERE state = 'waiting' AND next_attempt_at <= now()
+		ORDER BY next_attempt_at, created_at LIMIT 1 FOR UPDATE SKIP LOCKED
+	), candidates AS (
+		SELECT job.id FROM read_state_jobs job, target
+		WHERE job.mail_account_id = target.mail_account_id AND job.desired_state = target.desired_state
+		AND job.state = 'waiting' AND job.next_attempt_at <= now()
+		ORDER BY job.next_attempt_at, job.created_at LIMIT 1000 FOR UPDATE OF job SKIP LOCKED
+	), claimed AS (
+		UPDATE read_state_jobs job SET state = 'sending', updated_at = now()
+		FROM candidates WHERE job.id = candidates.id RETURNING job.*
+	)
+	SELECT id::text, generation::text, user_id::text, mail_account_id::text, provider_message_id, desired_state
+	FROM claimed ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("claim provider read states: %w", err)
+	}
+	jobs := make([]readStateJob, 0)
+	for rows.Next() {
+		var job readStateJob
+		if err := rows.Scan(&job.ID, &job.Generation, &job.UserID, &job.AccountID, &job.ProviderMessageID, &job.State); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan provider read state: %w", err)
+		}
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("scan provider read states: %w", err)
+	}
+	rows.Close()
+	if err := transaction.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit provider action claim: %w", err)
+	}
+	return jobs, nil
+}
+
+func readStateJobKeys(jobs []readStateJob) ([]string, []string) {
+	ids := make([]string, 0, len(jobs))
+	generations := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		ids = append(ids, job.ID)
+		generations = append(generations, job.Generation)
+	}
+	return ids, generations
+}
+
+func (actions *ProviderActions) completeReadStateJobs(ctx context.Context, jobs []readStateJob) error {
+	ids, generations := readStateJobKeys(jobs)
+	_, err := actions.pool.Exec(ctx, `DELETE FROM read_state_jobs job USING
+		unnest($1::text[], $2::text[]) AS completed(id, generation)
+		WHERE job.id::text = completed.id AND job.generation::text = completed.generation`, ids, generations)
+	if err != nil {
+		return fmt.Errorf("complete provider read states: %w", err)
+	}
+	return nil
+}
+
+func (actions *ProviderActions) retryReadStateJobs(ctx context.Context, jobs []readStateJob, providerErr error) error {
+	ids, generations := readStateJobKeys(jobs)
+	_, err := actions.pool.Exec(ctx, `UPDATE read_state_jobs job SET state = 'waiting', attempt_count = attempt_count + 1,
+		next_attempt_at = now() + make_interval(secs => LEAST(3600, power(2, LEAST(attempt_count + 1, 11))::int)),
+		last_error = $3, updated_at = now() FROM unnest($1::text[], $2::text[]) AS failed(id, generation)
+		WHERE job.id::text = failed.id AND job.generation::text = failed.generation`, ids, generations, deliveryErrorCode(providerErr))
+	if err != nil {
+		return fmt.Errorf("retry provider read states: %w", err)
+	}
+	return nil
+}
+
+func (actions *ProviderActions) recoverReadStateJobs(ctx context.Context) {
+	if _, err := actions.pool.Exec(ctx, `UPDATE read_state_jobs SET state = 'waiting', attempt_count = attempt_count + 1,
+		next_attempt_at = now(), last_error = 'worker_interrupted', updated_at = now()
+		WHERE state = 'sending' AND updated_at < now() - interval '2 minutes'`); err != nil && !errors.Is(err, context.Canceled) {
+		actions.logger.Warn("Interrupted provider read states could not be recovered", "error", err)
+	}
+}
+
+func (actions *ProviderActions) nextReadStateDelay(ctx context.Context) time.Duration {
+	var seconds float64
+	if err := actions.pool.QueryRow(ctx, `SELECT COALESCE(GREATEST(
+		EXTRACT(EPOCH FROM (min(next_attempt_at) - clock_timestamp())), 0), 60)
+		FROM read_state_jobs WHERE state = 'waiting'`).Scan(&seconds); err != nil {
+		return time.Minute
+	}
+	delay := time.Duration(seconds * float64(time.Second))
+	if delay < 50*time.Millisecond {
+		return 50 * time.Millisecond
+	}
+	if delay > time.Minute {
+		return time.Minute
+	}
+	return delay
 }
 
 func (actions *ProviderActions) PatchConversation(ctx context.Context, userID, conversationID string, patch ConversationPatch) error {

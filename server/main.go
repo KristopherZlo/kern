@@ -62,6 +62,9 @@ func main() {
 	if services.outboxWorker != nil {
 		go services.outboxWorker.Run(shutdownContext)
 	}
+	if services.providerActions != nil {
+		go services.providerActions.Run(shutdownContext)
+	}
 	if services.pushWorker != nil {
 		go services.pushWorker.Run(shutdownContext)
 	}
@@ -154,7 +157,7 @@ func configuredServices(ctx context.Context, logger *slog.Logger) (applicationSe
 	if gmail != nil {
 		services.gmailSyncer = NewGmailSyncer(pool, gmail, store, logger, push, syncMessageLimit())
 		services.outboxWorker = NewOutboxWorker(pool, gmail, store, logger)
-		services.providerActions = NewProviderActions(pool, gmail)
+		services.providerActions = NewProviderActions(pool, gmail, store, logger)
 		services.triggerSync = services.gmailSyncer.Trigger
 		services.triggerOutbox = services.outboxWorker.Trigger
 	}

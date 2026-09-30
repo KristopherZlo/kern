@@ -301,6 +301,10 @@ func (provider *GmailProvider) ModifyMessages(ctx context.Context, accountID str
 	if len(messageIDs) == 0 || len(messageIDs) > 1000 || (len(addLabels) == 0 && len(removeLabels) == 0) {
 		return errInvalid
 	}
+	if len(messageIDs) == 1 {
+		body := map[string][]string{"addLabelIds": addLabels, "removeLabelIds": removeLabels}
+		return provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/"+url.PathEscape(messageIDs[0])+"/modify", nil, body, nil)
+	}
 	body := map[string][]string{"ids": messageIDs, "addLabelIds": addLabels, "removeLabelIds": removeLabels}
 	return provider.doJSON(ctx, accountID, http.MethodPost, "/users/me/messages/batchModify", nil, body, nil)
 }

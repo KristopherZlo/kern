@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ type providerModification struct {
 type recordingProvider struct {
 	fakeMailProvider
 	modifications  []providerModification
+	modifyErr      error
 	attachmentData []byte
 	attachmentCall []string
 	originalData   []byte
@@ -29,7 +31,7 @@ type recordingProvider struct {
 func (provider *recordingProvider) ModifyMessages(_ context.Context, accountID string, messages, add, remove []string) error {
 	provider.modifications = append(provider.modifications, providerModification{accountID: accountID,
 		messages: append([]string(nil), messages...), add: append([]string(nil), add...), remove: append([]string(nil), remove...)})
-	return nil
+	return provider.modifyErr
 }
 
 func (provider *recordingProvider) GetAttachment(_ context.Context, accountID, messageID, attachmentID string) ([]byte, error) {
@@ -45,13 +47,16 @@ func (provider *recordingProvider) GetOriginal(_ context.Context, accountID, mes
 func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{}
-	actions := NewProviderActions(fixture.store.pool, provider)
+	actions := NewProviderActions(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var secondMessageID string
 	if err := fixture.store.pool.QueryRow(t.Context(), "SELECT id::text FROM messages WHERE mail_account_id = $1 AND provider_message_id = 'provider-message-2'", fixture.accountID).Scan(&secondMessageID); err != nil {
 		t.Fatal(err)
 	}
 	if err := actions.SetReadStates(t.Context(), fixture.userID, []string{fixture.firstMessageID, secondMessageID}, "read"); err != nil {
 		t.Fatal(err)
+	}
+	if processed, err := actions.ProcessReadStateJobs(t.Context()); err != nil || !processed {
+		t.Fatalf("processed is %t, error is %v", processed, err)
 	}
 	archived := true
 	if err := actions.PatchConversation(t.Context(), fixture.userID, fixture.conversationID, ConversationPatch{Archived: &archived}); err != nil {
@@ -71,10 +76,51 @@ func TestProviderActionsUpdateGmailLabels(t *testing.T) {
 	}
 }
 
+func TestProviderActionsKeepReadStateUntilGmailAcceptsIt(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	provider := &recordingProvider{modifyErr: errors.New("temporary provider failure")}
+	actions := NewProviderActions(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := actions.SetReadStates(t.Context(), fixture.userID, []string{fixture.firstMessageID}, "read"); err != nil {
+		t.Fatal(err)
+	}
+	message, err := fixture.store.message(t.Context(), fixture.userID, fixture.firstMessageID)
+	if err != nil || message.ReadState != "read" {
+		t.Fatalf("local message is %#v, error is %v", message, err)
+	}
+	if processed, err := actions.ProcessReadStateJobs(t.Context()); !processed || err == nil {
+		t.Fatalf("processed is %t, error is %v", processed, err)
+	}
+	var state string
+	var attempts int
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT state, attempt_count FROM read_state_jobs WHERE message_id = $1`,
+		fixture.firstMessageID).Scan(&state, &attempts); err != nil || state != "waiting" || attempts != 1 {
+		t.Fatalf("retry state is %q with %d attempts, error is %v", state, attempts, err)
+	}
+	provider.modifyErr = nil
+	if err := actions.SetReadStates(t.Context(), fixture.userID, []string{fixture.firstMessageID}, "unread"); err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := actions.ProcessReadStateJobs(t.Context()); err != nil || !processed {
+		t.Fatalf("processed replacement is %t, error is %v", processed, err)
+	}
+	message, err = fixture.store.message(t.Context(), fixture.userID, fixture.firstMessageID)
+	if err != nil || message.ReadState != "unread" {
+		t.Fatalf("replacement message is %#v, error is %v", message, err)
+	}
+	var jobs int
+	if err := fixture.store.pool.QueryRow(t.Context(), `SELECT count(*) FROM read_state_jobs WHERE message_id = $1`, fixture.firstMessageID).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("remaining jobs are %d, error is %v", jobs, err)
+	}
+	last := provider.modifications[len(provider.modifications)-1]
+	if !containsString(last.add, "UNREAD") || len(last.remove) != 0 {
+		t.Fatalf("replacement provider modification is %#v", last)
+	}
+}
+
 func TestProviderActionsDownloadOwnedAttachment(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{attachmentData: []byte("test attachment")}
-	actions := NewProviderActions(fixture.store.pool, provider)
+	actions := NewProviderActions(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var attachmentID string
 	if err := fixture.store.pool.QueryRow(t.Context(), `INSERT INTO attachments (
 		message_id, provider_attachment_id, file_name, content_type, byte_size
@@ -110,7 +156,7 @@ func TestProviderActionsDownloadOwnedAttachment(t *testing.T) {
 func TestProviderActionsLoadOwnedOriginal(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{originalData: []byte("From: Alex <alex@example.com>\r\n\r\nBody")}
-	actions := NewProviderActions(fixture.store.pool, provider)
+	actions := NewProviderActions(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	source, err := actions.GetOriginal(t.Context(), fixture.userID, fixture.firstMessageID)
 	if err != nil || string(source) != string(provider.originalData) ||
@@ -140,7 +186,7 @@ func TestProviderActionsLoadOwnedOriginal(t *testing.T) {
 func TestProviderActionsDownloadTemporaryOutgoingAttachment(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	provider := &recordingProvider{}
-	actions := NewProviderActions(fixture.store.pool, provider)
+	actions := NewProviderActions(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "draft.txt", "text/plain", []byte("draft attachment"), false)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +210,7 @@ func TestProviderActionsDownloadTemporaryOutgoingAttachment(t *testing.T) {
 
 func TestProviderActionsPreviewInlineUpload(t *testing.T) {
 	fixture := newPostgresFixture(t)
-	actions := NewProviderActions(fixture.store.pool, &recordingProvider{})
+	actions := NewProviderActions(fixture.store.pool, &recordingProvider{}, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	upload, err := fixture.store.CreateAttachmentUpload(t.Context(), fixture.userID, "diagram.png", "image/png", []byte("image"), true)
 	if err != nil {
 		t.Fatal(err)

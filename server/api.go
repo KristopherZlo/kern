@@ -482,10 +482,13 @@ func (api *API) setReadState(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	if api.options.ProviderActions != nil {
-		if err := api.options.ProviderActions.SetReadState(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.State); err != nil {
+		message, err := api.options.ProviderActions.SetReadState(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.State)
+		if err != nil {
 			api.writeStoreError(writer, err)
 			return
 		}
+		writeData(writer, http.StatusOK, message)
+		return
 	}
 	message, err := api.store.SetReadState(request.Context(), requestSession(request).UserID, request.PathValue("id"), input.State)
 	if err != nil {
@@ -526,6 +529,8 @@ func (api *API) setReadStates(writer http.ResponseWriter, request *http.Request)
 			api.writeStoreError(writer, err)
 			return
 		}
+		writer.WriteHeader(http.StatusNoContent)
+		return
 	}
 	for _, id := range ids {
 		if _, err := api.store.SetReadState(request.Context(), requestSession(request).UserID, id, input.State); err != nil {
