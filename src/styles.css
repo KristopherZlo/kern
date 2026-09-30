@@ -3111,8 +3111,7 @@ input[aria-invalid='true'] {
   to { opacity: 1; transform: translateX(0); }
 }
 
-.settings-toggle,
-.settings-information {
+.settings-toggle {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -3122,19 +3121,15 @@ input[aria-invalid='true'] {
 }
 
 .settings-toggle strong,
-.settings-toggle small,
-.settings-information strong,
-.settings-information small {
+.settings-toggle small {
   display: block;
 }
 
-.settings-toggle strong,
-.settings-information strong {
+.settings-toggle strong {
   font-size: 11.5px;
 }
 
-.settings-toggle small,
-.settings-information small {
+.settings-toggle small {
   margin-top: 3px;
   font-size: 10.5px;
   line-height: 1.4;
@@ -3145,14 +3140,6 @@ input[aria-invalid='true'] {
   width: 34px;
   height: 18px;
   accent-color: var(--accent);
-}
-
-.settings-information {
-  grid-template-columns: 22px minmax(0, 1fr);
-}
-
-.settings-information > svg {
-  color: var(--muted);
 }
 
 .settings-note {

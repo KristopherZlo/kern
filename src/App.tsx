@@ -3219,11 +3219,6 @@ export default function App() {
                     </div></div>
                     <label className="settings-toggle"><span><strong>Message previews</strong><small>Show the latest message under each conversation.</small></span><input type="checkbox" checked={showConversationPreviews} onChange={event => setShowConversationPreviews(event.target.checked)} /></label>
                   </section>
-                  <section className="settings-section">
-                    <header><h3>Reading and sending</h3><p>Kern keeps important email actions explicit.</p></header>
-                    <div className="settings-information"><MailCheck size={17} /><span><strong>Manual read state</strong><small>Opening a conversation does not mark all messages as read.</small></span></div>
-                    <div className="settings-information"><RotateCcw size={17} /><span><strong>Safe sending</strong><small>Every email has a review step and a 10-second undo period.</small></span></div>
-                  </section>
                 </>}
 
                 {settingsSection === 'accounts' && <section className="settings-section account-settings-section">
@@ -3256,7 +3251,7 @@ export default function App() {
                 </section>}
 
                 {settingsSection === 'notifications' && <section className="settings-section">
-                  <header><h3>Notifications</h3><p>Receive new mail alerts on this device.</p></header>
+                  <header><h3>Notifications</h3><p>Receive new mail alerts on this device. Muted conversations do not trigger alerts.</p></header>
                   <div className="notification-setting" aria-label="New mail notifications">
                     <span>{pushStatus === 'enabled' ? <Bell size={17} /> : <BellOff size={17} />}</span>
                     <div><strong>Browser notifications</strong><small>{pushStatusText[pushStatus]}</small></div>
@@ -3266,14 +3261,12 @@ export default function App() {
                         ? <button type="button" disabled={pushAction || Boolean(mailboxQuery.data?.offline)} onClick={() => void enablePushNotifications()}>{pushAction ? 'Enabling…' : 'Enable'}</button>
                         : null}
                   </div>
-                  <div className="settings-information"><BellOff size={17} /><span><strong>Muted conversations</strong><small>Muted mail stays visible, but it does not create a new mail alert.</small></span></div>
                   {pushStatus === 'unavailable' && <p className="settings-note">Notifications are not configured on this server. Mail still updates while Kern is open.</p>}
                 </section>}
 
                 {settingsSection === 'security' && <>
                   <section className="settings-section">
-                    <header><h3>Privacy</h3><p>Control external content and signed-in devices.</p></header>
-                    <div className="settings-information"><ShieldAlert size={17} /><span><strong>Remote images</strong><small>Kern blocks remote email images until you choose to load them.</small></span></div>
+                    <header><h3>Privacy</h3><p>Remote images are blocked. You can load them for each message while reading.</p></header>
                   </section>
                   <section className="settings-section">
                     <header><h3>Active sessions</h3><p>Sign out a device that you no longer use.</p></header>
