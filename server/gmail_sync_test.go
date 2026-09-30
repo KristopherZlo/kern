@@ -21,6 +21,7 @@ type fakeMailProvider struct {
 	sentAccountID string
 	sentThreadID  string
 	sentRaw       []byte
+	attachments   map[string][]byte
 }
 
 type recordingPushNotifier struct {
@@ -94,8 +95,12 @@ func (provider *fakeMailProvider) SendMessage(_ context.Context, accountID, thre
 	return provider.sendResult, provider.sendErr
 }
 
-func (*fakeMailProvider) GetAttachment(context.Context, string, string, string) ([]byte, error) {
-	return nil, nil
+func (provider *fakeMailProvider) GetAttachment(_ context.Context, _, _, attachmentID string) ([]byte, error) {
+	data, ok := provider.attachments[attachmentID]
+	if !ok {
+		return nil, errors.New("missing fake attachment")
+	}
+	return append([]byte(nil), data...), nil
 }
 
 func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
@@ -114,12 +119,12 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 					{Name: "From", Value: "Taylor Example <taylor@example.net>"}, {Name: "To", Value: "owner@example.com"},
 					{Name: "Subject", Value: "Status"}, {Name: "Message-ID", Value: "<sync-1@example.net>"},
 				}, Parts: []ProviderPart{
-					{MimeType: "text/plain", Body: ProviderPartBody{Data: base64.RawURLEncoding.EncodeToString([]byte(plain)), Size: int64(len(plain))}},
+					{MimeType: "text/plain", Body: ProviderPartBody{AttachmentID: "body-1", Size: int64(len(plain))}},
 					{MimeType: "application/pdf", Filename: "status.pdf", Body: ProviderPartBody{AttachmentID: "attachment-1", Size: 125}},
 				},
 			},
 		}},
-		history: map[string]ProviderHistoryPage{},
+		history: map[string]ProviderHistoryPage{}, attachments: map[string][]byte{"body-1": []byte(plain)},
 	}
 	notifier := &recordingPushNotifier{}
 	syncer := NewGmailSyncer(fixture.store.pool, provider, fixture.store, slog.New(slog.NewTextHandler(io.Discard, nil)), notifier, 20)
@@ -267,6 +272,58 @@ func TestGmailSyncerReconcilesUnknownOutgoingByMessageID(t *testing.T) {
 	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE id = $1 OR
 		(mail_account_id = $2 AND provider_message_id = 'gmail-reconciled')`, queued.Message.ID, fixture.accountID).Scan(&messageCount); err != nil || messageCount != 1 {
 		t.Fatalf("reconciled message count is %d, error is %v", messageCount, err)
+	}
+}
+
+func TestGmailFullSyncReconcilesRemoteDeletionsOnlyAfterLastPage(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	if _, err := fixture.store.pool.Exec(ctx, `UPDATE mail_accounts SET encrypted_credentials = $2 WHERE id = $1`, fixture.accountID, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	providerMessage := func(id, messageID string) ProviderMessage {
+		body := []byte("Current Gmail body")
+		return ProviderMessage{ID: id, ThreadID: "provider-thread-1", InternalDate: "1700000000000", LabelIDs: []string{"INBOX"},
+			Payload: ProviderPart{MimeType: "text/plain", Headers: []ProviderHeader{
+				{Name: "From", Value: "Alex Example <alex@example.com>"}, {Name: "To", Value: "owner@example.com"},
+				{Name: "Subject", Value: "Project status"}, {Name: "Message-ID", Value: messageID},
+			}, Body: ProviderPartBody{Data: base64.RawURLEncoding.EncodeToString(body), Size: int64(len(body))}}}
+	}
+	provider := &fakeMailProvider{
+		profile: ProviderProfile{Address: "owner@example.com", HistoryID: "200"},
+		list: []ProviderMessageRef{{ID: "provider-message-1", ThreadID: "provider-thread-1"},
+			{ID: "provider-message-new", ThreadID: "provider-thread-1"}},
+		messages: map[string]ProviderMessage{
+			"provider-message-1":   providerMessage("provider-message-1", "<current-1@example.com>"),
+			"provider-message-new": providerMessage("provider-message-new", "<current-2@example.com>"),
+		},
+		history: map[string]ProviderHistoryPage{},
+	}
+	syncer := NewGmailSyncer(fixture.store.pool, provider, fixture.store, testLogger(), nil, 1)
+	if err := syncer.SyncAccount(ctx, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	var deleted bool
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL FROM messages
+		WHERE mail_account_id = $1 AND provider_message_id = 'provider-message-2'`, fixture.accountID).Scan(&deleted); err != nil || deleted {
+		t.Fatalf("message was deleted before the last page: deleted=%v error=%v", deleted, err)
+	}
+	if err := syncer.SyncAccount(ctx, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	var generation *string
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL,
+		(SELECT full_sync_generation::text FROM provider_sync_states WHERE mail_account_id = $1)
+		FROM messages WHERE mail_account_id = $1 AND provider_message_id = 'provider-message-2'`, fixture.accountID).Scan(&deleted, &generation); err != nil {
+		t.Fatal(err)
+	}
+	if !deleted || generation != nil {
+		t.Fatalf("completed reconciliation is deleted=%v generation=%v", deleted, generation)
+	}
+	var current int
+	if err := fixture.store.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE mail_account_id = $1
+		AND provider_message_id IN ('provider-message-1', 'provider-message-new') AND deleted_at IS NULL`, fixture.accountID).Scan(&current); err != nil || current != 2 {
+		t.Fatalf("current Gmail message count is %d, error is %v", current, err)
 	}
 }
 

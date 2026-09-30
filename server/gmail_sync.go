@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -125,6 +126,9 @@ func (syncer *GmailSyncer) SyncAccount(ctx context.Context, accountID string) er
 			err = syncer.fullSync(ctx, userID, accountID, address)
 		} else if err == nil {
 			err = syncer.backfill(ctx, userID, accountID, address)
+			if err == nil {
+				err = syncer.reconcileFullSync(ctx, userID, accountID)
+			}
 		}
 	}
 	if err != nil {
@@ -196,18 +200,32 @@ func (syncer *GmailSyncer) fullSync(ctx context.Context, userID, accountID, acco
 	if profile.HistoryID == "" {
 		return errors.New("Gmail returned an empty history cursor")
 	}
-	if _, err := syncer.pool.Exec(ctx, `INSERT INTO provider_sync_states (mail_account_id, cursor)
-		VALUES ($1, $2) ON CONFLICT (mail_account_id) DO UPDATE SET cursor = EXCLUDED.cursor,
-		backfill_page_token = '', history_complete = false`, accountID, profile.HistoryID); err != nil {
+	var generation string
+	if err := syncer.pool.QueryRow(ctx, `INSERT INTO provider_sync_states (mail_account_id, cursor, full_sync_generation)
+		VALUES ($1, $2, gen_random_uuid()) ON CONFLICT (mail_account_id) DO UPDATE SET cursor = EXCLUDED.cursor,
+		backfill_page_token = '', history_complete = false, full_sync_generation = gen_random_uuid()
+		RETURNING full_sync_generation::text`, accountID, profile.HistoryID).Scan(&generation); err != nil {
 		return fmt.Errorf("start Gmail import: %w", err)
 	}
-	if err := syncer.backfill(ctx, userID, accountID, accountAddress); err != nil {
+	if err := syncer.backfillGeneration(ctx, userID, accountID, accountAddress, generation); err != nil {
 		return err
 	}
-	return syncer.partialSync(ctx, userID, accountID, accountAddress, profile.HistoryID)
+	if err := syncer.partialSyncGeneration(ctx, userID, accountID, accountAddress, profile.HistoryID, generation); err != nil {
+		return err
+	}
+	return syncer.reconcileFullSync(ctx, userID, accountID)
 }
 
 func (syncer *GmailSyncer) backfill(ctx context.Context, userID, accountID, accountAddress string) error {
+	var generation string
+	if err := syncer.pool.QueryRow(ctx, `SELECT COALESCE(full_sync_generation::text, '') FROM provider_sync_states
+		WHERE mail_account_id = $1`, accountID).Scan(&generation); err != nil {
+		return fmt.Errorf("load Gmail import generation: %w", err)
+	}
+	return syncer.backfillGeneration(ctx, userID, accountID, accountAddress, generation)
+}
+
+func (syncer *GmailSyncer) backfillGeneration(ctx context.Context, userID, accountID, accountAddress, generation string) error {
 	var pageToken string
 	var complete bool
 	if err := syncer.pool.QueryRow(ctx, `SELECT backfill_page_token, history_complete FROM provider_sync_states
@@ -225,7 +243,7 @@ func (syncer *GmailSyncer) backfill(ctx context.Context, userID, accountID, acco
 			return err
 		}
 		for _, reference := range page.Messages {
-			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, reference.ID, false); err != nil {
+			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, reference.ID, false, generation); err != nil {
 				return err
 			}
 			remaining--
@@ -248,6 +266,15 @@ func (syncer *GmailSyncer) backfill(ctx context.Context, userID, accountID, acco
 }
 
 func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, accountAddress, cursor string) error {
+	var generation string
+	if err := syncer.pool.QueryRow(ctx, `SELECT COALESCE(full_sync_generation::text, '') FROM provider_sync_states
+		WHERE mail_account_id = $1`, accountID).Scan(&generation); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("load Gmail import generation: %w", err)
+	}
+	return syncer.partialSyncGeneration(ctx, userID, accountID, accountAddress, cursor, generation)
+}
+
+func (syncer *GmailSyncer) partialSyncGeneration(ctx context.Context, userID, accountID, accountAddress, cursor, generation string) error {
 	pageToken := ""
 	lastCursor := cursor
 	for {
@@ -256,7 +283,7 @@ func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, a
 			return err
 		}
 		for _, messageID := range page.ChangedIDs {
-			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, messageID, true); err != nil {
+			if err := syncer.fetchAndSave(ctx, userID, accountID, accountAddress, messageID, true, generation); err != nil {
 				return err
 			}
 		}
@@ -276,7 +303,7 @@ func (syncer *GmailSyncer) partialSync(ctx context.Context, userID, accountID, a
 	return syncer.saveCursor(ctx, accountID, lastCursor)
 }
 
-func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, accountAddress, messageID string, notify bool) error {
+func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, accountAddress, messageID string, notify bool, generation string) error {
 	var existed bool
 	if err := syncer.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages
 		WHERE mail_account_id = $1 AND provider_message_id = $2 AND deleted_at IS NULL)`, accountID, messageID).Scan(&existed); err != nil {
@@ -288,6 +315,15 @@ func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, 
 	}
 	if err != nil {
 		return err
+	}
+	if err := syncer.hydrateExternalBodies(ctx, accountID, &message); err != nil {
+		return err
+	}
+	if generation != "" {
+		if _, err := syncer.pool.Exec(ctx, `UPDATE messages SET full_sync_generation = $3
+			WHERE mail_account_id = $1 AND provider_message_id = $2`, accountID, messageID, generation); err != nil {
+			return fmt.Errorf("mark Gmail message as present: %w", err)
+		}
 	}
 	parsed, err := ParseProviderMessage(message)
 	if errors.Is(err, errInvalid) {
@@ -301,10 +337,98 @@ func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, 
 	if err != nil {
 		return err
 	}
+	if generation != "" {
+		if _, err := syncer.pool.Exec(ctx, `UPDATE messages SET full_sync_generation = $3
+			WHERE mail_account_id = $1 AND provider_message_id = $2`, accountID, messageID, generation); err != nil {
+			return fmt.Errorf("mark synchronized Gmail message as present: %w", err)
+		}
+	}
 	syncer.store.publish(userID, Event{Type: "message.synchronized", ID: conversationID})
 	if notify && !existed && syncer.notifier != nil && shouldNotifyMessage(parsed, accountAddress) {
 		syncer.notifier.Trigger(PushNotification{UserID: userID, ConversationID: conversationID,
 			Title: displayAuthor(parsed), Subject: parsed.Subject, Account: accountAddress})
+	}
+	return nil
+}
+
+func (syncer *GmailSyncer) hydrateExternalBodies(ctx context.Context, accountID string, message *ProviderMessage) error {
+	var hydrate func(*ProviderPart) error
+	hydrate = func(part *ProviderPart) error {
+		mimeType := strings.ToLower(part.MimeType)
+		disposition := strings.ToLower(headerValue(part.Headers, "Content-Disposition"))
+		if part.Filename == "" && !strings.HasPrefix(disposition, "attachment") &&
+			(mimeType == "text/plain" || mimeType == "text/html") && part.Body.Data == "" && part.Body.AttachmentID != "" {
+			if part.Body.Size < 0 || part.Body.Size > maxStoredBodyBytes {
+				return nil
+			}
+			data, err := syncer.provider.GetAttachment(ctx, accountID, message.ID, part.Body.AttachmentID)
+			if err != nil {
+				return err
+			}
+			if int64(len(data)) != part.Body.Size || len(data) > maxStoredBodyBytes {
+				return errors.New("Gmail body size does not match metadata")
+			}
+			part.Body.Data = base64.RawURLEncoding.EncodeToString(data)
+			part.Body.AttachmentID = ""
+		}
+		for index := range part.Parts {
+			if err := hydrate(&part.Parts[index]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return hydrate(&message.Payload)
+}
+
+func (syncer *GmailSyncer) reconcileFullSync(ctx context.Context, userID, accountID string) error {
+	transaction, err := syncer.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("start Gmail reconciliation: %w", err)
+	}
+	defer func() { _ = transaction.Rollback(ctx) }()
+	var generation string
+	var complete bool
+	if err := transaction.QueryRow(ctx, `SELECT COALESCE(full_sync_generation::text, ''), history_complete
+		FROM provider_sync_states WHERE mail_account_id = $1 FOR UPDATE`, accountID).Scan(&generation, &complete); err != nil {
+		return fmt.Errorf("load Gmail reconciliation: %w", err)
+	}
+	if generation == "" || !complete {
+		return transaction.Commit(ctx)
+	}
+	rows, err := transaction.Query(ctx, `UPDATE messages m SET deleted_at = now()
+		FROM threads t, conversations c WHERE m.thread_id = t.id AND t.conversation_id = c.id
+		AND c.user_id = $1 AND m.mail_account_id = $2 AND m.provider_message_id IS NOT NULL
+		AND m.deleted_at IS NULL AND m.full_sync_generation IS DISTINCT FROM $3::uuid
+		RETURNING c.id::text`, userID, accountID, generation)
+	if err != nil {
+		return fmt.Errorf("reconcile removed Gmail messages: %w", err)
+	}
+	conversationIDs := make(map[string]bool)
+	for rows.Next() {
+		var conversationID string
+		if err := rows.Scan(&conversationID); err != nil {
+			rows.Close()
+			return fmt.Errorf("read reconciled Gmail conversation: %w", err)
+		}
+		conversationIDs[conversationID] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read reconciled Gmail conversations: %w", err)
+	}
+	rows.Close()
+	for conversationID := range conversationIDs {
+		if err := refreshConversationState(ctx, transaction, userID, conversationID); err != nil {
+			return err
+		}
+	}
+	if _, err := transaction.Exec(ctx, `UPDATE provider_sync_states SET full_sync_generation = NULL, updated_at = now()
+		WHERE mail_account_id = $1 AND full_sync_generation = $2`, accountID, generation); err != nil {
+		return fmt.Errorf("finish Gmail reconciliation: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit Gmail reconciliation: %w", err)
 	}
 	return nil
 }
