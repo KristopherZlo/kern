@@ -5101,6 +5101,10 @@ button.ai-action:disabled {
     display: none;
   }
 
+  .translation-target {
+    width: 72px;
+  }
+
   .topic-bar {
     padding: 0 12px;
   }
@@ -5344,7 +5348,10 @@ button.ai-action:disabled {
 }
 
 @media (hover: none) {
-  .read-status.read {
+  .read-status.read,
+  .translation-target,
+  .translate-button,
+  .reply-shortcut {
     opacity: 1;
   }
 }
