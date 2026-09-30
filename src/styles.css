@@ -653,9 +653,16 @@ html.resizing-panes * {
 }
 
 .list-header-actions {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.list-actions-menu {
+  top: 34px;
+  right: 0;
+  width: 210px;
 }
 
 .bulk-toolbar {

@@ -1118,6 +1118,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [showAllFolders, setShowAllFolders] = useState(false)
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null)
+  const [listMenuOpen, setListMenuOpen] = useState(false)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selectedConversationIDs, setSelectedConversationIDs] = useState<Set<string>>(() => new Set())
   const [bulkAction, setBulkAction] = useState<'read' | 'unread' | 'trash' | 'folder-read' | null>(null)
@@ -1379,8 +1380,9 @@ export default function App() {
   useEffect(() => {
     const closeConversation = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (rowMenu || conversationMenuOpen || statusMenuId || filesOpen || conversationSearchOpen) {
+      if (rowMenu || listMenuOpen || conversationMenuOpen || statusMenuId || filesOpen || conversationSearchOpen) {
         setRowMenu(null)
+        setListMenuOpen(false)
         setConversationMenuOpen(false)
         setStatusMenuId(null)
         setFilesOpen(false)
@@ -1400,7 +1402,7 @@ export default function App() {
     }
     window.addEventListener('keydown', closeConversation)
     return () => window.removeEventListener('keydown', closeConversation)
-  }, [conversationMenuOpen, conversationSearchOpen, filesOpen, rowMenu, statusMenuId])
+  }, [conversationMenuOpen, conversationSearchOpen, filesOpen, listMenuOpen, rowMenu, statusMenuId])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250)
@@ -1841,6 +1843,7 @@ export default function App() {
     setActiveFolder(folder)
     setSidebarOpen(false)
     setRowMenu(null)
+    setListMenuOpen(false)
     setSelectionMode(false)
     setSelectedConversationIDs(new Set())
     setMobilePane('list')
@@ -3073,8 +3076,11 @@ export default function App() {
               <div><h1>{activeFolderName}</h1><span>{filteredConversations.length}{mailboxQuery.hasNextPage ? '+' : ''} conversations{mailboxQuery.data?.offline ? ' · Offline cache' : mailboxQuery.isError && !hasMailbox ? ' · Local demo data' : ''}</span></div>
             </div>
             <div className="list-header-actions">
-              {folderCount(activeFolder) > 0 && <IconButton label={`Mark all of ${activeFolderName} as read`} disabled={Boolean(bulkAction)} onClick={requestMarkFolderRead}>{bulkAction === 'folder-read' ? <LoaderCircle className="translation-spinner" size={18} /> : <MailCheck size={18} />}</IconButton>}
-              <IconButton label={selectionMode ? 'Cancel conversation selection' : 'Select conversations'} active={selectionMode} onClick={() => { setSelectionMode(value => !value); setSelectedConversationIDs(new Set()) }}>{selectionMode ? <X size={18} /> : <Check size={18} />}</IconButton>
+              <IconButton label="Folder actions" active={listMenuOpen} onClick={() => setListMenuOpen(value => !value)}><Ellipsis size={19} /></IconButton>
+              {listMenuOpen && <div className="conversation-menu list-actions-menu" role="menu">
+                {folderCount(activeFolder) > 0 && <button role="menuitem" type="button" disabled={Boolean(bulkAction)} onClick={() => { setListMenuOpen(false); requestMarkFolderRead() }}>{bulkAction === 'folder-read' ? <LoaderCircle className="translation-spinner" size={16} /> : <MailCheck size={16} />}<span>Mark all as read</span></button>}
+                <button role="menuitem" type="button" onClick={() => { setListMenuOpen(false); setSelectionMode(value => !value); setSelectedConversationIDs(new Set()) }}>{selectionMode ? <X size={16} /> : <Check size={16} />}<span>{selectionMode ? 'Cancel selection' : 'Select conversations'}</span></button>
+              </div>}
             </div>
           </div>
           {selectionMode
