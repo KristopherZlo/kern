@@ -26,3 +26,16 @@ test('all messages stays selected when a draft belongs to one topic', () => {
   assert.equal(resolveTopicSelection(messages, 'all', 'one'), 'all')
   assert.equal(resolveTopicSelection(messages, 'thread:missing', 'one'), 'thread:one')
 })
+
+test('message views separate unread and kept mail and retain mail read while open', () => {
+  const messages = [
+    { id: 'unread', threadId: 'one', topic: 'First', sender: 'them', readState: 'unread' },
+    { id: 'read-now', threadId: 'one', topic: 'First', sender: 'them', readState: 'read' },
+    { id: 'kept', threadId: 'two', topic: 'Second', sender: 'them', readState: 'keep' },
+    { id: 'sent', threadId: 'two', topic: 'Second', sender: 'you', readState: 'unread' },
+  ]
+  assert.deepEqual(messagesForTopic(messages, 'unread', new Set(['read-now'])).map(message => message.id), ['unread', 'read-now'])
+  assert.deepEqual(messagesForTopic(messages, 'keep').map(message => message.id), ['kept'])
+  assert.equal(resolveTopicSelection(messages, 'unread'), 'unread')
+  assert.equal(resolveTopicSelection(messages, 'keep'), 'keep')
+})

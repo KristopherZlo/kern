@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Search, X } from 'lucide-react'
 
 type Result = { id: string; name: string; address: string; preview: string; time: string; spam?: boolean; archived?: boolean }
-export type TopicOption = { id: string; subject: string; count: number; latest: string }
+export type TopicOption = { id: string; subject: string; count: number; latest: string; kind: 'filter' | 'topic' }
 
 export function MailSearch({ query, onQuery, results, loading, error, hasMore, onLoadMore, onSelect, onClose, offline }: {
   query: string; onQuery: (value: string) => void; results: Result[]; loading: boolean; error?: string
@@ -107,9 +107,10 @@ export function TopicSpotlight({ sender, topics, active, onSelect, onClose }: {
         }} />
       <button type="button" onClick={onClose} aria-label="Close topics"><X size={18} /></button>
     </div>
-    <div className="mail-search-status" aria-live="polite">{results.length} {results.length === 1 ? 'topic' : 'topics'} with {sender}</div>
-    <div className="mail-search-results topic-spotlight-results" id="topic-spotlight-results" role="listbox" aria-label={`Topics with ${sender}`}>
+    <div className="mail-search-status" aria-live="polite">{results.length} {results.length === 1 ? 'view' : 'views'} for {sender}</div>
+    <div className="mail-search-results topic-spotlight-results" id="topic-spotlight-results" role="listbox" aria-label={`Message views and topics with ${sender}`}>
       {results.map((topic, position) => <button key={topic.id} id={`topic-result-${topic.id}`} type="button" role="option"
+        className={topic.kind === 'filter' ? `topic-filter-option${topic.id === 'keep' ? ' topic-filter-end' : ''}` : undefined}
         aria-selected={position === index} tabIndex={-1} onMouseMove={() => setSelected(position)} onClick={() => choose(topic.id)}>
         <span className="mail-search-sender"><strong>{topic.subject}</strong><time>{topic.latest}</time></span>
         <span className="mail-search-address">{topic.count} {topic.count === 1 ? 'message' : 'messages'}{topic.id === active ? ' · Current' : ''}</span>

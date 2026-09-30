@@ -1,4 +1,6 @@
-type TopicMessage = { threadId?: string; topic: string }
+type TopicMessage = { id?: string; threadId?: string; topic: string; sender?: string; readState?: string }
+
+export const specialMessageViews = ['all', 'unread', 'keep'] as const
 
 // Only local demo messages lack a thread ID.
 export const messageTopicID = (message?: TopicMessage): string => message
@@ -14,10 +16,13 @@ export function conversationTopics(messages: TopicMessage[]) {
   return [...topics.values()]
 }
 
-export const messagesForTopic = <T extends TopicMessage>(messages: T[], id: string): T[] =>
-  id === 'all' ? messages : messages.filter(message => messageTopicID(message) === id)
+export const messagesForTopic = <T extends TopicMessage>(messages: T[], id: string, retainedUnread: ReadonlySet<string> = new Set()): T[] =>
+  id === 'all' ? messages
+    : id === 'unread' ? messages.filter(message => message.sender !== 'you' && (message.readState === 'unread' || retainedUnread.has(message.id ?? '')))
+      : id === 'keep' ? messages.filter(message => message.sender !== 'you' && message.readState === 'keep')
+        : messages.filter(message => messageTopicID(message) === id)
 
 export const resolveTopicSelection = (messages: TopicMessage[], current: string, draftThread?: string): string => {
-  if (current === 'all' || messages.some(message => messageTopicID(message) === current)) return current
+  if ((specialMessageViews as readonly string[]).includes(current) || messages.some(message => messageTopicID(message) === current)) return current
   return draftThread ? `thread:${draftThread}` : messageTopicID(messages.at(-1))
 }

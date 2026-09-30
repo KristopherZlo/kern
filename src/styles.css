@@ -5611,6 +5611,7 @@ button.ai-action:disabled {
 .mail-search footer { display: flex; flex-wrap: wrap; gap: 16px; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; background: var(--surface-warm); }
 
 .topic-spotlight { width: min(560px, calc(100vw - 32px)); margin-top: 16vh; }
+.topic-spotlight-results > .topic-filter-end { margin-bottom: 6px; border-bottom: 1px solid var(--line); border-radius: 4px 4px 0 0; }
 
 @media (max-width: 600px) {
   .mail-search { margin-top: 6vh; }

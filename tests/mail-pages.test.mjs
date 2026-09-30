@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from '../.tools/tests/mail-pages.js'
+import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, unreadDelta, unreadInboundMessageIDs } from '../.tools/tests/mail-pages.js'
 
 test('new pages keep their order and a refreshed item replaces its stale duplicate', () => {
   const recent = { id: 'one', read: true }
   const older = { id: 'two', read: false }
   assert.deepEqual(mergePages([[recent], [{ id: 'one', read: false }, older]]), [recent, older])
   assert.deepEqual(mergePages([[]]), [])
+})
+
+test('an open item stays at its list position when a filtered refresh omits it', () => {
+  const current = [{ id: 'one' }, { id: 'open' }, { id: 'two' }]
+  assert.deepEqual(keepActiveItem([{ id: 'one' }, { id: 'two' }], current, 'open'), current)
+  assert.deepEqual(keepActiveItem([{ id: 'open' }], current, 'open'), [{ id: 'open' }])
+  assert.deepEqual(keepActiveItem([], current, ''), [])
 })
 
 test('read actions change the total only for affected inbound messages', () => {
@@ -24,6 +31,8 @@ test('read actions change the total only for affected inbound messages', () => {
 
 test('automatic read does not override messages manually kept unread', () => {
   assert.deepEqual(automaticReadMessageIDs(['1', '2', '3'], new Set(['2'])), ['1', '3'])
+  assert.equal(autoReadDelayMilliseconds('off'), null)
+  assert.equal(autoReadDelayMilliseconds('3'), 3_000)
 })
 
 test('email preheader filler has no visible text', () => {

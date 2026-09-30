@@ -64,7 +64,7 @@ import {
 } from 'lucide-react'
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic, resolveTopicSelection } from './thread-topics'
-import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
+import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
 import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateInBrowser, translationErrorMessage, translationTargetName } from './browser-translation'
@@ -187,13 +187,14 @@ type CustomFolder = { id: FolderId; label: string; iconId: FolderIconId }
 type FolderRuleDraft = ApiFolderRule & { id: string }
 type MailAccount = { id: AccountId; name: string; address: string; provider: string; defaultSender: boolean; signature?: string; signatureHTML?: string; lastSyncAt?: string; syncError?: string; historyComplete?: boolean; avatarURL?: string; letter: string; color: string }
 type PushStatus = 'checking' | 'enabled' | 'disabled' | 'denied' | 'unsupported' | 'unavailable' | 'offline'
-type SettingsSection = 'appearance' | 'accounts' | 'composer' | 'folders' | 'notifications' | 'language' | 'application' | 'security'
+type SettingsSection = 'appearance' | 'reading' | 'accounts' | 'composer' | 'folders' | 'notifications' | 'language' | 'application' | 'security'
 type ThemePreference = 'system' | 'light' | 'dark'
 type DensityPreference = 'compact' | 'comfortable'
 type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
 type ReplyPreference = 'reply' | 'reply-all'
 type SendDelayPreference = '5' | '10' | '30' | '60'
 type RemoteImagePreference = 'ask' | 'always'
+type AutoReadPreference = 'off' | '1' | '3' | '5' | '10'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
 type MessageTranslation = { status: 'loading' | 'translated'; text?: string }
@@ -223,6 +224,7 @@ const maximumConversationListWidth = 680
 const defaultSharedContentWidth = 276
 const minimumSharedContentWidth = 220
 const maximumSharedContentWidth = 520
+const emptyMessageIDs = new Set<string>()
 
 const readConversationListWidth = () => {
   try {
@@ -1081,6 +1083,7 @@ export default function App() {
   const [defaultReplyAction, setDefaultReplyAction] = useState<ReplyPreference>(() => readPreference('kern-default-reply', ['reply', 'reply-all'], 'reply'))
   const [sendDelay, setSendDelay] = useState<SendDelayPreference>(() => readPreference('kern-send-delay', ['5', '10', '30', '60'], '10'))
   const [remoteImagePreference, setRemoteImagePreference] = useState<RemoteImagePreference>(() => readPreference('kern-remote-images', ['ask', 'always'], 'ask'))
+  const [autoReadDelay, setAutoReadDelay] = useState<AutoReadPreference>(() => readPreference('kern-auto-read-delay', ['off', '1', '3', '5', '10'], '1'))
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [topicSpotlightOpen, setTopicSpotlightOpen] = useState(false)
@@ -1159,6 +1162,7 @@ export default function App() {
   const [unsubscribeRequests, setUnsubscribeRequests] = useState<Set<string>>(() => new Set())
   const [conversationListWidth, setConversationListWidth] = useState(readConversationListWidth)
   const [sharedContentWidth, setSharedContentWidth] = useState(readSharedContentWidth)
+  const [retainedUnreadMessages, setRetainedUnreadMessages] = useState<{ conversationId: string; ids: Set<string> }>({ conversationId: '', ids: new Set() })
   const composerFileInput = useRef<HTMLInputElement>(null)
   const composerImageInput = useRef<HTMLInputElement>(null)
   const newMailFileInput = useRef<HTMLInputElement>(null)
@@ -1366,6 +1370,7 @@ export default function App() {
   useEffect(() => storePreference('kern-default-reply', defaultReplyAction), [defaultReplyAction])
   useEffect(() => storePreference('kern-send-delay', sendDelay), [sendDelay])
   useEffect(() => storePreference('kern-remote-images', remoteImagePreference), [remoteImagePreference])
+  useEffect(() => storePreference('kern-auto-read-delay', autoReadDelay), [autoReadDelay])
 
   useEffect(() => {
     const ready = (event: Event) => {
@@ -1456,9 +1461,10 @@ export default function App() {
     setAccounts(nextAccounts)
     setAccountFilter(current => current === 'all' || nextAccounts.some(account => account.id === current) ? current : 'all')
     setComposerAccount(current => nextAccounts.some(account => account.id === current) ? current : nextAccounts[0]?.id ?? '')
-    const nextConversations = mailboxQuery.data.conversations.map(conversation => mapApiConversation(conversation, activeFolder))
+    let nextConversations = mailboxQuery.data.conversations.map(conversation => mapApiConversation(conversation, activeFolder))
     const selectedSearchResult = searchSelectedID.current === activeId && conversations.find(conversation => conversation.id === activeId)
     if (selectedSearchResult && !nextConversations.some(conversation => conversation.id === activeId)) nextConversations.push(selectedSearchResult)
+    if (activeFolder === 'unread') nextConversations = keepActiveItem(nextConversations, conversations, activeId)
     if (nextConversations.length > 0) {
       const selected = closedConversationIDRef.current && !activeId ? undefined : nextConversations.find(conversation => conversation.id === activeId) ?? nextConversations[0]
       setConversations(current => nextConversations.map(summary => {
@@ -1485,7 +1491,11 @@ export default function App() {
         activeIdRef.current = selected.id
         setActiveId(selected.id)
         setComposerAccount(current => mailboxQuery.data.accounts.some(account => account.id === current) ? current : selected.draftAccount ?? selected.account)
-        if (selected.id !== activeId) setActiveTopic(messageTopicID(selected.messages.at(-1)))
+        if (selected.id !== activeId) {
+          const unreadView = activeFolder === 'unread'
+          setActiveTopic(unreadView ? 'unread' : messageTopicID(selected.messages.at(-1)))
+          setRetainedUnreadMessages({ conversationId: unreadView ? selected.id : '', ids: new Set(unreadView ? unreadInboundMessageIDs(selected.messages) : []) })
+        }
       }
     } else {
       setConversations([])
@@ -1529,6 +1539,11 @@ export default function App() {
       ? items.map(item => item.id === detail.id ? detail : item)
       : [detail, ...items])
     setActiveTopic(topic => resolveTopicSelection(detail.messages, topic, detail.draftThread))
+    setRetainedUnreadMessages(current => {
+      if (current.conversationId !== detail.id) return current
+      const ids = new Set([...current.ids, ...unreadInboundMessageIDs(detail.messages)])
+      return ids.size === current.ids.size ? current : { ...current, ids }
+    })
   }, [conversationQuery.data])
 
   useEffect(() => {
@@ -1607,14 +1622,17 @@ export default function App() {
   }, [mailboxQuery.error])
 
   const activeConversation = conversations.find(item => item.id === (activeId || closedConversationIDRef.current)) ?? conversations[0] ?? emptyConversation
+  const retainedUnreadIDs = retainedUnreadMessages.conversationId === activeConversation.id ? retainedUnreadMessages.ids : emptyMessageIDs
   const topics = useMemo(() => conversationTopics(activeConversation.messages), [activeConversation])
   const topicOptions = useMemo<TopicOption[]>(() => [
-    { id: 'all', subject: 'All messages', count: activeConversation.messages.length, latest: activeConversation.messages.at(-1)?.date ?? '' },
+    { id: 'all', subject: 'All messages', count: activeConversation.messages.length, latest: activeConversation.messages.at(-1)?.date ?? '', kind: 'filter' },
+    { id: 'unread', subject: 'Unread only', count: messagesForTopic(activeConversation.messages, 'unread', retainedUnreadIDs).length, latest: '', kind: 'filter' },
+    { id: 'keep', subject: 'Kept for later only', count: messagesForTopic(activeConversation.messages, 'keep').length, latest: '', kind: 'filter' },
     ...topics.map(topic => {
       const messages = messagesForTopic(activeConversation.messages, topic.id)
-      return { id: topic.id, subject: topic.subject, count: messages.length, latest: messages.at(-1)?.date ?? '' }
+      return { id: topic.id, subject: topic.subject, count: messages.length, latest: messages.at(-1)?.date ?? '', kind: 'topic' as const }
     }),
-  ], [activeConversation.messages, topics])
+  ], [activeConversation.messages, retainedUnreadIDs, topics])
   const activeTopicLabel = topicOptions.find(topic => topic.id === activeTopic)?.subject ?? 'All messages'
   const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
   const recipientSuggestions = useMemo(() => {
@@ -1638,12 +1656,12 @@ export default function App() {
   const mailboxConversationIDs = useMemo(() => new Set(mailboxQuery.data?.conversations.map(item => item.id) ?? []), [mailboxQuery.data])
   const filteredConversations = useMemo(() => conversations
     .filter(conversation => hasMailbox
-      ? mailboxConversationIDs.has(conversation.id)
+      ? mailboxConversationIDs.has(conversation.id) || (activeFolder === 'unread' && conversation.id === activeId)
       : accountFilter === 'all' || conversation.account === accountFilter)
     .filter(conversation => activeFolder === 'archive' ? conversation.archived : activeFolder === 'spam' ? conversation.spam : !conversation.archived && !conversation.spam)
     .filter(conversation => {
       if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
-      if (activeFolder === 'unread') return unreadCount(conversation) > 0
+      if (activeFolder === 'unread') return unreadCount(conversation) > 0 || conversation.id === activeId
       return conversation.folders.includes(activeFolder)
     })
     .sort((a, b) => {
@@ -1652,11 +1670,11 @@ export default function App() {
         + Number(unreadCount(conversation) > 0 && !conversation.muted) * 10
         - Number(Boolean(conversation.muted) || conversation.folders.includes('newsletters')) * 20
       return score(b) - score(a)
-    }), [accountFilter, activeFolder, conversations, hasMailbox, mailboxConversationIDs])
+    }), [accountFilter, activeFolder, activeId, conversations, hasMailbox, mailboxConversationIDs])
   const folderIsLoading = mailboxQuery.isPlaceholderData && mailboxQuery.isFetching
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 
-  const topicMessages = messagesForTopic(activeConversation.messages, activeTopic)
+  const topicMessages = messagesForTopic(activeConversation.messages, activeTopic, retainedUnreadIDs)
   const normalizedConversationSearch = conversationSearch.trim().toLowerCase()
   const visibleMessages = conversationSearchOpen
     ? activeConversation.messages.filter(message => messageMatchesSearch(message, normalizedConversationSearch))
@@ -1710,7 +1728,10 @@ export default function App() {
   const activeReplyTarget = replyTargetId ? activeConversation.messages.find(message => message.id === replyTargetId) : undefined
   const selectTopic = (topicId: string) => {
     setActiveTopic(topicId)
-    const messages = topicId === 'all' ? activeConversation.messages : messagesForTopic(activeConversation.messages, topicId)
+    const retainUnread = topicId === 'unread'
+    const retained = retainUnread ? new Set(unreadInboundMessageIDs(activeConversation.messages)) : emptyMessageIDs
+    setRetainedUnreadMessages({ conversationId: retainUnread ? activeConversation.id : '', ids: retained })
+    const messages = messagesForTopic(activeConversation.messages, topicId, retained)
     setReplyTargetId(messages.at(-1)?.id ?? null)
   }
   const replySubject = activeReplyTarget?.topic ?? ''
@@ -1754,7 +1775,9 @@ export default function App() {
     activeIdRef.current = id
     composerConversationRef.current = id
     setActiveId(id)
-    setActiveTopic(conversation.draftThread ? `thread:${conversation.draftThread}` : messageTopicID(conversation.messages.at(-1)))
+    const unreadView = activeFolder === 'unread' && !searchResult
+    setActiveTopic(unreadView ? 'unread' : conversation.draftThread ? `thread:${conversation.draftThread}` : messageTopicID(conversation.messages.at(-1)))
+    setRetainedUnreadMessages({ conversationId: unreadView ? id : '', ids: new Set(unreadView ? unreadInboundMessageIDs(conversation.messages) : []) })
     setReplyTargetId(conversation.messages.at(-1)?.id ?? null)
     setComposerText(conversation.draft ?? '')
     setComposerHTML(conversation.draftHTML ?? '')
@@ -1781,6 +1804,7 @@ export default function App() {
 
   const openSourceMessage = (messageId: string) => {
     setActiveTopic('all')
+    setRetainedUnreadMessages({ conversationId: '', ids: new Set() })
     setFilesOpen(false)
     setConversationSearchOpen(false)
     setHighlightedMessageId(messageId)
@@ -1851,7 +1875,7 @@ export default function App() {
     setRowMenu({
       conversationId,
       left: Math.max(8, Math.min(bounds.right - 170, window.innerWidth - 178)),
-      top: Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 190)),
+      top: Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 224)),
     })
   }
 
@@ -1864,6 +1888,13 @@ export default function App() {
     setSelectionMode(false)
     setSelectedConversationIDs(new Set())
     setMobilePane('list')
+    if (folder === 'unread' && activeIdRef.current) {
+      const conversation = conversations.find(item => item.id === activeIdRef.current)
+      setActiveTopic('unread')
+      setRetainedUnreadMessages({ conversationId: activeIdRef.current, ids: new Set(unreadInboundMessageIDs(conversation?.messages ?? [])) })
+    } else {
+      setRetainedUnreadMessages({ conversationId: '', ids: new Set() })
+    }
   }
 
   const toggleConversationSelection = (id: string) => setSelectedConversationIDs(current => {
@@ -1897,6 +1928,28 @@ export default function App() {
         : conversation))
       setSelectedConversationIDs(new Set())
       setSelectionMode(false)
+      setSyncError(null)
+      await mailboxQuery.refetch()
+    } catch (error) {
+      setSyncError(apiErrorMessage(error))
+    } finally {
+      setBulkAction(null)
+    }
+  }
+
+  const markConversationRead = async (id: string) => {
+    setRowMenu(null)
+    if (bulkAction) return
+    if (mailboxQuery.data?.offline) {
+      setSyncError('Read status changes need a connection. The messages remain unchanged.')
+      return
+    }
+    setBulkAction('read')
+    try {
+      await mailApi.setConversationReadStates([id], 'read')
+      setConversations(items => items.map(conversation => conversation.id === id
+        ? { ...conversation, unreadTotal: 0, messages: conversation.messages.map(message => message.sender === 'them' ? { ...message, readState: 'read' } : message) }
+        : conversation))
       setSyncError(null)
       await mailboxQuery.refetch()
     } catch (error) {
@@ -2619,7 +2672,8 @@ export default function App() {
     setMessagesReadState(conversationId, [messageId], readState)
 
   useEffect(() => {
-    if (mailboxQuery.data?.offline || unreadVisibleMessageIDs.length === 0 || !('IntersectionObserver' in window)) return
+    const delay = autoReadDelayMilliseconds(autoReadDelay)
+    if (delay === null || mailboxQuery.data?.offline || unreadVisibleMessageIDs.length === 0 || !('IntersectionObserver' in window)) return
     const history = messageHistoryRef.current
     if (!history) return
     const timers = new Map<Element, number>()
@@ -2655,7 +2709,7 @@ export default function App() {
           if (document.visibilityState !== 'visible' || !history.contains(target)) return
           observer.unobserve(target)
           queueRead(target.id.slice('message-'.length))
-        }, 1_000))
+        }, delay))
       })
     }, { root: history, threshold: 0.6 })
     const frame = window.requestAnimationFrame(() => unreadVisibleMessageIDs.forEach(id => {
@@ -2680,7 +2734,7 @@ export default function App() {
       if (readBatchTimer !== null) window.clearTimeout(readBatchTimer)
       observer.disconnect()
     }
-  }, [activeConversation.id, mailboxQuery.data?.offline, mobilePane, unreadVisibleMessageKey])
+  }, [activeConversation.id, autoReadDelay, mailboxQuery.data?.offline, mobilePane, unreadVisibleMessageKey])
 
   const requestUnsubscribe = (message: MailMessage) => {
     const unsubscribeURL = message.unsubscribeUrl
@@ -2705,7 +2759,7 @@ export default function App() {
             mode: 'no-cors',
             credentials: 'omit',
             cache: 'no-store',
-            redirect: 'error',
+            redirect: 'follow',
             referrerPolicy: 'no-referrer',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: 'List-Unsubscribe=One-Click',
@@ -3210,7 +3264,8 @@ export default function App() {
       {rowMenu && rowMenuConversation && createPortal(<>
         <button className="row-menu-scrim" type="button" aria-label="Close conversation actions" onClick={() => setRowMenu(null)} />
         <div className="row-menu row-menu-floating" role="menu" aria-label={`Actions for ${rowMenuConversation.name}`} style={{ top: rowMenu.top, left: rowMenu.left }} onKeyDown={event => { if (event.key === 'Escape') setRowMenu(null) }}>
-          <button autoFocus role="menuitem" type="button" onClick={() => { togglePinned(rowMenuConversation.id); setRowMenu(null) }}>{rowMenuConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{rowMenuConversation.pinned ? 'Unpin' : 'Pin'}</span></button>
+          {unreadCount(rowMenuConversation) > 0 && <button autoFocus role="menuitem" type="button" onClick={() => void markConversationRead(rowMenuConversation.id)}><MailCheck size={16} /><span>Mark as read</span></button>}
+          <button autoFocus={unreadCount(rowMenuConversation) === 0} role="menuitem" type="button" onClick={() => { togglePinned(rowMenuConversation.id); setRowMenu(null) }}>{rowMenuConversation.pinned ? <PinOff size={16} /> : <Pin size={16} />}<span>{rowMenuConversation.pinned ? 'Unpin' : 'Pin'}</span></button>
           <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { archived: !rowMenuConversation.archived }); setRowMenu(null) }}>{rowMenuConversation.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{rowMenuConversation.archived ? 'Unarchive' : 'Archive'}</span></button>
           <button role="menuitem" type="button" onClick={() => { updateConversation(rowMenuConversation.id, { muted: !rowMenuConversation.muted }); setRowMenu(null) }}>{rowMenuConversation.muted ? <Bell size={16} /> : <BellOff size={16} />}<span>{rowMenuConversation.muted ? 'Unmute' : 'Mute notifications'}</span></button>
           <button className={rowMenuConversation.spam ? '' : 'danger-action'} role="menuitem" type="button" onClick={() => { toggleSpam(rowMenuConversation.id); setRowMenu(null) }}><ShieldAlert size={16} /><span>{rowMenuConversation.spam ? 'Not spam' : 'Mark as spam'}</span></button>
@@ -3478,6 +3533,7 @@ export default function App() {
             <div className="settings-layout">
               <nav className="settings-nav" aria-label="Settings sections">
                 <button className={settingsSection === 'appearance' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('appearance')}><Settings size={16} /> Appearance</button>
+                <button className={settingsSection === 'reading' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('reading')}><MailCheck size={16} /> Reading</button>
                 <button className={settingsSection === 'accounts' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('accounts')}><AtSign size={16} /> Accounts</button>
                 <button className={settingsSection === 'composer' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('composer')}><Send size={16} /> Composer</button>
                 <button className={settingsSection === 'folders' ? 'selected' : ''} type="button" onClick={() => setSettingsSection('folders')}><Folder size={16} /> Folders</button>
@@ -3501,6 +3557,14 @@ export default function App() {
                     <label className="settings-toggle"><span><strong>Message previews</strong><small>Show the latest message under each conversation.</small></span><input type="checkbox" checked={showConversationPreviews} onChange={event => setShowConversationPreviews(event.target.checked)} /></label>
                   </section>
                 </>}
+
+                {settingsSection === 'reading' && <section className="settings-section">
+                  <header><h3>Reading</h3><p>Choose when an unread message becomes read on this browser.</p></header>
+                  <div className="settings-preference"><span>Mark as read automatically</span><div className="settings-choice" role="group" aria-label="Automatic read delay">
+                    {(['off', '1', '3', '5', '10'] as AutoReadPreference[]).map(delay => <button className={autoReadDelay === delay ? 'selected' : ''} type="button" aria-pressed={autoReadDelay === delay} key={delay} onClick={() => setAutoReadDelay(delay)}>{delay === 'off' ? 'Off' : `${delay}s`}</button>)}
+                  </div></div>
+                  <p className="settings-note">The timer runs only while at least 60% of a message is visible and Kern is in the foreground.</p>
+                </section>}
 
                 {settingsSection === 'accounts' && <section className="settings-section account-settings-section">
                   <header className="account-settings-header"><div><h3>Email accounts</h3><p>Manage synchronization, signatures, and the default sender.</p></div><div className="settings-account-connect"><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={connectMicrosoftAccount}><Plus size={16} /> Add Outlook</button><button className="secondary-button" type="button" disabled={Boolean(accountAction)} onClick={connectGoogleAccount}><Plus size={16} /> Add Google</button></div></header>
