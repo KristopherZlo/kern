@@ -1530,6 +1530,8 @@ html.resizing-panes * {
 
 .message-block {
   position: relative;
+  width: min(100%, 720px);
+  min-width: 0;
   max-width: 720px;
   margin: 0 0 23px;
   transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
@@ -1537,6 +1539,7 @@ html.resizing-panes * {
 }
 
 .message-block.rich-message {
+  width: min(100%, 960px);
   max-width: 960px;
 }
 
@@ -1826,11 +1829,15 @@ html.resizing-panes * {
 }
 
 .message-body {
+  min-width: 0;
   padding-left: 40px;
 }
 
 .message-content {
   min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .message-body p {
@@ -1852,9 +1859,9 @@ html.resizing-panes * {
 }
 
 .message-html {
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   overflow-x: auto;
-  word-break: normal;
+  word-break: break-word;
   color: var(--ink);
   font-size: 15px;
   line-height: 1.65;
@@ -1868,6 +1875,10 @@ html.resizing-panes * {
   margin: 0 0 9px;
   font-size: inherit;
   line-height: inherit;
+}
+
+.message-html pre {
+  white-space: pre-wrap;
 }
 
 .message-html a {
