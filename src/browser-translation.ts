@@ -12,11 +12,17 @@ type TranslationWindow = Window & typeof globalThis & {
 
 const translationWindow = () => window as TranslationWindow
 
+export const supportedTranslationLanguages = [
+  'ar', 'bg', 'bn', 'cs', 'da', 'de', 'el', 'en', 'es', 'fi', 'fr', 'he', 'hi', 'hr', 'hu', 'id', 'it', 'ja', 'kn', 'ko',
+  'lt', 'mr', 'nl', 'no', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'ta', 'te', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-Hant',
+] as const
+
 export const browserTranslationAvailable = () => Boolean(translationWindow().LanguageDetector && translationWindow().Translator)
 
 export const browserTranslationTarget = () => {
   const language = navigator.languages.find(Boolean) ?? navigator.language ?? 'en'
-  return language.split('-')[0].toLowerCase()
+  const exact = language.toLowerCase() === 'zh-hant' || language.toLowerCase().startsWith('zh-tw') ? 'zh-Hant' : language.split('-')[0].toLowerCase()
+  return supportedTranslationLanguages.some(candidate => candidate === exact) ? exact : 'en'
 }
 
 export const translationTargetName = (language = browserTranslationTarget()) => {

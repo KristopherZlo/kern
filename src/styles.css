@@ -1594,9 +1594,26 @@ html.resizing-panes * {
   cursor: pointer;
 }
 
+.translation-target {
+  width: 88px;
+  height: 27px;
+  padding: 0 22px 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--surface);
+  font: inherit;
+  font-size: 10px;
+  opacity: 0;
+  cursor: pointer;
+}
+
 .message-block:hover .translate-button,
 .translate-button:focus-visible,
-.translate-button:disabled {
+.translate-button:disabled,
+.translate-button.active,
+.message-block:hover .translation-target,
+.translation-target:focus-visible {
   opacity: 1;
 }
 
@@ -1605,13 +1622,17 @@ html.resizing-panes * {
   background: #f1ede8;
 }
 
-.translate-button:disabled {
-  cursor: wait;
-  animation: translate-pulse 800ms ease-in-out infinite alternate;
+.translate-button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
-@keyframes translate-pulse {
-  to { color: var(--accent); }
+.translate-button:disabled {
+  cursor: wait;
+}
+
+.translation-spinner {
+  animation: page-loader-spin 700ms linear infinite;
 }
 
 .message-body {
@@ -1633,61 +1654,11 @@ html.resizing-panes * {
   margin-bottom: 0;
 }
 
-.message-translation {
-  margin-top: 14px;
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  color: var(--ink);
-  background: var(--surface-warm);
-}
-
-.message-translation header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 650;
-}
-
-.message-translation header span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.message-translation header button {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  place-items: center;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-}
-
-.message-translation > p {
-  margin: 0;
+.translated-message {
   white-space: pre-wrap;
-}
-
-.translation-error {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 11px;
-}
-
-.translation-error a {
-  flex: none;
-  color: var(--accent);
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--ink);
 }
 
 .message-html {

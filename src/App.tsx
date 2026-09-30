@@ -67,7 +67,7 @@ import { conversationTopics, messageTopicID, messagesForTopic } from './thread-t
 import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
-import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, translateInBrowser, translationTargetName } from './browser-translation'
+import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, supportedTranslationLanguages, translateInBrowser, translationTargetName } from './browser-translation'
 
 type AccountId = string
 type FolderId = string
@@ -193,7 +193,7 @@ type DensityPreference = 'compact' | 'comfortable'
 type AccentPreference = 'blue' | 'violet' | 'orange' | 'rose' | 'green'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
-type MessageTranslation = { status: 'loading' | 'translated' | 'error'; text?: string; error?: string }
+type MessageTranslation = { status: 'loading' | 'translated'; text?: string }
 type SelectOption = { value: string; label: string; detail?: string; color?: string; icon?: React.ReactNode }
 
 const readPreference = <T extends string>(key: string, allowed: readonly T[], fallback: T) => {
@@ -1071,6 +1071,8 @@ export default function App() {
   const [replyTargetId, setReplyTargetId] = useState<string | null>(seedConversations[0]?.messages.at(-1)?.id ?? null)
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null)
   const [messageTranslations, setMessageTranslations] = useState<Record<string, MessageTranslation>>({})
+  const [visibleTranslationTargets, setVisibleTranslationTargets] = useState<Record<string, string>>({})
+  const [translationTarget, setTranslationTarget] = useState(() => readPreference('kern-translation-target', supportedTranslationLanguages, browserTranslationTarget()))
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [topicSpotlightOpen, setTopicSpotlightOpen] = useState(false)
@@ -1337,6 +1339,7 @@ export default function App() {
   }, [accentPreference])
   useEffect(() => storePreference('kern-density', densityPreference), [densityPreference])
   useEffect(() => storePreference('kern-previews', showConversationPreviews ? 'show' : 'hide'), [showConversationPreviews])
+  useEffect(() => storePreference('kern-translation-target', translationTarget), [translationTarget])
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
@@ -2031,17 +2034,39 @@ export default function App() {
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus())
   }
 
+  const translationKey = (messageId: string, target: string) => `${messageId}\u0000${target}`
+
+  const changeTranslationTarget = (target: string) => {
+    setTranslationTarget(target)
+    setVisibleTranslationTargets({})
+  }
+
   const translateMessage = (message: MailMessage) => {
     const text = message.body.join('\n').trim()
     if (!text) return
-    if (!browserTranslationAvailable()) {
-      window.open(externalTranslationURL(text), '_blank', 'noopener,noreferrer')
+    const key = translationKey(message.id, translationTarget)
+    if (visibleTranslationTargets[message.id]) {
+      setVisibleTranslationTargets(current => { const next = { ...current }; delete next[message.id]; return next })
       return
     }
-    setMessageTranslations(current => ({ ...current, [message.id]: { status: 'loading' } }))
-    void translateInBrowser(text)
-      .then(result => setMessageTranslations(current => ({ ...current, [message.id]: { status: 'translated', text: result.text } })))
-      .catch(() => setMessageTranslations(current => ({ ...current, [message.id]: { status: 'error', error: 'On-device translation is unavailable for this message.' } })))
+    if (messageTranslations[key]?.status === 'translated') {
+      setVisibleTranslationTargets(current => ({ ...current, [message.id]: translationTarget }))
+      return
+    }
+    if (!browserTranslationAvailable()) {
+      window.open(externalTranslationURL(text, translationTarget), '_blank', 'noopener,noreferrer')
+      return
+    }
+    setMessageTranslations(current => ({ ...current, [key]: { status: 'loading' } }))
+    void translateInBrowser(text, translationTarget)
+      .then(result => {
+        setMessageTranslations(current => ({ ...current, [key]: { status: 'translated', text: result.text } }))
+        setVisibleTranslationTargets(current => ({ ...current, [message.id]: translationTarget }))
+      })
+      .catch(() => {
+        setMessageTranslations(current => { const next = { ...current }; delete next[key]; return next })
+        setSyncError('The message could not be translated on this device.')
+      })
   }
 
   const forwardMessage = (message: MailMessage) => {
@@ -3001,6 +3026,9 @@ export default function App() {
             {visibleMessages.map((message, index) => {
               const previous = visibleMessages[index - 1]
               const showTopic = (activeTopic === 'all' || conversationSearchOpen) && messageTopicID(previous) !== messageTopicID(message)
+              const visibleTranslationTarget = visibleTranslationTargets[message.id]
+              const visibleTranslation = visibleTranslationTarget ? messageTranslations[translationKey(message.id, visibleTranslationTarget)] : undefined
+              const currentTranslation = messageTranslations[translationKey(message.id, translationTarget)]
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
@@ -3031,7 +3059,10 @@ export default function App() {
                             <span>{message.readState === 'keep' ? 'Keep for later' : message.readState === 'unread' ? 'Unread' : 'Read'}</span>
                           </button>
                         )}
-                        {message.sender === 'them' && <button className="translate-button" type="button" disabled={messageTranslations[message.id]?.status === 'loading'} title={`Translate to ${translationTargetName()}`} aria-label={`Translate message to ${translationTargetName()}`} onClick={() => translateMessage(message)}><Languages size={16} /></button>}
+                        {message.sender === 'them' && <select className="translation-target" value={translationTarget} title="Translation language" aria-label="Translation language" onChange={event => changeTranslationTarget(event.target.value)}>
+                          {supportedTranslationLanguages.map(language => <option value={language} key={language}>{translationTargetName(language)}</option>)}
+                        </select>}
+                        {message.sender === 'them' && <button className={`translate-button${visibleTranslation?.status === 'translated' ? ' active' : ''}`} type="button" disabled={currentTranslation?.status === 'loading'} aria-pressed={visibleTranslation?.status === 'translated'} title={visibleTranslation?.status === 'translated' ? 'Show original message' : `Translate to ${translationTargetName(translationTarget)}`} aria-label={visibleTranslation?.status === 'translated' ? 'Show original message' : `Translate message to ${translationTargetName(translationTarget)}`} onClick={() => translateMessage(message)}>{currentTranslation?.status === 'loading' ? <LoaderCircle className="translation-spinner" size={17} /> : <Languages size={16} />}</button>}
                         {message.sender === 'them' && <button className="reply-shortcut" type="button" title="Reply" aria-label={`Reply to ${message.author}`} onClick={() => startReply(message, 'reply')}><Reply size={16} /></button>}
                         <IconButton label={metadataId === message.id ? 'Hide message details' : 'Show message details'} active={metadataId === message.id} onClick={() => setMetadataId(metadataId === message.id ? null : message.id)}><Info size={17} /></IconButton>
                       </div>
@@ -3062,9 +3093,9 @@ export default function App() {
                       </div>
                     )}
                     <div className="message-body">
-                      <MessageContent message={message} />
-                      {messageTranslations[message.id]?.status === 'translated' && <div className="message-translation"><header><span><Languages size={14} /> Translated to {translationTargetName(browserTranslationTarget())}</span><button type="button" aria-label="Close translation" onClick={() => setMessageTranslations(current => { const next = { ...current }; delete next[message.id]; return next })}><X size={14} /></button></header><p>{messageTranslations[message.id].text}</p></div>}
-                      {messageTranslations[message.id]?.status === 'error' && <div className="message-translation translation-error"><span>{messageTranslations[message.id].error}</span><a href={externalTranslationURL(message.body.join('\n'))} target="_blank" rel="noreferrer">Open Google Translate</a></div>}
+                      {visibleTranslation?.status === 'translated'
+                        ? <div className="message-content translated-message" lang={visibleTranslationTarget}>{visibleTranslation.text}</div>
+                        : <MessageContent message={message} />}
                       {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                   </article>
