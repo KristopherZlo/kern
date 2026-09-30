@@ -67,7 +67,7 @@ import { conversationTopics, messageTopicID, messagesForTopic, resolveTopicSelec
 import { automaticReadMessageIDs, autoReadDelayMilliseconds, isEmailFillerText, keepActiveItem, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
 import { MailSearch, TopicSpotlight } from './MailSearch'
 import type { TopicOption } from './MailSearch'
-import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateInBrowser, translationErrorMessage, translationTargetName } from './browser-translation'
+import { browserTranslationAvailable, browserTranslationTarget, supportedTranslationLanguages, translateMessageInBrowser, translationErrorMessage, translationTargetName } from './browser-translation'
 
 type AccountId = string
 type FolderId = string
@@ -197,7 +197,7 @@ type RemoteImagePreference = 'ask' | 'always'
 type AutoReadPreference = 'off' | '1' | '3' | '5' | '10'
 type ConfirmationRequest = { title: string; message: string; confirmLabel: string; action: () => void | Promise<void> }
 type RowMenuState = { conversationId: string; top: number; left: number }
-type MessageTranslation = { status: 'loading' | 'translated'; text?: string }
+type MessageTranslation = { status: 'loading' | 'translated'; body?: string[]; html?: string }
 type SelectOption = { value: string; label: string; detail?: string; color?: string; icon?: React.ReactNode }
 type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
 
@@ -924,7 +924,7 @@ const splitHTMLMessage = (source: string): MessageSections => {
   return { main: [], quoted: [], signature: [], mainHTML: document.body.innerHTML, quotedHTML, signatureHTML }
 }
 
-function MessageContent({ message, loadRemoteByDefault }: { message: MailMessage; loadRemoteByDefault: boolean }) {
+function MessageContent({ message, loadRemoteByDefault, language }: { message: MailMessage; loadRemoteByDefault: boolean; language?: string }) {
   const [loadRemote, setLoadRemote] = useState(loadRemoteByDefault)
   const [imageFailed, setImageFailed] = useState(false)
   const [imageAttempt, setImageAttempt] = useState(0)
@@ -935,7 +935,7 @@ function MessageContent({ message, loadRemoteByDefault }: { message: MailMessage
   const richPart = (html: string) => <div key={imageAttempt} className="message-html" onClick={openRichLink}
     onErrorCapture={event => { if (event.target instanceof HTMLImageElement) { event.target.hidden = true; setImageFailed(true) } }}
     dangerouslySetInnerHTML={{ __html: hydrateInlineImages(html, message.attachments ?? [], loadRemote) }} />
-  return <div ref={contentRef} className="message-content">
+  return <div ref={contentRef} className="message-content" lang={language}>
     {blockedImages > 0 && !loadRemote && <button className="remote-image-control" type="button" onClick={() => setLoadRemote(true)}>
       <ImageIcon size={14} /> Load {blockedImages} external {blockedImages === 1 ? 'image' : 'images'}
     </button>}
@@ -2274,8 +2274,7 @@ export default function App() {
   }
 
   const translateMessage = (message: MailMessage) => {
-    const text = message.body.join('\n').trim()
-    if (!text) return
+    if (!message.html && !message.body.some(line => line.trim())) return
     const key = translationKey(message.id, translationTarget)
     if (visibleTranslationTargets[message.id]) {
       setVisibleTranslationTargets(current => { const next = { ...current }; delete next[message.id]; return next })
@@ -2290,9 +2289,9 @@ export default function App() {
       return
     }
     setMessageTranslations(current => ({ ...current, [key]: { status: 'loading' } }))
-    void translateInBrowser(text, translationTarget)
+    void translateMessageInBrowser(message, translationTarget)
       .then(result => {
-        setMessageTranslations(current => ({ ...current, [key]: { status: 'translated', text: result.text } }))
+        setMessageTranslations(current => ({ ...current, [key]: { status: 'translated', body: result.body, html: result.html } }))
         setVisibleTranslationTargets(current => ({ ...current, [message.id]: translationTarget }))
       })
       .catch(error => {
@@ -3318,6 +3317,9 @@ export default function App() {
               const visibleTranslationTarget = visibleTranslationTargets[message.id]
               const visibleTranslation = visibleTranslationTarget ? messageTranslations[translationKey(message.id, visibleTranslationTarget)] : undefined
               const currentTranslation = messageTranslations[translationKey(message.id, translationTarget)]
+              const displayedMessage = visibleTranslation?.status === 'translated'
+                ? { ...message, body: visibleTranslation.body ?? message.body, html: visibleTranslation.html }
+                : message
               return (
                 <div key={message.id}>
                   {showTopic && <div className="topic-divider"><span>{message.topic}</span></div>}
@@ -3382,9 +3384,7 @@ export default function App() {
                       </div>
                     )}
                     <div className="message-body">
-                      {visibleTranslation?.status === 'translated'
-                        ? <div className="message-content translated-message" lang={visibleTranslationTarget}>{visibleTranslation.text}</div>
-                        : <MessageContent message={message} loadRemoteByDefault={remoteImagePreference === 'always'} />}
+                      <MessageContent message={displayedMessage} loadRemoteByDefault={remoteImagePreference === 'always'} language={visibleTranslation?.status === 'translated' ? visibleTranslationTarget : undefined} />
                       {message.attachments?.filter(attachment => !attachment.inline).map(attachment => <AttachmentDownloadLink attachment={attachment} key={attachment.id ?? attachment.name} />)}
                     </div>
                   </article>

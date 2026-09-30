@@ -1834,13 +1834,6 @@ html.resizing-panes * {
   margin-bottom: 0;
 }
 
-.translated-message {
-  white-space: pre-wrap;
-  font-size: 15px;
-  line-height: 1.65;
-  color: var(--ink);
-}
-
 .message-html {
   overflow-wrap: anywhere;
   overflow-x: auto;

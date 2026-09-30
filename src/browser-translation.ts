@@ -2,6 +2,7 @@ type Availability = 'unavailable' | 'downloadable' | 'downloading' | 'available'
 type Detection = { detectedLanguage: string; confidence: number }
 type Detector = { detect: (text: string) => Promise<Detection[]>; destroy?: () => void }
 type TranslatorInstance = { translate: (text: string) => Promise<string>; destroy?: () => void }
+type TranslatableMessage = { body: string[]; html?: string }
 
 type TranslationWindow = Window & typeof globalThis & {
   LanguageDetector?: { availability: () => Promise<Availability>; create: () => Promise<Detector> }
@@ -59,27 +60,70 @@ const chunks = (text: string) => {
   return result.filter(Boolean)
 }
 
-export const translateInBrowser = async (text: string, targetLanguage = browserTranslationTarget()) => {
+export const isTranslatableText = (text: string) => {
+  const value = text.trim()
+  return /\p{L}/u.test(value)
+    && !/^(?:https?:\/\/|www\.)\S+$/i.test(value)
+    && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+}
+
+const translateText = async (translator: TranslatorInstance, text: string) => {
+  const translated: string[] = []
+  for (const chunk of chunks(text)) translated.push(await translator.translate(chunk))
+  return translated.join('\n\n')
+}
+
+const withBrowserTranslator = async <T>(sourceText: string, targetLanguage: string, translate: (translator?: TranslatorInstance) => Promise<T>) => {
   const { LanguageDetector, Translator } = translationWindow()
   if (!LanguageDetector || !Translator) throw new Error('Browser translation is unavailable')
   if (await LanguageDetector.availability() === 'unavailable') throw new Error('Language detection is unavailable')
   const detector = await LanguageDetector.create()
   let sourceLanguage: string | undefined
   try {
-    sourceLanguage = bestDetectedLanguage(await detector.detect(text.slice(0, 4000)))
+    sourceLanguage = bestDetectedLanguage(await detector.detect(sourceText.slice(0, 4000)))
   } finally {
     detector.destroy?.()
   }
   if (!sourceLanguage) throw new Error('The message language could not be detected.')
-  if (sourceLanguage.split('-')[0] === targetLanguage.split('-')[0]) return { text, sourceLanguage, targetLanguage }
+  if (sourceLanguage.split('-')[0] === targetLanguage.split('-')[0]) return { result: await translate(), sourceLanguage, targetLanguage }
   const options = { sourceLanguage, targetLanguage }
   if (await Translator.availability(options) === 'unavailable') throw new Error('This language pair is not supported by Chrome.')
   const translator = await Translator.create(options)
   try {
-    const translated: string[] = []
-    for (const chunk of chunks(text)) translated.push(await translator.translate(chunk))
-    return { text: translated.join('\n\n'), sourceLanguage, targetLanguage }
+    return { result: await translate(translator), sourceLanguage, targetLanguage }
   } finally {
     translator.destroy?.()
   }
+}
+
+export const translateMessageInBrowser = async (message: TranslatableMessage, targetLanguage = browserTranslationTarget()) => {
+  let document: Document | undefined
+  const textNodes: Text[] = []
+  if (message.html) {
+    document = new DOMParser().parseFromString(message.html, 'text/html')
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node as Text
+      if (text.parentElement?.closest('code') || !isTranslatableText(text.data)) continue
+      textNodes.push(text)
+    }
+  }
+  const sourceText = (document ? textNodes.map(node => node.data) : message.body.filter(isTranslatableText)).join('\n').trim()
+  if (!sourceText) throw new Error('The message does not contain text to translate.')
+  const translated = await withBrowserTranslator(sourceText, targetLanguage, async translator => {
+    if (!translator) return { body: message.body, html: message.html }
+    if (document) {
+      for (const node of textNodes) {
+        const leading = node.data.match(/^\s*/)?.[0] ?? ''
+        const trailing = node.data.match(/\s*$/)?.[0] ?? ''
+        const value = node.data.slice(leading.length, node.data.length - trailing.length)
+        node.data = leading + await translateText(translator, value) + trailing
+      }
+      return { body: message.body, html: document.body.innerHTML }
+    }
+    const body: string[] = []
+    for (const paragraph of message.body) body.push(isTranslatableText(paragraph) ? await translateText(translator, paragraph) : paragraph)
+    return { body }
+  })
+  return { ...translated.result, sourceLanguage: translated.sourceLanguage, targetLanguage: translated.targetLanguage }
 }
