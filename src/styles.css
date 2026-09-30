@@ -692,7 +692,6 @@ html.resizing-panes * {
 }
 
 .folder-tabs button,
-.topic-scroll button,
 .file-tabs button {
   position: relative;
   flex: 0 0 auto;
@@ -706,7 +705,6 @@ html.resizing-panes * {
 }
 
 .folder-tabs button::after,
-.topic-scroll button::after,
 .file-tabs button::after {
   position: absolute;
   right: 0;
@@ -718,13 +716,11 @@ html.resizing-panes * {
 }
 
 .folder-tabs button.selected,
-.topic-scroll button.selected,
 .file-tabs button.selected {
   color: var(--ink);
 }
 
 .folder-tabs button.selected::after,
-.topic-scroll button.selected::after,
 .file-tabs button.selected::after {
   background: var(--accent);
 }
@@ -1144,16 +1140,6 @@ html.resizing-panes * {
   background: #fff;
 }
 
-.topic-scroll {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-self: stretch;
-  gap: 20px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
 .conversation-search-field {
   display: flex;
   min-width: 0;
@@ -1201,7 +1187,23 @@ html.resizing-panes * {
   min-height: 180px;
 }
 
-.single-topic-title {
+.topic-picker-button {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  height: 31px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.topic-picker-button > span {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -1212,14 +1214,19 @@ html.resizing-panes * {
   color: var(--ink);
 }
 
-.topic-scroll button {
-  padding: 12px 0 11px;
-}
-
-.topic-scroll button span {
-  margin-left: 3px;
+.topic-picker-button small {
+  flex: 0 0 auto;
   font-size: 10px;
   color: var(--faint);
+}
+
+.topic-picker-button > svg {
+  flex: 0 0 auto;
+}
+
+.topic-picker-button:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-warm);
 }
 
 .new-topic-button {

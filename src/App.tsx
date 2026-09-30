@@ -64,7 +64,8 @@ import {
 import { ApiAccount, ApiAttachment, ApiConversation, ApiConversationPage, ApiFolderRule, ApiMailbox, ApiMessage, MailApiError, mailApi } from './mail-api'
 import { conversationTopics, messageTopicID, messagesForTopic } from './thread-topics'
 import { automaticReadMessageIDs, isEmailFillerText, mergePages, unreadDelta, unreadInboundMessageIDs } from './mail-pages'
-import { MailSearch } from './MailSearch'
+import { MailSearch, TopicSpotlight } from './MailSearch'
+import type { TopicOption } from './MailSearch'
 import { browserTranslationAvailable, browserTranslationTarget, externalTranslationURL, translateInBrowser, translationTargetName } from './browser-translation'
 
 type AccountId = string
@@ -1065,6 +1066,7 @@ export default function App() {
   const [messageTranslations, setMessageTranslations] = useState<Record<string, MessageTranslation>>({})
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
+  const [topicSpotlightOpen, setTopicSpotlightOpen] = useState(false)
   const searchSelectedID = useRef('')
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false)
   const [conversationSearch, setConversationSearch] = useState('')
@@ -1525,6 +1527,14 @@ export default function App() {
 
   const activeConversation = conversations.find(item => item.id === activeId) ?? conversations[0] ?? emptyConversation
   const topics = useMemo(() => conversationTopics(activeConversation.messages), [activeConversation])
+  const topicOptions = useMemo<TopicOption[]>(() => [
+    { id: 'all', subject: 'All messages', count: activeConversation.messages.length, latest: activeConversation.messages.at(-1)?.date ?? '' },
+    ...topics.map(topic => {
+      const messages = messagesForTopic(activeConversation.messages, topic.id)
+      return { id: topic.id, subject: topic.subject, count: messages.length, latest: messages.at(-1)?.date ?? '' }
+    }),
+  ], [activeConversation.messages, topics])
+  const activeTopicLabel = topicOptions.find(topic => topic.id === activeTopic)?.subject ?? 'All messages'
   const allFolderItems = useMemo(() => [...folderItems, ...customFolders.map(folder => ({ id: folder.id, label: folder.label, icon: folderIconMap[folder.iconId] }))], [customFolders])
   const recipientSuggestions = useMemo(() => {
     const query = newMail.recipientQuery.trim().toLowerCase()
@@ -2963,10 +2973,9 @@ export default function App() {
           {conversationSearchOpen
             ? <label className="conversation-search-field"><Search size={16} /><input autoFocus value={conversationSearch} onChange={event => setConversationSearch(event.target.value)} placeholder="Search this conversation" aria-label="Search this conversation" /><span>{visibleMessages.length}</span><button type="button" aria-label="Close conversation search" onClick={() => { setConversationSearchOpen(false); setConversationSearch('') }}><X size={15} /></button></label>
             : <>
-              {topics.length > 1 ? <div className="topic-scroll">
-                  <button className={activeTopic === 'all' ? 'selected' : ''} type="button" onClick={() => selectTopic('all')}>All messages <span>{activeConversation.messages.length}</span></button>
-                  {topics.map(topic => <button key={topic.id} className={activeTopic === topic.id ? 'selected' : ''} type="button" onClick={() => selectTopic(topic.id)}>{topic.subject}</button>)}
-                </div> : <span className="single-topic-title">{topics[0]?.subject ?? 'New conversation'}</span>}
+              <button className="topic-picker-button" type="button" aria-haspopup="dialog" aria-expanded={topicSpotlightOpen} onClick={() => setTopicSpotlightOpen(true)}>
+                <List size={15} /><span>{activeTopicLabel}</span><small>{topics.length}</small><ChevronDown size={14} />
+              </button>
               <button className="new-topic-button" type="button" onClick={() => { setNewTopic(true); setComposerDetailsOpen(true) }}><Plus size={16} /> New topic</button>
             </>}
         </div>
@@ -3501,6 +3510,8 @@ export default function App() {
           selectConversation(id, result)
           setSearchOpen(false)
         }} />}
+      {topicSpotlightOpen && <TopicSpotlight sender={activeConversation.name} topics={topicOptions} active={activeTopic}
+        onClose={() => setTopicSpotlightOpen(false)} onSelect={selectTopic} />}
     </main>
   )
 }
