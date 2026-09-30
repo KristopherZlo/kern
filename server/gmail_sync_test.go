@@ -22,6 +22,8 @@ type fakeMailProvider struct {
 	sentThreadID  string
 	sentRaw       []byte
 	attachments   map[string][]byte
+	messageCalls  map[string]int
+	listTokens    []string
 }
 
 type recordingPushNotifier struct {
@@ -55,6 +57,7 @@ func (provider *fakeMailProvider) Profile(context.Context, string) (ProviderProf
 }
 
 func (provider *fakeMailProvider) ListMessages(_ context.Context, _, token string, limit int) (ProviderMessagePage, error) {
+	provider.listTokens = append(provider.listTokens, token)
 	start, _ := strconv.Atoi(token)
 	end := min(start+limit, len(provider.list))
 	page := ProviderMessagePage{Messages: provider.list[start:end]}
@@ -65,6 +68,10 @@ func (provider *fakeMailProvider) ListMessages(_ context.Context, _, token strin
 }
 
 func (provider *fakeMailProvider) GetMessage(_ context.Context, _, messageID string) (ProviderMessage, error) {
+	if provider.messageCalls == nil {
+		provider.messageCalls = make(map[string]int)
+	}
+	provider.messageCalls[messageID]++
 	message, ok := provider.messages[messageID]
 	if !ok {
 		return ProviderMessage{}, errors.New("missing fake message")
@@ -211,6 +218,33 @@ func TestGmailSyncerStoresFullAndPartialChanges(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("partial sync did not delete the message")
+	}
+}
+
+func TestGmailBackfillRestartsLegacyProgressWithoutDownloadingStoredMessages(t *testing.T) {
+	fixture := newPostgresFixture(t)
+	ctx := t.Context()
+	if _, err := fixture.store.pool.Exec(ctx, "UPDATE mail_accounts SET encrypted_credentials = $2 WHERE id = $1", fixture.accountID, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.pool.Exec(ctx, `INSERT INTO provider_sync_states (
+		mail_account_id, cursor, backfill_page_token, history_complete
+	) VALUES ($1, '100', '12340', false)`, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeMailProvider{
+		list:     []ProviderMessageRef{{ID: "provider-message-1", ThreadID: "provider-thread-1"}},
+		messages: make(map[string]ProviderMessage), history: make(map[string]ProviderHistoryPage),
+	}
+	syncer := NewGmailSyncer(fixture.store.pool, provider, fixture.store, testLogger(), nil, 100)
+	if err := syncer.SyncAccount(ctx, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	if len(provider.listTokens) != 1 || provider.listTokens[0] != "" {
+		t.Fatalf("legacy import resumed with page tokens %#v", provider.listTokens)
+	}
+	if provider.messageCalls["provider-message-1"] != 0 {
+		t.Fatal("stored message was downloaded during the restarted presence scan")
 	}
 }
 
@@ -385,6 +419,9 @@ func TestGmailHistoryImportResumesAfterFailureAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(4, "", true)
+	if provider.messageCalls["backfill-3"] != 1 {
+		t.Fatalf("stored message was fetched %d times after a page retry", provider.messageCalls["backfill-3"])
+	}
 	accounts, err := fixture.store.Accounts(ctx, fixture.userID)
 	if err != nil || !accounts[0].HistoryComplete {
 		t.Fatal("completed import is not visible in account status")

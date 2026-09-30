@@ -14,7 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const defaultFullSyncMessages = 200
+const (
+	defaultFullSyncMessages = 100
+	maxFullSyncMessages     = 200
+)
 
 type GmailSyncer struct {
 	pool         *pgxpool.Pool
@@ -27,7 +30,7 @@ type GmailSyncer struct {
 }
 
 func NewGmailSyncer(pool *pgxpool.Pool, provider MailProvider, store *PostgresStore, logger *slog.Logger, notifier PushNotifier, messageLimit int) *GmailSyncer {
-	if messageLimit <= 0 || messageLimit > 2000 {
+	if messageLimit <= 0 || messageLimit > maxFullSyncMessages {
 		messageLimit = defaultFullSyncMessages
 	}
 	if logger == nil {
@@ -218,9 +221,17 @@ func (syncer *GmailSyncer) fullSync(ctx context.Context, userID, accountID, acco
 
 func (syncer *GmailSyncer) backfill(ctx context.Context, userID, accountID, accountAddress string) error {
 	var generation string
-	if err := syncer.pool.QueryRow(ctx, `SELECT COALESCE(full_sync_generation::text, '') FROM provider_sync_states
-		WHERE mail_account_id = $1`, accountID).Scan(&generation); err != nil {
+	var complete bool
+	if err := syncer.pool.QueryRow(ctx, `SELECT COALESCE(full_sync_generation::text, ''), history_complete
+		FROM provider_sync_states WHERE mail_account_id = $1`, accountID).Scan(&generation, &complete); err != nil {
 		return fmt.Errorf("load Gmail import generation: %w", err)
+	}
+	if generation == "" && !complete {
+		if err := syncer.pool.QueryRow(ctx, `UPDATE provider_sync_states SET full_sync_generation = gen_random_uuid(),
+			backfill_page_token = '', updated_at = now() WHERE mail_account_id = $1
+			RETURNING full_sync_generation::text`, accountID).Scan(&generation); err != nil {
+			return fmt.Errorf("restart Gmail import generation: %w", err)
+		}
 	}
 	return syncer.backfillGeneration(ctx, userID, accountID, accountAddress, generation)
 }
@@ -308,6 +319,13 @@ func (syncer *GmailSyncer) fetchAndSave(ctx context.Context, userID, accountID, 
 	if err := syncer.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages
 		WHERE mail_account_id = $1 AND provider_message_id = $2 AND deleted_at IS NULL)`, accountID, messageID).Scan(&existed); err != nil {
 		return fmt.Errorf("check synchronized message: %w", err)
+	}
+	if existed && !notify && generation != "" {
+		if _, err := syncer.pool.Exec(ctx, `UPDATE messages SET full_sync_generation = $3
+			WHERE mail_account_id = $1 AND provider_message_id = $2 AND deleted_at IS NULL`, accountID, messageID, generation); err != nil {
+			return fmt.Errorf("mark existing Gmail message as present: %w", err)
+		}
+		return nil
 	}
 	message, err := syncer.provider.GetMessage(ctx, accountID, messageID)
 	if errors.Is(err, errNotFound) {

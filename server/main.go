@@ -209,7 +209,7 @@ func syncInterval() time.Duration {
 }
 
 func syncMessageLimit() int {
-	if value, err := strconv.Atoi(os.Getenv("KERN_SYNC_MESSAGE_LIMIT")); err == nil && value > 0 && value <= 2000 {
+	if value, err := strconv.Atoi(os.Getenv("KERN_SYNC_MESSAGE_LIMIT")); err == nil && value > 0 && value <= maxFullSyncMessages {
 		return value
 	}
 	return defaultFullSyncMessages

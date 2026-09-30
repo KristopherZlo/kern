@@ -7,6 +7,17 @@ import (
 	"testing"
 )
 
+func TestSyncMessageLimitRejectsUnsafeBatch(t *testing.T) {
+	t.Setenv("KERN_SYNC_MESSAGE_LIMIT", "201")
+	if limit := syncMessageLimit(); limit != defaultFullSyncMessages {
+		t.Fatalf("unsafe sync limit became %d", limit)
+	}
+	t.Setenv("KERN_SYNC_MESSAGE_LIMIT", "40")
+	if limit := syncMessageLimit(); limit != 40 {
+		t.Fatalf("valid sync limit became %d", limit)
+	}
+}
+
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
