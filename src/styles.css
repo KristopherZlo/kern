@@ -386,6 +386,7 @@ select:focus-visible {
 }
 
 .sidebar .custom-select-menu button.selected {
+  color: inherit;
   background: #37373d;
 }
 
