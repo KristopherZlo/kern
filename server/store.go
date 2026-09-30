@@ -383,9 +383,8 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 			pastCursor := beforeCursor(clone.Updated, clone.ID, page.Before)
 			if page.Order == "oldest" {
 				pastCursor = afterCursor(clone.Updated, clone.ID, page.Before)
-			} else if page.Order == "pinned" {
-				pastCursor = clone.Pinned != page.Before.Pinned && !clone.Pinned || clone.Pinned == page.Before.Pinned && pastCursor
 			}
+			pastCursor = clone.Pinned != page.Before.Pinned && !clone.Pinned || clone.Pinned == page.Before.Pinned && pastCursor
 			if !pastCursor {
 				continue
 			}
@@ -399,7 +398,7 @@ func (s *MemoryStore) Conversations(_ context.Context, userID string, folderID, 
 		result = append(result, clone)
 	}
 	sort.SliceStable(result, func(i, j int) bool {
-		if page.Order == "pinned" && result[i].Pinned != result[j].Pinned {
+		if result[i].Pinned != result[j].Pinned {
 			return result[i].Pinned
 		}
 		if page.Order == "oldest" {

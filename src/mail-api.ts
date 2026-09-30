@@ -92,7 +92,7 @@ export type ApiConversation = {
   avatarUrl?: string
 }
 
-export type ConversationOrder = 'newest' | 'oldest' | 'pinned'
+export type ConversationOrder = 'newest' | 'oldest'
 
 export type ApiFolder = {
   id: string

@@ -436,22 +436,15 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 	query = strings.TrimSpace(query)
 	pinExpression := `EXISTS (SELECT 1 FROM pinned_conversations pc JOIN folders pf ON pf.id = pc.folder_id
 		WHERE pc.conversation_id = c.id AND COALESCE(pf.slug, pf.id::text) = CASE WHEN $2 IN ('', 'everything') THEN 'all' ELSE $2 END)`
-	cursorClause := `($7 = '' OR (` + pinExpression + `, c.updated_at, c.id::text) < ($5::boolean, $6::timestamptz, $7::text))`
-	orderClause := pinExpression + ` DESC, c.updated_at DESC, c.id::text DESC`
-	limitParameter := "$8"
-	arguments := []any{userID, folderID, accountID, query, page.Before.Pinned, page.Before.At, page.Before.ID, page.Limit + 1}
-	if page.Order != "pinned" {
-		comparison := "<"
-		direction := "DESC"
-		if page.Order == "oldest" {
-			comparison = ">"
-			direction = "ASC"
-		}
-		cursorClause = `($6 = '' OR (c.updated_at, c.id::text) ` + comparison + ` ($5::timestamptz, $6::text))`
-		orderClause = `c.updated_at ` + direction + `, c.id::text ` + direction
-		limitParameter = "$7"
-		arguments = []any{userID, folderID, accountID, query, page.Before.At, page.Before.ID, page.Limit + 1}
+	comparison := "<"
+	direction := "DESC"
+	if page.Order == "oldest" {
+		comparison = ">"
+		direction = "ASC"
 	}
+	cursorClause := `($7 = '' OR ` + pinExpression + ` < $5::boolean OR
+		(` + pinExpression + ` = $5::boolean AND (c.updated_at, c.id::text) ` + comparison + ` ($6::timestamptz, $7::text)))`
+	orderClause := pinExpression + ` DESC, c.updated_at ` + direction + `, c.id::text ` + direction
 	rows, err := s.pool.Query(ctx, `SELECT `+scopedConversationColumns("$2")+`
 		FROM conversations c
 		LEFT JOIN drafts d ON d.user_id = c.user_id AND d.conversation_id = c.id
@@ -498,7 +491,8 @@ func (s *PostgresStore) Conversations(ctx context.Context, userID, folderID, acc
 			OR EXISTS (SELECT 1 FROM attachments sa JOIN messages sm ON sm.id = sa.message_id JOIN threads st ON st.id = sm.thread_id
 				WHERE st.conversation_id = c.id AND sm.deleted_at IS NULL AND NOT ('TRASH' = ANY(sm.provider_labels))
 				AND lower(sa.file_name) LIKE '%' || lower($4) || '%'))
-		ORDER BY `+orderClause+` LIMIT `+limitParameter, arguments...)
+		ORDER BY `+orderClause+` LIMIT $8`, userID, folderID, accountID, query,
+		page.Before.Pinned, page.Before.At, page.Before.ID, page.Limit+1)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}

@@ -29,15 +29,15 @@ type ConversationPage struct {
 }
 
 func pageOptions(options []PageRequest) PageRequest {
-	page := PageRequest{Limit: 50, Order: "pinned"}
+	page := PageRequest{Limit: 50, Order: "newest"}
 	if len(options) > 0 {
 		page = options[0]
 	}
 	if page.Limit <= 0 || page.Limit > 100 {
 		page.Limit = 50
 	}
-	if page.Order == "" {
-		page.Order = "pinned"
+	if page.Order == "" || page.Order == "pinned" {
+		page.Order = "newest"
 	}
 	return page
 }
@@ -50,6 +50,9 @@ func parsePage(query url.Values) (PageRequest, error) {
 			return page, errInvalid
 		}
 		page.Order = value
+		if page.Order == "pinned" {
+			page.Order = "newest"
+		}
 	}
 	if value := query.Get("limit"); value != "" {
 		limit, err := strconv.Atoi(value)
@@ -69,8 +72,8 @@ func parsePage(query url.Values) (PageRequest, error) {
 			return page, errInvalid
 		}
 		cursorOrder := page.Before.Order
-		if cursorOrder == "" {
-			cursorOrder = "pinned"
+		if cursorOrder == "" || cursorOrder == "pinned" {
+			cursorOrder = "newest"
 		}
 		if cursorOrder != page.Order {
 			return page, errInvalid

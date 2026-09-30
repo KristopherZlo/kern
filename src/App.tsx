@@ -231,7 +231,6 @@ const emptyMessageIDs = new Set<string>()
 const conversationOrderOptions: SelectOption[] = [
   { value: 'newest', label: 'Newest first', detail: 'Latest activity at the top', icon: <ArrowDown size={15} /> },
   { value: 'oldest', label: 'Oldest first', detail: 'Earliest activity at the top', icon: <ArrowUp size={15} /> },
-  { value: 'pinned', label: 'Pinned first', detail: 'Then newest activity', icon: <Pin size={15} /> },
 ]
 
 const readConversationListWidth = () => {
@@ -1081,7 +1080,7 @@ export default function App() {
   const [conversations, setConversations] = useState(seedConversations)
   const [activeFolder, setActiveFolder] = useState<FolderId>('all')
   const [accountFilter, setAccountFilter] = useState<'all' | AccountId>('all')
-  const [conversationOrder, setConversationOrder] = useState<ConversationOrder>(() => readPreference('kern-conversation-order', ['newest', 'oldest', 'pinned'], 'newest'))
+  const [conversationOrder, setConversationOrder] = useState<ConversationOrder>(() => readPreference('kern-conversation-order', ['newest', 'oldest'], 'newest'))
   const [activeId, setActiveId] = useState(initialConversationID)
   const [activeTopic, setActiveTopic] = useState(messageTopicID(seedConversations[0]?.messages.at(-1)))
   const [replyTargetId, setReplyTargetId] = useState<string | null>(seedConversations[0]?.messages.at(-1)?.id ?? null)
@@ -1673,7 +1672,8 @@ export default function App() {
       if (activeFolder === 'all' || activeFolder === 'archive' || activeFolder === 'spam') return true
       if (activeFolder === 'unread') return unreadCount(conversation) > 0 || conversation.id === activeId
       return conversation.folders.includes(activeFolder)
-    }), [accountFilter, activeFolder, activeId, conversations, hasMailbox, mailboxConversationIDs])
+    })
+    .sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned))), [accountFilter, activeFolder, activeId, conversations, hasMailbox, mailboxConversationIDs])
   const folderIsLoading = mailboxQuery.isPlaceholderData && mailboxQuery.isFetching
   const rowMenuConversation = rowMenu ? filteredConversations.find(conversation => conversation.id === rowMenu.conversationId) : undefined
 

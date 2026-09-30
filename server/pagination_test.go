@@ -60,6 +60,25 @@ func TestPaginationRejectsInvalidInputAndKeepsMemoryPages(t *testing.T) {
 	}
 }
 
+func TestMemoryConversationOrdersKeepPinsFirst(t *testing.T) {
+	for _, test := range []struct {
+		order    string
+		pinnedID string
+	}{{"newest", "kela"}, {"oldest", "antti"}} {
+		store := NewMemoryStore()
+		for index := range store.conversations {
+			store.conversations[index].PinnedFolders = nil
+			if store.conversations[index].ID == test.pinnedID {
+				store.conversations[index].PinnedFolders = []string{"all"}
+			}
+		}
+		items, err := store.Conversations(t.Context(), developmentUserID, "all", "all", "", PageRequest{Limit: 2, Order: test.order})
+		if err != nil || len(items) != 2 || items[0].ID != test.pinnedID || !items[0].Pinned {
+			t.Fatalf("%s order did not keep %s first: %v", test.order, test.pinnedID, err)
+		}
+	}
+}
+
 func TestPostgresPaginationKeepsTiesPinsAndUserBoundary(t *testing.T) {
 	fixture := newPostgresFixture(t)
 	ctx := t.Context()
@@ -79,16 +98,13 @@ func TestPostgresPaginationKeepsTiesPinsAndUserBoundary(t *testing.T) {
 		WHERE user_id = $1 AND display_name IN ('Page 1', 'Page 2')`, fixture.userID); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct {
-		order string
-		want  string
-	}{{"newest", "Page 2"}, {"oldest", "Page 1"}} {
-		items, err := fixture.store.Conversations(ctx, fixture.userID, "all", "all", "Page", PageRequest{Limit: 1, Order: test.order})
+	for _, order := range []string{"newest", "oldest"} {
+		items, err := fixture.store.Conversations(ctx, fixture.userID, "all", "all", "Page", PageRequest{Limit: 1, Order: order})
 		if err != nil || len(items) == 0 {
-			t.Fatalf("%s order returned no conversations: %v", test.order, err)
+			t.Fatalf("%s order returned no conversations: %v", order, err)
 		}
-		if items[0].Name != test.want {
-			t.Fatalf("%s order started with %q, want %q", test.order, items[0].Name, test.want)
+		if items[0].Name != "Page 1" || !items[0].Pinned {
+			t.Fatalf("%s order did not keep the folder pin first", order)
 		}
 	}
 	oldestPage := PageRequest{Limit: 1, Order: "oldest"}
